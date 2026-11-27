@@ -8,6 +8,8 @@
 | `build.md` | 编译、烧录、回滚、交互说明 | 刷机 |
 | `troubleshooting.md` | 延迟/不更新/报错/串口占用等排障 | 出问题时先看 |
 | `go-live.md` | 演示/正式两种启动、客户接入流程、上线前必补项 | 上线与交付前 |
+| `deploy-online.md` | 服务器部署、systemd、nginx、备份、运维命令 | 上服务器/日常运维 |
+| `cloudflare-prompt.md` | Cloudflare 隧道接入提示词与回执格式 | 配域名/HTTPS |
 
 ## 代码地图
 

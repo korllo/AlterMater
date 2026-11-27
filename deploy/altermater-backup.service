@@ -1,0 +1,6 @@
+[Unit]
+Description=AlterMater daily backup
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/altermater-backup.sh

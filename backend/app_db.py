@@ -12,7 +12,12 @@ import sqlite3
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(os.path.dirname(HERE), "data")
+# 默认与代码同级（开发机习惯）；线上用 ALTERMATER_DATA 指到可写目录
+DATA_DIR = os.environ.get("ALTERMATER_DATA") or os.path.join(os.path.dirname(HERE), "data")
+try:
+    os.makedirs(DATA_DIR, exist_ok=True)
+except OSError:
+    pass
 DB_APP = os.path.join(DATA_DIR, "app.db")      # 正式
 DB_DEMO = os.path.join(DATA_DIR, "demo.db")    # 演示（与正式完全隔离）
 DB_PATH = DB_APP

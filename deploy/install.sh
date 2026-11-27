@@ -21,6 +21,7 @@ else
   rm -rf "$APP_DIR/__pycache__" "$APP_DIR/core/__pycache__"
 fi
 chown -R lenovo:lenovo "$APP_DIR"
+install -d -o lenovo -g lenovo "$APP_DIR/data"
 
 echo "== 2/5 安装 systemd 单元 =="
 install -m 0644 "$SRC/deploy/altermater.service" /etc/systemd/system/altermater.service
@@ -32,6 +33,13 @@ if [ -f "$SRC/deploy/nginx-altermater.conf" ] && command -v nginx >/dev/null; th
   install -m 0644 "$SRC/deploy/nginx-altermater.conf" /etc/nginx/conf.d/altermater.conf
   nginx -t && systemctl reload nginx
 fi
+
+echo "== 每日备份 =="
+install -m 0755 "$SRC/deploy/altermater-backup.sh" /usr/local/bin/altermater-backup.sh
+install -m 0644 "$SRC/deploy/altermater-backup.service" /etc/systemd/system/altermater-backup.service
+install -m 0644 "$SRC/deploy/altermater-backup.timer"   /etc/systemd/system/altermater-backup.timer
+systemctl daemon-reload
+systemctl enable --now altermater-backup.timer >/dev/null
 
 echo "== 4/5 启动服务 =="
 systemctl restart altermater.service

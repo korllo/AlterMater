@@ -11,6 +11,7 @@ Group=lenovo
 WorkingDirectory=/opt/altermater
 Environment=PYTHONUNBUFFERED=1
 Environment=TFX1_PROXY=http://127.0.0.1:18081
+Environment=ALTERMATER_DATA=/opt/altermater/data
 ExecStart=/usr/bin/python3 /opt/altermater/server.py --host 127.0.0.1 --port 18910
 Restart=always
 RestartSec=3
