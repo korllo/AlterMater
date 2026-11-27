@@ -86,6 +86,28 @@ def handle_post(path, body, headers):
         D.create_session(a["id"], token, ip, "", ua)
         return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
 
+    if p == "/api/v1/auth/password":
+        a = current(headers)
+        if not a:
+            return {"ok": False, "error": "请先登录"}, 401
+        old = body.get("current") or body.get("current_password") or ""
+        new = body.get("password") or body.get("new_password") or ""
+        if not auth.verify_password(old, a.get("password_hash")):
+            return {"ok": False, "error": "原密码不正确"}, 400
+        try:
+            h = auth.hash_password(new)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}, 400
+        if auth.verify_password(new, a.get("password_hash")):
+            return {"ok": False, "error": "新密码不能与原密码相同"}, 400
+        D.ex("UPDATE accounts SET password_hash=? WHERE id=?", (h, a["id"]))
+        # 除当前会话外，其余设备上的登录全部失效
+        keep = auth.session_token(headers) or ""
+        D.ex("DELETE FROM sessions WHERE account_id=? AND token<>?", (a["id"], keep))
+        D.ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+             ("account:%d" % a["id"], "account.password", a["email"], "changed", D.now(), ip))
+        return {"ok": True}, 200
+
     if p == "/api/v1/portal/bind":
         a = current(headers)
         if not a:

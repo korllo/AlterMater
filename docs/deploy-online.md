@@ -73,7 +73,9 @@ sudo tar czf ~/altermater-$(date +%F).tgz -C /opt altermater
 
 1. 打开 `https://<域名>/admin/`，用 `POST /api/v1/auth/setup-admin` 建第一个管理员
    （仅当账号表为空时可用），或由买家自行注册后在库里提权。
-2. 绑定设备：买家后台「绑定设备」→ 6 位绑定码 → 设备端输入。
+2. **立刻改掉初始密码**：登录后调 `POST /api/v1/auth/password`
+   `{"current":"旧密码","password":"新密码"}`，会同时踢掉其它已登录会话。
+3. 绑定设备：买家后台「绑定设备」→ 6 位绑定码 → 设备端输入。
 3. 检查 `docs/go-live.md` 的上线清单（密钥、备份、限流、隐私页）。
 
 ## 6. 设备指向线上
