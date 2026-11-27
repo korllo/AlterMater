@@ -1,0 +1,83 @@
+# 线上部署运行手册（5pines-dev）
+
+> 目标：AlterMater 长期跑在服务器上，本地只做开发。域名走 Cloudflare 隧道，自动 HTTPS。
+
+## 1. 拓扑
+
+```
+浏览器 / ESP32 设备
+      │  https://<域名>
+      ▼
+Cloudflare 边缘  ──Tunnel──▶  cloudflared (服务器本机)  ──▶  127.0.0.1:18910  altermater.service
+                                                              ▲
+尾座直连调试  ──▶ nginx 100.117.199.16:18911 ─────────────────┘
+```
+
+- 应用只监听 `127.0.0.1:18910`，不对公网暴露端口，全部流量经隧道。
+- nginx 仅提供 Tailscale 内网直连（不经 Cloudflare），用于排障与内网演示。
+
+## 2. 服务器信息
+
+| 项 | 值 |
+|---|---|
+| SSH | `ssh 5pines-dev`（Tailscale，100.117.199.16:22，用户 lenovo） |
+| 系统 | Ubuntu 26.04 LTS，24 核 / 30 GB / 937 GB |
+| 应用目录 | `/opt/altermater`（属主 lenovo） |
+| 服务 | `altermater.service`（systemd，开机自启） |
+| 端口 | 应用 18910，nginx 18911，隧道 metrics 18912 |
+| 出口代理 | `http://127.0.0.1:18081`（sing-box，已在跑） |
+| 日志 | `journalctl -u altermater -f` |
+
+## 3. 首次部署 / 更新
+
+```bash
+# 本地打包（排除运行期数据）
+tar czf /tmp/altermater.tgz --exclude='__pycache__' --exclude='*.pyc' \
+  --exclude='backend/state.json' --exclude='backend/app.db' \
+  --exclude='backend/events.log' --exclude='backend/market_cache.json' \
+  backend deploy
+scp /tmp/altermater.tgz 5pines-dev:/tmp/
+
+# 服务器
+ssh 5pines-dev
+rm -rf /tmp/am && mkdir -p /tmp/am && tar xzf /tmp/altermater.tgz -C /tmp/am
+sudo bash /tmp/am/deploy/install.sh /tmp/am
+```
+
+`install.sh` 幂等：同步代码 → 装 systemd → reload nginx → 重启 → 健康检查。
+
+## 4. 常用运维
+
+```bash
+sudo systemctl status altermater
+sudo systemctl restart altermater
+sudo journalctl -u altermater -n 100 --no-pager
+curl -s http://127.0.0.1:18910/api/v1/health
+```
+
+数据文件（都在 `/opt/altermater`，备份必带）：
+
+| 文件 | 内容 |
+|---|---|
+| `state.json` | 设备运行态：页面、表盘、待办、闹钟、行情快照、位置 |
+| `app.db` | 账号域：accounts / devices / sessions / usage_daily / feedback / audit |
+| `market_cache.json` | 行情兜底缓存（源不可达时用） |
+
+备份：
+
+```bash
+sudo tar czf ~/altermater-$(date +%F).tgz -C /opt altermater
+```
+
+## 5. 首次上线要做的事
+
+1. 打开 `https://<域名>/admin/`，用 `POST /api/v1/auth/setup-admin` 建第一个管理员
+   （仅当账号表为空时可用），或由买家自行注册后在库里提权。
+2. 绑定设备：买家后台「绑定设备」→ 6 位绑定码 → 设备端输入。
+3. 检查 `docs/go-live.md` 的上线清单（密钥、备份、限流、隐私页）。
+
+## 6. 已知边界
+
+- 服务器直连 Yahoo / Coinbase 不通，必须经 `TFX1_PROXY`；代理断开时行情走缓存并标 `stale`。
+- 时区依赖 `zoneinfo`（Linux 自带 tzdata）；Windows 开发机无 tzdata 时走内置静态表。
+- 访客定位依赖 `CF-Connecting-IP`，故必须经 Cloudflare 或 nginx 透传，不能直连 18910。

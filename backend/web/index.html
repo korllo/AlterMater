@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小屏 · 系统门户</title>
+<link rel="stylesheet" href="/assets/ui.css">
+<style>
+  .hub { max-width: 1080px; margin: 0 auto; padding: 54px 24px 60px; }
+
+  .hub-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 52px; }
+  .hub-brand { display: flex; align-items: center; gap: 10px; }
+  .hub-brand .brand-mark { width: 32px; height: 32px; border-radius: 10px; }
+  .hub-brand b { font-size: 15px; letter-spacing: -0.01em; }
+  .hub-brand i { font-style: normal; font-size: 11.5px; color: var(--ink-3); margin-left: 8px; }
+  .env {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 12px; border-radius: 999px;
+    background: #fff; border: 1px solid var(--line);
+    font-size: 11.5px; color: var(--ink-2);
+  }
+
+  .hero { margin-bottom: 38px; }
+  .hero h1 { font-size: 42px; font-weight: 600; letter-spacing: -0.035em; line-height: 1.12; }
+  .hero h1 em { font-style: normal; color: var(--ink-3); }
+  .hero p { margin-top: 14px; font-size: 15px; color: var(--ink-3); max-width: 640px; line-height: 1.62; }
+
+  .entries { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .entry {
+    display: flex; flex-direction: column;
+    background: #fff; border-radius: 22px;
+    padding: 24px 22px 20px;
+    box-shadow: var(--shadow);
+    border: 1px solid transparent;
+    transition: transform .22s cubic-bezier(.2,.8,.2,1), box-shadow .22s, border-color .22s;
+    min-height: 272px;
+  }
+  .entry:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 2px 4px rgba(0,0,0,.04), 0 26px 50px -24px rgba(0,0,0,.28);
+    border-color: rgba(0,0,0,.05);
+  }
+  .entry .ico { width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; background: var(--fill); margin-bottom: 16px; }
+  .entry .ico svg { width: 21px; height: 21px; }
+  .entry.merchant .ico { background: rgba(0,113,227,.1); color: var(--blue); }
+  .entry.portal .ico { background: rgba(52,199,89,.12); color: #1b7f3a; }
+  .entry.dev .ico { background: rgba(255,149,0,.14); color: #9a5b00; }
+  .entry h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; }
+  .entry .sub { margin-top: 4px; font-size: 12px; color: var(--ink-3); }
+  .entry .desc { margin-top: 12px; font-size: 12.5px; color: var(--ink-2); line-height: 1.62; flex: 1; }
+  .entry .metrics { display: flex; gap: 18px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .entry .metrics b { display: block; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .entry .metrics span { font-size: 10.5px; color: var(--ink-3); }
+  .entry .go { display: inline-flex; align-items: center; gap: 5px; margin-top: 15px; font-size: 12.5px; font-weight: 500; color: var(--blue); }
+  .entry .go svg { width: 13px; height: 13px; transition: transform .18s; }
+  .entry:hover .go svg { transform: translateX(3px); }
+
+  .hub-foot { margin-top: 34px; display: flex; flex-wrap: wrap; gap: 18px; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--ink-3); }
+  .hub-foot .links { display: flex; gap: 16px; }
+  .hub-foot a:hover { color: var(--ink); }
+
+  @media (max-width: 860px) {
+    .hub { padding: 30px 16px 40px; }
+    .hero h1 { font-size: 30px; }
+    .entries { grid-template-columns: minmax(0, 1fr); }
+    .entry { min-height: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="hub">
+
+  <div class="hub-top">
+    <div class="hub-brand">
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <rect x="4" y="2.5" width="16" height="19" rx="5"></rect>
+          <path d="M9 7.5h6M9 11h6"></path>
+        </svg>
+      </span>
+      <b>小屏</b><i>System Portal</i>
+    </div>
+    <span class="env"><span class="dot on"></span>本地环境 · v4 架构</span>
+  </div>
+
+  <div class="hero">
+    <h1>三个系统，<em>各做一件事。</em></h1>
+    <p>商家看全局、买家管自己的设备、开发盯这台机器。共用一套数据与设计语言，菜单按业务分父级，固件接口一层都没动。</p>
+  </div>
+
+  <div class="entries">
+
+    <a class="entry merchant" href="/admin/">
+      <span class="ico">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 20V9l9-5 9 5v11"></path><path d="M9 20v-6h6v6"></path><path d="M3 20h18"></path>
+        </svg>
+      </span>
+      <h2>商家后台</h2>
+      <div class="sub">面向我们 · 运营 / 客服 / 技术</div>
+      <div class="desc">谁注册了、谁在用、设备在不在线、工单有没有超时。改套餐、停用、看登录 IP，全部留审计。</div>
+      <div class="metrics">
+        <div><b id="m-accounts">—</b><span>注册账号</span></div>
+        <div><b id="m-online">—</b><span>在线设备</span></div>
+        <div><b id="m-open">—</b><span>待处理工单</span></div>
+      </div>
+      <span class="go">进入后台
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h13M13 6l6 6-6 6"></path></svg>
+      </span>
+    </a>
+
+    <a class="entry portal" href="/portal/">
+      <span class="ico">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="8" r="3.6"></circle><path d="M4.5 20c0-4.1 3.4-6.4 7.5-6.4s7.5 2.3 7.5 6.4"></path>
+        </svg>
+      </span>
+      <h2>买家后台</h2>
+      <div class="sub">面向客户 · 终端用户</div>
+      <div class="desc">实时预览、换表盘、改亮度、写待办与闹钟；账户资料、套餐用量、提交反馈，一条线闭环。</div>
+      <div class="metrics">
+        <div><b id="p-name">—</b><span>示例身份</span></div>
+        <div><b id="p-devices">—</b><span>绑定设备</span></div>
+        <div><b id="p-quota">—</b><span>额度已用</span></div>
+      </div>
+      <span class="go">进入我的设备
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h13M13 6l6 6-6 6"></path></svg>
+      </span>
+    </a>
+
+    <a class="entry dev" href="/dev/">
+      <span class="ico">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="12.5" rx="2.5"></rect>
+          <path d="M8 20.5h8M12 16.5v4M7.5 9.5l2 2-2 2M13 13.5h3.5"></path>
+        </svg>
+      </span>
+      <h2>本地开发</h2>
+      <div class="sub">面向我们 · 工位调试</div>
+      <div class="desc">完整设备控制台：240×240 真预览、协议与固件、同步审计与落笔延迟。客户看不到这一层。</div>
+      <div class="metrics">
+        <div><b id="d-fw">—</b><span>固件</span></div>
+        <div><b id="d-link">—</b><span>同步耗时</span></div>
+        <div><b id="d-rssi">—</b><span>信号</span></div>
+      </div>
+      <span class="go">打开控制台
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h13M13 6l6 6-6 6"></path></svg>
+      </span>
+    </a>
+
+  </div>
+
+  <div class="hub-foot">
+    <span>账号域 SQLite · 设备运行时 JSON · 三端共用一套设计令牌</span>
+    <span class="links">
+      <a href="/api/v1/mch/overview" target="_blank">商家 API</a>
+      <a href="/api/v1/portal/me?account=2" target="_blank">买家 API</a>
+      <a href="/dev/?view=device" target="_blank">设备状态</a>
+    </span>
+  </div>
+
+</div>
+
+<script src="/assets/common.js"></script>
+<script>
+(async () => {
+  const { $, api, num } = window.UI;
+  try {
+    const ov = await api("/api/v1/mch/overview");
+    $("#m-accounts").textContent = num(ov.kpi.accounts);
+    $("#m-online").textContent = ov.kpi.online + "/" + ov.kpi.devices;
+    $("#m-open").textContent = num(ov.kpi.open_feedback);
+  } catch (e) { /* 后台未启 */ }
+
+  try {
+    const me = await api("/api/v1/portal/me?account=2");
+    $("#p-name").textContent = (me.name || "").split(" ")[0] + " " + ((me.name || "").split(" ")[1] || "").slice(0, 1) + ".";
+    $("#p-devices").textContent = (me.devices || []).length;
+    $("#p-quota").textContent = Math.round(me.used_minutes / me.quota_minutes * 100) + "%";
+  } catch (e) { /* ignore */ }
+
+  try {
+    const st = await api("/api/v1/admin/state");
+    const d = st.device || {};
+    $("#d-fw").textContent = (d.fw || "—").replace("tfx1-", "v");
+    $("#d-link").textContent = (d.diag && d.diag.sd ? d.diag.sd + "ms" : "—");
+    $("#d-rssi").textContent = d.rssi ? d.rssi + " dBm" : "—";
+  } catch (e) { /* ignore */ }
+})();
+</script>
+</body>
+</html>

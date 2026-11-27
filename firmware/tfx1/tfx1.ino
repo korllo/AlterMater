@@ -1,0 +1,257 @@
+/*
+ * TF-X1 自写固件 v0.1
+ * 硬件：ESP32-S3 + ST7789 1.54" 240x240 + 电容触摸键 + ES8311 音频
+ * 数据：本机/局域网后台（见 docs/protocol-v1.md），可整体替换
+ *
+ * 交互：轻触切换页面 / 长按 3 秒进配网 / 串口命令调试
+ */
+
+#include <TFT_eSPI.h>
+
+TFT_eSPI tft = TFT_eSPI();
+
+#include "config.h"
+#include "net.h"
+#include "ui.h"
+
+// ---------------- 触摸 ----------------
+static long touchBase = 0;
+static bool touchDown = false;
+static unsigned long downAt = 0;
+static unsigned long lastTapAt = 0;
+static bool awaitingSecond = false;
+static unsigned long lastTouchSample = 0;
+
+void calibrateTouch() {
+  long sum = 0;
+  for (int i = 0; i < 32; i++) {
+    sum += touchRead(PIN_TOUCH);
+    delay(6);
+  }
+  touchBase = sum / 32;
+  Serial.printf("触摸基线: %ld  阈值: %ld\n", touchBase, (long)max(120L, (long)(touchBase * 0.02f)));
+}
+
+inline long touchThreshold() { return max(120L, (long)(touchBase * 0.02f)); }
+
+bool touchPressed() {
+  long v = touchRead(PIN_TOUCH);
+  long d = v - touchBase;
+  if (d < 0) d = -d;
+  return d > touchThreshold();
+}
+
+// ---------------- 背光 ----------------
+void applyBrightness(int percent) {
+  percent = constrain(percent, 0, 100);
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  static bool inited = false;
+  if (!inited) {
+    ledcAttach(PIN_LCD_BL, 5000, 8);
+    inited = true;
+  }
+  ledcWrite(PIN_LCD_BL, percent * 255 / 100);
+#else
+  static bool inited = false;
+  if (!inited) {
+    ledcSetup(0, 5000, 8);
+    ledcAttachPin(PIN_LCD_BL, 0);
+    inited = true;
+  }
+  ledcWrite(0, percent * 255 / 100);
+#endif
+}
+
+// ---------------- 翻页 / 换表盘 ----------------
+static const char* PAGES[] = {"agent", "clock", "calendar", "weather", "market", "todo", "timer"};
+static const int PAGE_COUNT = 7;
+static const char* FACES[] = {"flip", "analog", "rings", "minimal", "modular", "pixel"};
+static const int FACE_COUNT = 6;
+
+void nextPage() {
+  int cur = 0;
+  for (int i = 0; i < PAGE_COUNT; i++) if (app.page == PAGES[i]) cur = i;
+  app.page = PAGES[(cur + 1) % PAGE_COUNT];
+  render();
+  postEvent("page_change", app.page);
+}
+
+void nextFace() {
+  int cur = 0;
+  for (int i = 0; i < FACE_COUNT; i++) if (app.face == FACES[i]) cur = i;
+  app.face = FACES[(cur + 1) % FACE_COUNT];
+  app.page = "clock";
+  render();
+  postEvent("face_change", app.page);
+  Serial.printf("表盘: %s\n", app.face.c_str());
+}
+
+// ---------------- 串口命令 ----------------
+void handleSerial() {
+  static String buf;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (buf.length()) { handleCommand(buf); buf = ""; }
+    } else if (buf.length() < 120) {
+      buf += c;
+    }
+  }
+}
+
+void handleCommand(String cmd) {
+  cmd.trim();
+  cmd.toUpperCase();
+
+  if (cmd == "PING") { Serial.println("PONG:TFX1"); return; }
+  if (cmd == "STATUS") {
+    Serial.printf("STATUS:%s,REV:%d,PAGE:%s,FACE:%s,TOUCH:%ld,BASE:%ld,IP:%s,BACKEND:%s\n",
+                  app.agent.c_str(), app.rev, app.page.c_str(), app.face.c_str(),
+                  (long)touchRead(PIN_TOUCH), touchBase,
+                  WiFi.localIP().toString().c_str(), cfg.backend.c_str());
+    return;
+  }
+  if (cmd.startsWith("PAGE:")) {
+    app.page = cmd.substring(5);
+    app.page.toLowerCase();
+    render();
+    return;
+  }
+  if (cmd.startsWith("BRIGHTNESS:")) {
+    app.brightness = constrain(cmd.substring(11).toInt(), 0, 100);
+    applyBrightness(app.brightness);
+    saveConfig();
+    render();
+    return;
+  }
+  if (cmd.startsWith("CFG:BACKEND=")) {
+    cfg.backend = cmd.substring(12);
+    saveConfig();
+    Serial.println("后台地址已保存，重启生效");
+    delay(300);
+    ESP.restart();
+    return;
+  }
+  if (cmd == "REBOOT") { ESP.restart(); return; }
+
+  if (cmd == "IDLE" || cmd == "THINKING" || cmd == "WRITING" || cmd == "RUNNING" ||
+      cmd == "DONE" || cmd == "ERROR" || cmd == "NEED_CONFIRM" || cmd == "OFF") {
+    app.agent = cmd;
+    app.agent.toLowerCase();
+    if (app.agent == "need_confirm") app.agent = "confirm";
+    app.page = "agent";
+    render();
+    Serial.printf("状态: %s\n", app.agent.c_str());
+    return;
+  }
+
+  if (cmd == "PORTAL") { startPortal(); return; }
+
+  Serial.println("未知命令: " + cmd);
+}
+
+// ---------------- 主流程 ----------------
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Serial.println("\n=== TF-X1 自写固件 " FW_VERSION " ===");
+
+  pinMode(PIN_PA_EN, OUTPUT);
+  digitalWrite(PIN_PA_EN, LOW);
+
+  tft.init();
+  tft.setRotation(0);
+  tft.fillScreen(C_BG);
+
+  uiBegin();
+
+  loadConfig();
+  applyBrightness(app.brightness);
+  Serial.printf("后台: %s\n", cfg.backend.c_str());
+
+  bool ok = connectWiFi();
+  if (!ok) {
+    // 连不上就给个配网入口，屏幕也能看
+    app.agent = "error";
+    app.title = LL("no_wifi", "No WiFi");
+    app.detail = LL("long_press_hint", "Hold touch to configure");
+    app.page = "agent";
+    render();
+    startPortal();
+  } else {
+    postEvent("boot", app.page);
+  }
+
+  calibrateTouch();
+  app.page = "agent";
+  render();
+}
+
+void loop() {
+  servePortalLoop();
+
+  // 串口
+  handleSerial();
+
+  if (app.wantSelfTest) {
+    app.wantSelfTest = false;
+    drawSelfTest();
+    delay(8000);
+    render(false);
+  }
+
+  // 后台同步（轻载荷：页面/状态/文案）
+  if (syncBackend()) {
+    applyBrightness(app.brightness);
+    render();
+  }
+
+  // 行情走独立通道：只在行情页拉，慢也不会拖累翻页
+  if (syncMarket()) render();
+
+  // 时钟页每秒重绘
+  static unsigned long lastClock = 0;
+  if (millis() - lastClock > 1000) {
+    lastClock = millis();
+    if (app.page == "clock") render();
+  }
+
+  // 触摸手势：单击翻页 / 双击换表盘 / 长按配网
+  if (millis() - lastTouchSample > 12) {
+    lastTouchSample = millis();
+    long v = touchRead(PIN_TOUCH);
+    long d = v - touchBase;
+    if (d < 0) d = -d;
+    bool now = d > touchThreshold();
+
+    if (now && !touchDown) {
+      touchDown = true;
+      downAt = millis();
+    } else if (!now && touchDown) {
+      touchDown = false;
+      unsigned long held = millis() - downAt;
+      if (held >= TOUCH_LONG_MS) {
+        awaitingSecond = false;
+        Serial.println("长按 → 配网");
+        startPortal();
+      } else if (held >= 40) {
+        if (awaitingSecond && (millis() - lastTapAt) < 420) {
+          awaitingSecond = false;
+          nextFace();
+        } else {
+          awaitingSecond = true;
+          lastTapAt = millis();
+        }
+      }
+    } else if (!now && !touchDown) {
+      touchBase += (v - touchBase) / 64;     // 基线慢速跟随，抵消温漂
+    }
+
+    if (awaitingSecond && millis() - lastTapAt >= 420) {
+      awaitingSecond = false;
+      nextPage();
+    }
+  }
+
+  delay(5);
+}

@@ -1,0 +1,72 @@
+/* 买家后台专有布局 */
+
+#view { animation: fadein .22s ease; }
+@keyframes fadein { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+
+.device-grid { display: grid; grid-template-columns: 392px minmax(0, 1fr); gap: 16px; align-items: start; }
+
+.stage-card { background: #fff; border-radius: 22px; padding: 18px; box-shadow: var(--shadow); }
+.stage {
+  aspect-ratio: 1; border-radius: 24px; overflow: hidden; background: #0b0f14;
+  box-shadow: 0 2px 6px rgba(0,0,0,.1), 0 26px 50px -26px rgba(0,0,0,.5);
+}
+.stage canvas { width: 100%; height: 100%; display: block; }
+.stage-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+.stage-meta .pg { font-size: 14px; font-weight: 600; }
+.stage-meta .st { font-size: 11.5px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; }
+
+.quick { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.quick .chip {
+  border: 1px solid var(--line-2); background: #fff; border-radius: 999px;
+  padding: 7px 14px; font-size: 12.5px; color: var(--ink);
+}
+.quick .chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+
+.faces-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; }
+.face-tile { border: 1px solid transparent; border-radius: 13px; padding: 8px; background: transparent; text-align: center; }
+.face-tile:hover { background: var(--fill); }
+.face-tile canvas { width: 100%; max-width: 104px; margin: 0 auto; aspect-ratio: 1; border-radius: 11px; background: #0b0f14; display: block; }
+.face-tile span { display: block; margin-top: 7px; font-size: 11.5px; color: var(--ink-2); }
+.face-tile.on { border-color: rgba(0,113,227,.45); background: var(--blue-soft); }
+.face-tile.on span { color: var(--blue); font-weight: 500; }
+
+.pref-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.pref-row:first-of-type { border-top: 0; padding-top: 2px; }
+.pref-row .lbl { font-size: 13.5px; font-weight: 500; }
+.pref-row .sub { margin-top: 3px; font-size: 11.5px; color: var(--ink-3); }
+
+.big-time { font-size: 40px; font-weight: 300; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+
+.plan-hero {
+  background: linear-gradient(150deg, #1d1d1f, #3a3a3c);
+  color: #fff; border-radius: 20px; padding: 22px 24px;
+}
+.plan-hero h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+.plan-hero p { margin-top: 6px; font-size: 12.5px; color: rgba(255,255,255,.66); }
+.plan-hero .row { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-top: 18px; }
+.plan-hero .num { font-size: 30px; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.plan-hero .num small { font-size: 13px; font-weight: 400; opacity: .6; margin-left: 4px; }
+.plan-hero .quota { background: rgba(255,255,255,.18); height: 7px; margin-top: 12px; }
+.plan-hero .quota > i { background: #fff; }
+
+.faq-item { padding: 13px 0; border-top: 1px solid var(--line); }
+.faq-item:first-child { border-top: 0; }
+.faq-item summary { font-size: 13.5px; font-weight: 500; cursor: pointer; list-style: none; display: flex; justify-content: space-between; gap: 10px; }
+.faq-item summary::-webkit-details-marker { display: none; }
+.faq-item summary::after { content: "＋"; color: var(--ink-3); font-size: 14px; }
+.faq-item[open] summary::after { content: "－"; }
+.faq-item p { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); line-height: 1.65; }
+
+.ticket { padding: 13px 0; border-top: 1px solid var(--line); }
+.ticket:first-child { border-top: 0; }
+.ticket .h { display: flex; align-items: center; gap: 8px; }
+.ticket .h b { font-size: 13.5px; font-weight: 500; }
+.ticket .body { margin-top: 5px; font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }
+.ticket .rep { margin-top: 8px; padding: 9px 12px; border-radius: 10px; background: var(--fill); font-size: 12.5px; line-height: 1.6; }
+
+@media (max-width: 980px) {
+  .device-grid { grid-template-columns: minmax(0, 1fr); }
+  .stage-card { max-width: 420px; margin: 0 auto; }
+}
+
+.side-who{font-size:11.5px;color:var(--ink-3);padding:0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

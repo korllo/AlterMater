@@ -1,0 +1,16 @@
+# AlterMater Cloudflare Tunnel 配置模板
+# 放到 /etc/altermater-tunnel/config.yml，由 altermater-tunnel.service 加载
+# 隧道凭据：/etc/altermater-tunnel/<TUNNEL_ID>.json（cloudflared tunnel create 生成）
+
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/altermater-tunnel/<TUNNEL_ID>.json
+protocol: http2
+metrics: 127.0.0.1:18912
+
+ingress:
+  - hostname: altermater.example.com
+    service: http://127.0.0.1:18910
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+  - service: http_status:404

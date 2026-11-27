@@ -1,0 +1,98 @@
+# -*- coding: utf-8 -*-
+"""注册 / 登录 / 会话 / 设备绑定
+
+返回三元组 (payload, status, cookies)，server 负责把 Set-Cookie 写回。
+"""
+
+import time
+
+import app_db as D
+import auth
+
+
+def _client(headers):
+    ip = headers.get("X-Forwarded-For", "").split(",")[0].strip() or headers.get("X-Real-IP", "")
+    return ip or "127.0.0.1", headers.get("User-Agent", "")[:120]
+
+
+def _public(a):
+    if not a:
+        return None
+    return {k: a[k] for k in ("id", "email", "name", "company", "plan", "status", "role")
+            if k in a}
+
+
+def current(headers):
+    return D.account_by_token(auth.session_token(headers))
+
+
+def is_admin(headers):
+    a = current(headers)
+    return a if a and a.get("role") in ("owner", "support", "viewer") else None
+
+
+def handle_get(path, qs, headers):
+    p = path.rstrip("/")
+    if p == "/api/v1/auth/me":
+        a = current(headers)
+        return {"ok": True, "authed": bool(a), "account": _public(a),
+                "is_admin": bool(a and a.get("role") in ("owner", "support", "viewer")),
+                "need_setup": not D.has_admin(), "demo": D.DEMO}, 200
+    return {"ok": False, "error": "unknown endpoint"}, 404
+
+
+def handle_post(path, body, headers):
+    p = path.rstrip("/")
+    ip, ua = _client(headers)
+
+    if p == "/api/v1/auth/register":
+        email = (body.get("email") or "").strip()
+        pw = body.get("password") or ""
+        try:
+            a = D.create_account(email, auth.hash_password(pw), body.get("name"),
+                                 body.get("company"), role="customer")
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}, 400
+        token = auth.new_token()
+        D.create_session(a["id"], token, ip, "", ua)
+        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
+
+    if p == "/api/v1/auth/login":
+        a = D.by_email(body.get("email"))
+        if not a or not auth.verify_password(body.get("password"), a.get("password_hash")):
+            return {"ok": False, "error": "邮箱或密码不对"}, 401
+        if a.get("status") == "suspended":
+            return {"ok": False, "error": "账号已停用，请联系客服"}, 403
+        token = auth.new_token()
+        D.create_session(a["id"], token, ip, "", ua)
+        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
+
+    if p == "/api/v1/auth/logout":
+        tok = auth.session_token(headers)
+        if tok:
+            D.revoke_token(tok)
+        return {"ok": True}, 200, [auth.clear_cookie_header()]
+
+    if p == "/api/v1/auth/setup-admin":
+        if D.has_admin():
+            return {"ok": False, "error": "管理员已存在"}, 400
+        pw = body.get("password") or ""
+        email = (body.get("email") or "admin@tfx1.local").strip()
+        try:
+            a = D.create_account(email, auth.hash_password(pw), "管理员", "TF-X1", role="owner", plan="team")
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}, 400
+        token = auth.new_token()
+        D.create_session(a["id"], token, ip, "", ua)
+        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
+
+    if p == "/api/v1/portal/bind":
+        a = current(headers)
+        if not a:
+            return {"ok": False, "error": "请先登录"}, 401
+        dev, err = D.bind_by_code(body.get("code"), a["id"], body.get("name"))
+        if err:
+            return {"ok": False, "error": err}, 400
+        return {"ok": True, "device": dev}, 200
+
+    return {"ok": False, "error": "unknown endpoint"}, 404

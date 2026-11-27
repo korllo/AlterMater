@@ -1,0 +1,29 @@
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
+Thumbs.db
+
+# 运行期数据：不入库
+backend/state.json
+backend/app.db
+backend/demo.db
+backend/market_cache.json
+backend/market_history.json
+backend/events.log
+backend/core/cities.json
+
+# 固件产物与工具链
+firmware/build/
+firmware/build.log
+tools/arduino-cli/
+tools/arduino-user/
+tools/font/*.ttf
+tools/font/*.otf
+data/
+_work/
+
+# 字体生成中间产物（成品在 firmware/tfx1/font/）
+tools/font/font_main.h
+tools/font/glyphs.json
+tools/font/glyphs_test.json

@@ -1,0 +1,50 @@
+/* 商家后台的少量专有样式，其余全部来自 /assets/ui.css */
+
+#view { animation: fadein .22s ease; }
+@keyframes fadein { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+
+.kpi-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+
+.chart-card .bars { height: 132px; margin-top: 4px; }
+.chart-legend { display: flex; gap: 14px; font-size: 11px; color: var(--ink-3); }
+.chart-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 3px; margin-right: 5px; }
+
+.split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+
+.plan-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.plan-row:first-child { border-top: 0; }
+.plan-row .pn { width: 46px; font-size: 12.5px; font-weight: 500; }
+.plan-row .pb { flex: 1; height: 6px; border-radius: 999px; background: var(--fill); overflow: hidden; }
+.plan-row .pb > i { display: block; height: 100%; background: var(--blue); border-radius: 999px; }
+.plan-row .pv { width: 30px; text-align: right; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+.fb-item { padding: 12px 2px; border-top: 1px solid var(--line); cursor: pointer; }
+.fb-item:first-child { border-top: 0; }
+.fb-item:hover { background: #fafafa; }
+.fb-item .t { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; }
+.fb-item .m { margin-top: 4px; font-size: 11.5px; color: var(--ink-3); display: flex; gap: 10px; flex-wrap: wrap; }
+.fb-item .b { margin-top: 5px; font-size: 12px; color: var(--ink-2); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.fb-card { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; background: #fff; }
+.fb-card + .fb-card { margin-top: 10px; }
+.fb-card h3 { font-size: 14px; font-weight: 600; }
+.fb-card .body { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); line-height: 1.6; white-space: pre-wrap; }
+.fb-card .reply { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--fill); font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }
+
+.usage-lg { display: flex; align-items: flex-end; gap: 6px; height: 180px; }
+.usage-lg .bar { flex: 1; height: 100%; position: relative; background: var(--fill); border-radius: 5px 5px 2px 2px; }
+.usage-lg .bar > i { position: absolute; bottom: 0; left: 0; right: 0; background: var(--blue); border-radius: 5px 5px 2px 2px; }
+.usage-lg .bar > span { position: absolute; top: -16px; left: 50%; transform: translateX(-50%); font-size: 9.5px; color: var(--ink-3); white-space: nowrap; }
+
+.actions-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.select-inline { padding: 6px 10px; font-size: 12px; border-radius: 8px; width: auto; }
+
+@media (max-width: 1180px) {
+  .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .split { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.who{font-size:11.5px;color:var(--ink-3);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

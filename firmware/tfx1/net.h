@@ -1,0 +1,516 @@
+/*
+ * 网络层 v2：WiFi、配网、后台同步、文案下发
+ * 关键点：语言和时区都来自后台，固件里不写死任何中文
+ */
+#pragma once
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <time.h>
+#include <sys/time.h>
+#include "config.h"
+
+struct DeviceConfig {
+  String ssid, pass, backend;
+};
+
+struct MarketSym {
+  String id, ticker, name, state, exch;
+  float price = 0, prev = 0, pct = 0, chg = 0, hi = 0, lo = 0;
+  float series[120];
+  int n = 0;
+  bool stale = false;
+};
+
+struct TodoItem {
+  String text;
+  bool done;
+};
+
+struct AppState {
+  int rev = -1;
+  String page = "clock";
+  String agent = "idle";
+  String title, detail;
+  int brightness = 60, volume = 50;
+  String city = "";
+  int temp = 0;
+  String wtext;
+  int wlow = 0, whigh = 0;
+  int humidity = 0, aqi = 0;
+  String obsTime;
+  TodoItem todos[4];
+  int todoCount = 0;
+  int timerRemain = 0, timerTotal = 0;
+  bool timerRunning = false;
+  String timerLabel;
+  bool online = false;
+  bool localeEn = false;
+  String timeFormat = "24h";
+  String face = "flip";
+  long tzOffset = 28800;
+
+  // 日历
+  int calYear = 0, calMonth = 0, calToday = 0;
+  int calRows = 0;
+  int8_t cal[6][7];
+
+  // 闹钟
+  MarketSym market[3];
+  int marketCount = 0;
+  int marketRev = -1;
+  String marketRange = "1D";
+  bool usColors = true;
+  bool wantSelfTest = false;
+  bool alarmActive = false;
+  String alarmLabel, alarmTime;
+
+  unsigned long lastOkMs = 0;
+  unsigned long syncMs = 0;
+  unsigned long renderMs = 0;
+  unsigned long lastRenderMs = 0;
+  unsigned long renderCount = 0;
+  String renderPage = "";
+};
+
+static DeviceConfig cfg;
+static AppState app;
+static Preferences prefs;
+static WebServer portal(80);
+
+// 后台下发的文案，避免每帧解析
+static DynamicJsonDocument I18N(4096);
+static bool i18nReady = false;
+
+inline const char* LS(const char* key, const char* fallback) {
+  if (!i18nReady) return fallback;
+  JsonObject st = I18N["states"].as<JsonObject>();
+  if (st.isNull()) return fallback;
+  const char* v = st[key] | (const char*)nullptr;
+  return v ? v : fallback;
+}
+
+inline const char* LL(const char* key, const char* fallback) {
+  if (!i18nReady) return fallback;
+  JsonObject lb = I18N["labels"].as<JsonObject>();
+  if (lb.isNull()) return fallback;
+  const char* v = lb[key] | (const char*)nullptr;
+  return v ? v : fallback;
+}
+
+inline const char* WD_SHORT(int i) {
+  if (i < 0 || i > 6 || !i18nReady) return "";
+  JsonArray a = I18N["weekdays"].as<JsonArray>();
+  const char* v = a[i] | (const char*)nullptr;
+  return v ? v : "";
+}
+
+inline const char* WD_FULL(int i) {
+  if (i < 0 || i > 6 || !i18nReady) return "";
+  JsonArray a = I18N["weekdays_full"].as<JsonArray>();
+  const char* v = a[i] | (const char*)nullptr;
+  return v ? v : "";
+}
+
+inline const char* MON_NAME(int m) {
+  if (m < 1 || m > 12 || !i18nReady) return "";
+  JsonArray a = I18N["months"].as<JsonArray>();
+  const char* v = a[m - 1] | (const char*)nullptr;
+  return v ? v : "";
+}
+
+static const char PORTAL_HTML[] PROGMEM = R"HTML(
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TF-X1 Setup</title><style>
+body{background:#0b0f14;color:#e6edf3;font-family:-apple-system,"Microsoft YaHei",sans-serif;padding:24px}
+h2{font-size:18px;margin:0 0 18px}
+label{display:block;font-size:13px;color:#8b949e;margin:14px 0 6px}
+input{width:100%;padding:10px;border-radius:8px;border:1px solid #2a3140;background:#161b22;color:#e6edf3;font-size:15px;box-sizing:border-box}
+button{width:100%;margin-top:22px;padding:12px;border-radius:8px;border:none;background:#39d0a8;color:#04150f;font-size:15px;font-weight:600}
+.tip{font-size:12px;color:#5c6673;margin-top:16px;line-height:1.7}
+</style></head><body>
+<h2>TF-X1 WiFi Setup</h2>
+<form action="/save" method="post">
+  <label>WiFi SSID (2.4G only)</label><input name="ssid" value="%SSID%">
+  <label>Password</label><input name="pass" type="password" value="%PASS%">
+  <label>Backend URL</label><input name="backend" value="%BACKEND%">
+  <button type="submit">Save &amp; Reboot</button>
+</form>
+<div class="tip">Backend looks like http://192.168.3.97:8080/api/v1</div>
+</body></html>
+)HTML";
+
+inline void loadConfig() {
+  prefs.begin("tfx1", false);
+  cfg.ssid = prefs.getString("ssid", WIFI_DEFAULT_SSID);
+  cfg.pass = prefs.getString("pass", WIFI_DEFAULT_PASS);
+  cfg.backend = prefs.getString("backend", BACKEND_DEFAULT);
+  app.brightness = prefs.getInt("bright", 60);
+  app.volume = prefs.getInt("vol", 50);
+  prefs.end();
+}
+
+inline void saveConfig() {
+  prefs.begin("tfx1", false);
+  prefs.putString("ssid", cfg.ssid);
+  prefs.putString("pass", cfg.pass);
+  prefs.putString("backend", cfg.backend);
+  prefs.putInt("bright", app.brightness);
+  prefs.putInt("vol", app.volume);
+  prefs.end();
+}
+
+// ---------------- 配网 ----------------
+inline String portalPage() {
+  String html = FPSTR(PORTAL_HTML);
+  html.replace("%SSID%", cfg.ssid);
+  html.replace("%PASS%", cfg.pass);
+  html.replace("%BACKEND%", cfg.backend);
+  return html;
+}
+
+inline void startPortal() {
+  static bool started = false;
+  if (started) { portal.handleClient(); return; }
+  started = true;
+
+  String apSsid = String(DEVICE_NAME) + "-" + String((uint32_t)(ESP.getEfuseMac() & 0xFFFF), HEX);
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(apSsid.c_str());
+  Serial.print("AP: ");
+  Serial.print(apSsid);
+  Serial.print("  http://");
+  Serial.println(WiFi.softAPIP());
+
+  portal.on("/", HTTP_GET, []() { portal.send(200, "text/html; charset=utf-8", portalPage()); });
+  portal.on("/save", HTTP_POST, []() {
+    if (portal.hasArg("ssid")) cfg.ssid = portal.arg("ssid");
+    if (portal.hasArg("pass")) cfg.pass = portal.arg("pass");
+    if (portal.hasArg("backend")) cfg.backend = portal.arg("backend");
+    saveConfig();
+    portal.send(200, "text/html; charset=utf-8",
+                "<meta charset='utf-8'><body style='background:#0b0f14;color:#e6edf3;font-family:sans-serif;padding:40px'>"
+                "<h2>Saved, rebooting...</h2></body>");
+    delay(1200);
+    ESP.restart();
+  });
+  portal.begin();
+}
+
+inline bool connectWiFi() {
+  if (cfg.ssid.isEmpty()) return false;
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_TIMEOUT_MS) {
+    delay(200);
+    Serial.print(".");
+  }
+  Serial.println();
+  if (WiFi.status() != WL_CONNECTED) return false;
+  Serial.print("IP: ");
+  Serial.println(WiFi.localIP());
+  // 只对时，不加本地偏移——偏移由后台下发，换算在渲染层做
+  configTime(0, 0, NTP_SERVER1, NTP_SERVER2);
+  return true;
+}
+
+inline void servePortalLoop() {
+  if (WiFi.getMode() == WIFI_AP) portal.handleClient();
+}
+
+// ---------------- 日历本地兜底（断网也能看） ----------------
+inline bool isLeap(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+
+inline int daysInMonth(int y, int m) {
+  static const int d[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  if (m == 2 && isLeap(y)) return 29;
+  return d[(m - 1) % 12];
+}
+
+// 0 = 周一
+inline int weekdayOf(int y, int m, int d) {
+  static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+  if (m < 3) y -= 1;
+  int w = (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;  // 0 = Sunday
+  return (w + 6) % 7;
+}
+
+inline void buildLocalCalendar(int y, int m, int today) {
+  app.calYear = y;
+  app.calMonth = m;
+  app.calToday = today;
+  int lead = weekdayOf(y, m, 1);
+  int dim = daysInMonth(y, m);
+  int idx = 0;
+  for (int r = 0; r < 6; r++)
+    for (int c = 0; c < 7; c++) app.cal[r][c] = 0;
+  for (int d = 1; d <= dim; d++) {
+    int cell = lead + d - 1;
+    app.cal[cell / 7][cell % 7] = d;
+    idx = cell / 7;
+  }
+  app.calRows = idx + 1;
+}
+
+// ---------------- 行情（独立通道） ----------------
+inline bool syncMarket() {
+  static unsigned long lastTry = 0;
+  static unsigned long lastErr = 0;
+
+  if (app.page != "market") { lastTry = 0; return false; }   // 离开行情页就重置，回来立刻拉
+  if (WiFi.status() != WL_CONNECTED) return false;
+  unsigned long now = millis();
+  if (now - lastTry < MARKET_INTERVAL_MS) return false;
+  if (now - lastErr < 3000) return false;
+  lastTry = now;
+
+  String url = cfg.backend + "/device/market?rev=" + String(app.marketRev);
+  HTTPClient http;
+  http.setConnectTimeout(2500);
+  http.setTimeout(3000);
+  if (!http.begin(url)) return false;
+  int code = http.GET();
+  if (code != 200) { http.end(); lastErr = millis(); return false; }
+  String body = http.getString();
+  http.end();
+
+  static DynamicJsonDocument mdoc(8192);
+  mdoc.clear();
+  DeserializationError err = deserializeJson(mdoc, body);
+  if (err) {
+    Serial.printf("[market] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
+    lastErr = millis();
+    return false;
+  }
+
+  app.marketRev = mdoc["rev"] | app.marketRev;
+  if (!(mdoc["changed"] | false)) return false;
+
+  app.marketRange = String((const char*)(mdoc["range"] | "1D"));
+  app.marketCount = 0;
+  JsonArray arr = mdoc["symbols"];
+  if (!arr.isNull()) {
+    for (JsonObject o : arr) {
+      if (app.marketCount >= 3) break;
+      MarketSym& m = app.market[app.marketCount];
+      m.id = String((const char*)(o["id"] | ""));
+      m.ticker = String((const char*)(o["ticker"] | ""));
+      m.name = String((const char*)(o["name"] | ""));
+      m.state = String((const char*)(o["state"] | ""));
+      m.exch = String((const char*)(o["exchange"] | ""));
+      m.price = o["price"] | 0.0f;
+      m.chg = o["chg"] | 0.0f;
+      m.prev = o["prev"] | 0.0f;
+      m.pct = o["pct"] | 0.0f;
+      m.hi = o["high"] | 0.0f;
+      m.lo = o["low"] | 0.0f;
+      m.stale = o["stale"] | false;
+      m.n = 0;
+      JsonArray ser = o["series"];
+      if (!ser.isNull()) {
+        for (JsonVariant v : ser) {
+          if (m.n >= 120) break;
+          m.series[m.n++] = v.as<float>();
+        }
+      }
+      app.marketCount++;
+    }
+  }
+  return true;
+}
+
+// ---------------- 同步 ----------------
+inline bool syncBackend() {
+  if (WiFi.status() != WL_CONNECTED) { app.online = false; return false; }
+
+  static unsigned long lastTry = 0, backoff = 0;
+  unsigned long now = millis();
+  if (now - lastTry < SYNC_INTERVAL_MS + backoff) return false;
+  lastTry = now;
+
+  String url = cfg.backend + "/device/sync?mac=" + WiFi.macAddress() +
+               "&fw=" + FW_VERSION + "&rev=" + String(app.rev) +
+               "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
+               "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
+               "&rd=" + String(app.renderMs) + "&sd=" + String(app.syncMs) +
+               "&ra=" + String(millis() - app.lastRenderMs) +
+               "&rssi=" + String(WiFi.RSSI());
+
+  HTTPClient http;
+  http.setConnectTimeout(SYNC_TIMEOUT_MS);
+  http.setTimeout(SYNC_TIMEOUT_MS);
+  if (!http.begin(url)) { app.online = false; return false; }
+
+  unsigned long t0 = millis();
+  int code = http.GET();
+  if (code != 200) {
+    http.end();
+    app.online = false;
+    backoff = (backoff == 0) ? 500 : min(backoff * 2, 2000UL);
+    return false;
+  }
+
+  String body = http.getString();
+  http.end();
+  app.online = true;
+  app.lastOkMs = now;
+  app.syncMs = millis() - t0;
+  backoff = 0;
+  if (millis() - t0 > 300) {
+    Serial.printf("[sync] 慢 %lums / %u B\n", millis() - t0, (unsigned)body.length());
+  }
+
+  // 静态文档只分配一次，避免每秒 malloc 造成堆碎片
+  static DynamicJsonDocument doc(6144);
+  doc.clear();
+  DeserializationError err = deserializeJson(doc, body);
+  if (err) {
+    Serial.printf("[sync] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
+    return false;
+  }
+
+  app.rev = doc["rev"] | app.rev;
+
+  long st = doc["server_time"] | 0;
+  if (st > 1600000000L) {
+    struct timeval tv = {(time_t)st, 0};
+    settimeofday(&tv, nullptr);      // 系统时间统一用 UTC
+  }
+  app.tzOffset = doc["local"]["utc_offset"] | app.tzOffset;
+
+  const char* tf = doc["time_format"] | "24h";
+  app.timeFormat = tf;
+  app.face = String((const char*)(doc["face"] | "flip"));
+
+  // 文案：每次带回来都刷新，切语言不用重刷固件
+  JsonObject i18n = doc["i18n"];
+  if (!i18n.isNull()) {
+    I18N.clear();
+    I18N["states"] = i18n["states"];
+    I18N["weekdays"] = i18n["weekdays"];
+    I18N["weekdays_full"] = i18n["weekdays_full"];
+    I18N["months"] = i18n["months"];
+    I18N["labels"] = i18n["labels"];
+    i18nReady = true;
+    const char* loc = i18n["locale"] | "zh-CN";
+    app.localeEn = (strcmp(loc, "en-US") == 0);
+  }
+
+  if (!(doc["changed"] | false)) return false;
+
+  JsonObject s = doc["settings"];
+  if (!s.isNull()) {
+    app.brightness = s["brightness"] | app.brightness;
+    app.volume = s["volume"] | app.volume;
+  }
+
+  JsonObject a = doc["agent"];
+  if (!a.isNull()) {
+    app.agent = String((const char*)(a["state"] | "idle"));
+    app.title = String((const char*)(a["title"] | ""));
+    app.detail = String((const char*)(a["detail"] | ""));
+  }
+
+  JsonObject p = doc["pages"];
+  if (!p.isNull()) app.page = String((const char*)(p["current"] | "clock"));
+
+  JsonObject w = doc["weather"];
+  if (!w.isNull()) {
+    app.city = String((const char*)(w["city"] | ""));
+    app.temp = w["temp"] | 0;
+    app.wtext = String((const char*)(w["text"] | ""));
+    app.wlow = w["low"] | 0;
+    app.whigh = w["high"] | 0;
+    app.humidity = w["humidity"] | 0;
+    app.aqi = w["aqi"] | 0;
+    app.obsTime = String((const char*)(w["obs_time"] | ""));
+  }
+
+  JsonArray todos = doc["todos"];
+  app.todoCount = 0;
+  if (!todos.isNull()) {
+    for (JsonObject t : todos) {
+      if (app.todoCount >= 4) break;
+      app.todos[app.todoCount].text = String((const char*)(t["text"] | ""));
+      app.todos[app.todoCount].done = t["done"] | false;
+      app.todoCount++;
+    }
+  }
+
+  JsonArray timers = doc["timers"];
+  if (!timers.isNull() && timers.size() > 0) {
+    JsonObject t = timers[timers.size() - 1];
+    app.timerRemain = t["live_remain"] | (t["remain_sec"] | 0);
+    app.timerTotal = t["total_sec"] | 0;
+    app.timerRunning = t["running"] | false;
+    app.timerLabel = String((const char*)(t["label"] | ""));
+  } else {
+    app.timerRemain = 0;
+    app.timerRunning = false;
+  }
+
+  // 日历
+  JsonObject cal = doc["calendar"];
+  if (!cal.isNull() && cal["rows"].size() > 0) {
+    app.calYear = cal["year"] | 0;
+    app.calMonth = cal["month"] | 0;
+    app.calToday = cal["today"] | 0;
+    app.calRows = 0;
+    for (JsonArray row : cal["rows"].as<JsonArray>()) {
+      if (app.calRows >= 6) break;
+      int c = 0;
+      for (JsonVariant v : row) {
+        if (c >= 7) break;
+        app.cal[app.calRows][c++] = (int8_t)(v.as<int>());
+      }
+      while (c < 7) app.cal[app.calRows][c++] = 0;
+      app.calRows++;
+    }
+  }
+
+  // 行情
+  app.marketRange = String((const char*)(doc["market_range"] | "1D"));
+  JsonObject stg = doc["settings"];
+  if (!stg.isNull()) {
+    const char* cs = stg["color_scheme"] | "us";
+    app.usColors = (strcmp(cs, "cn") != 0);
+  }
+  // 闹钟
+  JsonObject al = doc["alarm"];
+  app.alarmActive = !al.isNull();
+  if (app.alarmActive) {
+    app.alarmLabel = String((const char*)(al["label"] | ""));
+    app.alarmTime = String((const char*)(al["time"] | ""));
+  }
+
+  JsonArray cmds = doc["cmd"];
+  if (!cmds.isNull()) {
+    for (JsonVariant c : cmds) {
+      String cmd = c.as<String>();
+      if (cmd.startsWith("PAGE:")) app.page = cmd.substring(5);
+      else if (cmd == "REBOOT") ESP.restart();
+      else if (cmd == "SELFTEST") app.wantSelfTest = true;
+    }
+  }
+
+  return true;
+}
+
+inline void postEvent(const String& type, const String& page) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  HTTPClient http;
+  if (!http.begin(cfg.backend + "/device/event")) return;
+  http.addHeader("Content-Type", "application/json");
+  http.POST("{\"mac\":\"" + WiFi.macAddress() + "\",\"type\":\"" + type +
+            "\",\"page\":\"" + page + "\"}");
+  http.end();
+}
+
+// 设备本地时间（UTC + 后台下发的偏移）
+inline time_t localEpoch() { return time(nullptr) + app.tzOffset; }

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>表盘一览</title>
+<style>
+  body{background:#0b0f14;color:#e6edf3;font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif;margin:0;padding:24px}
+  h1{font-size:16px;font-weight:600;margin:0 0 18px;color:#8b949e}
+  .grid{display:grid;grid-template-columns:repeat(3,240px);gap:22px}
+  .item{text-align:center}
+  canvas{width:240px;height:240px;border-radius:16px;box-shadow:0 0 0 1px #1d2632}
+  .name{margin-top:8px;font-size:12px;color:#8b949e}
+</style>
+</head>
+<body>
+<h1>表盘一览 · 240×240</h1>
+<div class="grid" id="grid"></div>
+<script src="/assets/preview.js"></script>
+<script>
+(async function () {
+  const st = await (await fetch("/api/v1/admin/state")).json();
+  const i18n = await (await fetch("/api/v1/i18n?locale=" + st.locale)).json();
+  const faces = st.faces || [];
+  const grid = document.getElementById("grid");
+  faces.forEach((f) => {
+    const wrap = document.createElement("div");
+    wrap.className = "item";
+    const cv = document.createElement("canvas");
+    cv.width = 240; cv.height = 240;
+    wrap.appendChild(cv);
+    const nm = document.createElement("div");
+    nm.className = "name";
+    nm.textContent = f.name;
+    wrap.appendChild(nm);
+    grid.appendChild(wrap);
+    const s = Object.assign({}, st, { face: f.id, device_online: true,
+      pages: Object.assign({}, st.pages, { current: "clock" }) });
+    Preview.draw(cv, s, i18n.device);
+  });
+})();
+</script>
+</body>
+</html>

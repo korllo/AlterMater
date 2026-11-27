@@ -1,0 +1,31 @@
+[Unit]
+Description=AlterMater smart clock backend (TF-X1)
+Documentation=https://github.com/korllo/AlterMater
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lenovo
+Group=lenovo
+WorkingDirectory=/opt/altermater
+Environment=PYTHONUNBUFFERED=1
+Environment=TFX1_PROXY=http://127.0.0.1:18081
+ExecStart=/usr/bin/python3 /opt/altermater/server.py --host 127.0.0.1 --port 18910
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+
+# 基础加固
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/altermater
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
