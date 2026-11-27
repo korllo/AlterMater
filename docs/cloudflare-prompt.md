@@ -1,97 +1,88 @@
-# Cloudflare 隧道接入（交给有 Cloudflare 权限的账号执行）
+# Cloudflare 正式域名接入（交给有 Cloudflare 权限的账号执行）
 
-本机没有 Cloudflare 登录态。下面的提示词直接复制给能登录 Cloudflare 的助手（ChatGPT），
-拿回 **隧道 Token** 与**域名**，剩下的在服务器上一条命令完成。
+**目标域名**：`altermater.spotairpod.com`
+**回源**：`http://127.0.0.1:18910`（与 cloudflared 同机）
+**现状**：服务器上已有 `office-cloudflared`、`agent-terminal-web` 两条隧道在跑，
+分别服务 `az.` / `ads.` / `terminal.` 三个子域 —— **不要动它们**。
+
+本机没有 Cloudflare 登录态，所以这一步需要能登录 Cloudflare 的账号（ChatGPT）执行，
+只需交回一个 Token，其余我在服务器上一条命令完成。
 
 ---
 
-## 一、我需要什么（回执格式）
-
-让 Cloudflare 侧按这个格式回给你，别多别少：
-
-```
-DOMAIN=altermater.<你的根域名>
-TUNNEL_NAME=altermater
-TUNNEL_ID=<uuid>
-TUNNEL_TOKEN=eyJhIjoi...(很长的一整串)
-```
-
-## 二、提示词（原样复制）
+## 一、提示词（原样复制给 ChatGPT）
 
 ```text
-You are operating my Cloudflare account. I need a named Cloudflare Tunnel that
-exposes a self-hosted HTTP service on my Ubuntu server, plus a DNS record and
-automatic HTTPS. Do NOT change any other DNS records, zones, or existing tunnels.
+You are operating my Cloudflare account. I need ONE new named Cloudflare Tunnel
+plus a DNS record, for a self-hosted app. Do not modify anything else.
 
-Context:
-- The service runs on the same machine as cloudflared, at http://127.0.0.1:18910
-- It is a plain HTTP app (Python http.server). No websockets required, but HTTP/1.1.
-- I want the public hostname: altermater.<my-root-domain>
-  If I already own a zone in this account, use it and tell me which one you picked.
-  Prefer a subdomain; never touch the apex record.
+Hard constraints:
+- Zone: spotairpod.com (already in this account). Use it.
+- Create subdomain: altermater.spotairpod.com
+- Do NOT touch these existing records/services: az.spotairpod.com, ads.spotairpod.com,
+  terminal.spotairpod.com, and the tunnels named "office-cloudflared" and
+  "agent-terminal-web". They are production.
+- The origin is on the same host as the connector: http://127.0.0.1:18910 (plain HTTP,
+  HTTP/1.1, no websockets). It is a Python service.
+- The site must be PUBLIC (no Cloudflare Access / no service token). End users and
+  IoT devices connect to it directly.
 
 Steps:
-1. Go to Zero Trust dashboard -> Networks -> Tunnels -> Create a tunnel.
-   Choose "Cloudflared" connector, name it "altermater".
-   Copy the connector token (the long eyJ... string). Do not install anything.
-2. In that tunnel, add a Public Hostname:
-   - Subdomain: altermater
-   - Domain: <root domain you picked>
-   - Service type: HTTP
-   - URL: 127.0.0.1:18910
-   - Leave TLS/HTTP settings default. Enable "No TLS Verify" OFF.
-3. Confirm the DNS CNAME for altermater.<root> now points to
-   <TUNNEL_ID>.cfargotunnel.com (proxied / orange cloud ON).
-4. Set SSL/TLS encryption mode for the zone to "Full" (not Flexible).
-   Leave Always Use HTTPS ON. Do not enable Rocket Loader.
-5. Do not create Access policies / service tokens; the site must be publicly
-   reachable so end users and IoT devices can connect.
+1. Zero Trust dashboard -> Networks -> Tunnels -> Create a tunnel -> Cloudflared.
+   Name it exactly: altermater
+   Copy the connector token (the long string starting with eyJ). Do not install
+   anything, do not run any command.
+2. Inside that tunnel -> Public Hostname -> Add a public hostname:
+   Subdomain: altermater
+   Domain: spotairpod.com
+   Path: (empty)
+   Service Type: HTTP
+   URL: 127.0.0.1:18910
+   Additional application settings: leave everything default (no Access, no
+   header modification, no TLS settings).
+3. Verify a proxied (orange cloud) CNAME exists for altermater.spotairpod.com
+   pointing to <TUNNEL_ID>.cfargotunnel.com.
+4. Zone SSL/TLS mode must stay "Full" (never "Flexible"). Always Use HTTPS: ON.
+   Rocket Loader: OFF. Do not enable anything under Speed that rewrites HTML.
 
-Report back exactly this, nothing else:
-DOMAIN=...
+Reply with exactly these four lines, nothing else:
+DOMAIN=altermater.spotairpod.com
 TUNNEL_NAME=altermater
-TUNNEL_ID=...
-TUNNEL_TOKEN=...
+TUNNEL_ID=<the uuid>
+TUNNEL_TOKEN=<the eyJ... string>
 ```
 
-## 三、拿到 Token 后我这边执行
+## 二、拿到 Token 后我执行（一条命令）
 
 ```bash
-# 1. 安装 cloudflared（若未安装）
-curl -fsSL -o /tmp/cloudflared \
-  https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
-sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
-
-# 2. 用 Token 注册为系统服务（Token 即配置，无需 config.yml）
-sudo cloudflared service install <TUNNEL_TOKEN>
-
-# 3. 校验
-sudo systemctl status cloudflared
-curl -I https://altermater.<域名>/
+sudo bash /tmp/deploy/tunnel-install.sh '<TUNNEL_TOKEN>'
 ```
 
-`cloudflared service install <token>` 会写 `/etc/systemd/system/cloudflared.service`
-并开机自启；隧道配置在 Cloudflare 侧，改 hostname 不用动服务器。
+脚本会：装 cloudflared（复用服务器上已有的 2026.9.0 二进制）→ 停掉临时快速隧道
+→ `cloudflared service install <token>` → 强制 `--protocol http2`（该网络 QUIC 不稳）
+→ 重启并打印连接状态 → 回源健康检查。
 
-## 四、验收
-
-| 检查 | 期望 |
-|---|---|
-| `curl -I https://<域名>/` | `HTTP/2 200`，`server: cloudflare` |
-| `curl https://<域名>/api/v1/health` | `{"ok": true, "service": "altermater", ...}` |
-| 浏览器打开 `https://<域名>/admin/` | 商家后台正常，证书由 Cloudflare 签发 |
-| 设备 `device/sync` | 走 443，无需在固件里信任自签证书 |
-
-## 五、如果不给 Token（备选：API 直连）
-
-有 Account API Token 时也可以全自动，我这边执行：
+## 三、验收
 
 ```bash
-# 创建隧道
+curl -I  https://altermater.spotairpod.com/               # 200, server: cloudflare
+curl -s  https://altermater.spotairpod.com/api/v1/health   # {"ok": true, ...}
+curl -s -o /dev/null -w '%{http_code}\n' https://altermater.spotairpod.com/admin/
+```
+
+浏览器打开 `https://altermater.spotairpod.com/admin/` → 商家后台（证书由 Cloudflare 签发）。
+
+## 四、备选：如果我拿到 API Token
+
+需要 `Account: Cloudflare Tunnel:Edit` + `Zone: DNS:Edit`，全自动建隧道与解析：
+
+```bash
 curl -s -X POST "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/cfd_tunnel" \
   -H "Authorization: Bearer $CF_API_TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"altermater","config_src":"cloudflare"}'
-# 解析 CNAME 到 <TUNNEL_ID>.cfargotunnel.com
 ```
 
-需要 `Account:Cloudflare Tunnel:Edit` + `Zone:DNS:Edit` 两个权限。
+## 五、当前临时地址（可用，但会失效）
+
+`https://fathers-wagner-moss-trackback.trycloudflare.com`
+—— 快速隧道，进程重启即失效，仅用于今天验收。正式域名接上后我会停掉它。

@@ -76,7 +76,18 @@ sudo tar czf ~/altermater-$(date +%F).tgz -C /opt altermater
 2. 绑定设备：买家后台「绑定设备」→ 6 位绑定码 → 设备端输入。
 3. 检查 `docs/go-live.md` 的上线清单（密钥、备份、限流、隐私页）。
 
-## 6. 已知边界
+## 6. 设备指向线上
+
+固件默认连内网后台；上线后两种改法：
+
+1. **配网门户**：长按触摸进 AP，`Backend URL` 填 `https://<域名>/api/v1`。
+2. **改默认值**：`firmware/tfx1/config.h` 的 `BACKEND_DEFAULT` 改成线上地址后重刷。
+
+固件已支持 HTTPS（`net.h` 的 `httpBegin()`）：`https://` 走 `WiFiClientSecure`，
+默认跳过证书校验（`TLS_VERIFY 0`），并开启长连接复用，握手只做一次。
+广域网轮询建议把 `SYNC_INTERVAL_MS` 调到 400–600，别用内网的 150。
+
+## 7. 已知边界
 
 - 服务器直连 Yahoo / Coinbase 不通，必须经 `TFX1_PROXY`；代理断开时行情走缓存并标 `stale`。
 - 时区依赖 `zoneinfo`（Linux 自带 tzdata）；Windows 开发机无 tzdata 时走内置静态表。

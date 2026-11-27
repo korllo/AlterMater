@@ -5,6 +5,7 @@
 #pragma once
 
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -12,6 +13,29 @@
 #include <time.h>
 #include <sys/time.h>
 #include "config.h"
+
+// ---------------- HTTPS ----------------
+// 线上域名走 Cloudflare，证书由公共 CA 签发；设备不内置证书包，
+// 默认跳过校验（只传页面/行情，不含凭据）。需要严格校验时把 TLS_VERIFY 置 1
+// 并用 setCACert() 载入根证书。
+#ifndef TLS_VERIFY
+#define TLS_VERIFY 0
+#endif
+
+inline WiFiClientSecure &tlsClient() {
+  static WiFiClientSecure c;
+  return c;
+}
+
+inline bool httpBegin(HTTPClient &http, const String &url) {
+  http.setReuse(true);   // 保持连接，HTTPS 握手只做一次
+  if (url.startsWith("https")) {
+    if (!TLS_VERIFY) tlsClient().setInsecure();
+    return http.begin(tlsClient(), url);
+  }
+  return http.begin(url);
+}
+
 
 struct DeviceConfig {
   String ssid, pass, backend;
@@ -274,7 +298,7 @@ inline bool syncMarket() {
   HTTPClient http;
   http.setConnectTimeout(2500);
   http.setTimeout(3000);
-  if (!http.begin(url)) return false;
+  if (!httpBegin(http, url)) return false;
   int code = http.GET();
   if (code != 200) { http.end(); lastErr = millis(); return false; }
   String body = http.getString();
@@ -345,7 +369,7 @@ inline bool syncBackend() {
   HTTPClient http;
   http.setConnectTimeout(SYNC_TIMEOUT_MS);
   http.setTimeout(SYNC_TIMEOUT_MS);
-  if (!http.begin(url)) { app.online = false; return false; }
+  if (!httpBegin(http, url)) { app.online = false; return false; }
 
   unsigned long t0 = millis();
   int code = http.GET();
@@ -505,7 +529,7 @@ inline bool syncBackend() {
 inline void postEvent(const String& type, const String& page) {
   if (WiFi.status() != WL_CONNECTED) return;
   HTTPClient http;
-  if (!http.begin(cfg.backend + "/device/event")) return;
+  if (!httpBegin(http, cfg.backend + "/device/event")) return;
   http.addHeader("Content-Type", "application/json");
   http.POST("{\"mac\":\"" + WiFi.macAddress() + "\",\"type\":\"" + type +
             "\",\"page\":\"" + page + "\"}");
