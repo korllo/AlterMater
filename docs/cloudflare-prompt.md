@@ -1,88 +1,46 @@
-# Cloudflare 正式域名接入（交给有 Cloudflare 权限的账号执行）
+# Cloudflare 隧道接入记录（已完成）
 
-**目标域名**：`altermater.spotairpod.com`
-**回源**：`http://127.0.0.1:18910`（与 cloudflared 同机）
-**现状**：服务器上已有 `office-cloudflared`、`agent-terminal-web` 两条隧道在跑，
-分别服务 `az.` / `ads.` / `terminal.` 三个子域 —— **不要动它们**。
+**状态：已上线** <https://altermater.spotairpod.com/>
 
-本机没有 Cloudflare 登录态，所以这一步需要能登录 Cloudflare 的账号（ChatGPT）执行，
-只需交回一个 Token，其余我在服务器上一条命令完成。
+| 项 | 值 |
+|---|---|
+| 域名 | altermater.spotairpod.com（区域 spotairpod.com） |
+| 隧道名 | altermater |
+| TUNNEL_ID | 7d3118ca-eaed-4f9e-bc26-75df347f9d49 |
+| 账号 ID | 2c49255799c65d8f36815953f5ff0afa |
+| 回源 | http://127.0.0.1:18910 |
+| 证书 | Let's Encrypt，Cloudflare 自动签发（`CN=spotairpod.com` 通配） |
+| 协议 | HTTP/2（QUIC 在该网络不稳定） |
+
+服务器上：`/etc/cloudflared/token` 存 Token（600），`cloudflared.service` 由
+`deploy/tunnel-install.sh` 生成，`Restart=on-failure`。
 
 ---
 
-## 一、提示词（原样复制给 ChatGPT）
+## 踩过的两个坑（复现时会遇到）
 
-```text
-You are operating my Cloudflare account. I need ONE new named Cloudflare Tunnel
-plus a DNS record, for a self-hosted app. Do not modify anything else.
+1. **Token 必须用文本传输**。截图里长串折成三行，转写必然错字符，症状是
+   `ERR Register tunnel error: Unauthorized: Invalid tunnel secret`。
+   Token 解出来是 `{"a":账号,"t":隧道ID,"s":密钥}`，账号和隧道 ID 往往都对、
+   只有 `s` 错 —— 看到这个报错先怀疑字符转录，别怀疑配置。
+2. **必须强制 `--protocol http2`**。该机房到 `region2.v2.argotunnel.com` 的 QUIC
+   反复 `datagram manager error: timeout`，表现为 Cloudflare 返回 **Error 1033**。
+   `cloudflared service install` 默认用 notify 型单元且 `TimeoutStartSec=15`，
+   会被 precheck 拖超时；脚本改成 `Type=simple` + `TimeoutStartSec=60` + `--protocol http2`。
 
-Hard constraints:
-- Zone: spotairpod.com (already in this account). Use it.
-- Create subdomain: altermater.spotairpod.com
-- Do NOT touch these existing records/services: az.spotairpod.com, ads.spotairpod.com,
-  terminal.spotairpod.com, and the tunnels named "office-cloudflared" and
-  "agent-terminal-web". They are production.
-- The origin is on the same host as the connector: http://127.0.0.1:18910 (plain HTTP,
-  HTTP/1.1, no websockets). It is a Python service.
-- The site must be PUBLIC (no Cloudflare Access / no service token). End users and
-  IoT devices connect to it directly.
-
-Steps:
-1. Zero Trust dashboard -> Networks -> Tunnels -> Create a tunnel -> Cloudflared.
-   Name it exactly: altermater
-   Copy the connector token (the long string starting with eyJ). Do not install
-   anything, do not run any command.
-2. Inside that tunnel -> Public Hostname -> Add a public hostname:
-   Subdomain: altermater
-   Domain: spotairpod.com
-   Path: (empty)
-   Service Type: HTTP
-   URL: 127.0.0.1:18910
-   Additional application settings: leave everything default (no Access, no
-   header modification, no TLS settings).
-3. Verify a proxied (orange cloud) CNAME exists for altermater.spotairpod.com
-   pointing to <TUNNEL_ID>.cfargotunnel.com.
-4. Zone SSL/TLS mode must stay "Full" (never "Flexible"). Always Use HTTPS: ON.
-   Rocket Loader: OFF. Do not enable anything under Speed that rewrites HTML.
-
-Reply with exactly these four lines, nothing else:
-DOMAIN=altermater.spotairpod.com
-TUNNEL_NAME=altermater
-TUNNEL_ID=<the uuid>
-TUNNEL_TOKEN=<the eyJ... string>
-```
-
-## 二、拿到 Token 后我执行（一条命令）
+## 验收命令
 
 ```bash
-sudo bash /tmp/deploy/tunnel-install.sh '<TUNNEL_TOKEN>'
-```
-
-脚本会：装 cloudflared（复用服务器上已有的 2026.9.0 二进制）→ 停掉临时快速隧道
-→ `cloudflared service install <token>` → 强制 `--protocol http2`（该网络 QUIC 不稳）
-→ 重启并打印连接状态 → 回源健康检查。
-
-## 三、验收
-
-```bash
-curl -I  https://altermater.spotairpod.com/               # 200, server: cloudflare
-curl -s  https://altermater.spotairpod.com/api/v1/health   # {"ok": true, ...}
+curl -I  https://altermater.spotairpod.com/                    # 200 + server: cloudflare
+curl -s  https://altermater.spotairpod.com/api/v1/health        # {"ok": true,...}
 curl -s -o /dev/null -w '%{http_code}\n' https://altermater.spotairpod.com/admin/
 ```
 
-浏览器打开 `https://altermater.spotairpod.com/admin/` → 商家后台（证书由 Cloudflare 签发）。
+⚠️ 本机沙箱默认走 `https_proxy=127.0.0.1:7812`，测该域名会因为本地代理握手失败报
+`code=000`，加 `--noproxy '*'` 或直接在服务器上测。
 
-## 四、备选：如果我拿到 API Token
+## 换域名 / 加主机名
 
-需要 `Account: Cloudflare Tunnel:Edit` + `Zone: DNS:Edit`，全自动建隧道与解析：
-
-```bash
-curl -s -X POST "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/cfd_tunnel" \
-  -H "Authorization: Bearer $CF_API_TOKEN" -H "Content-Type: application/json" \
-  -d '{"name":"altermater","config_src":"cloudflare"}'
-```
-
-## 五、当前临时地址（可用，但会失效）
-
-`https://fathers-wagner-moss-trackback.trycloudflare.com`
-—— 快速隧道，进程重启即失效，仅用于今天验收。正式域名接上后我会停掉它。
+隧道是 dashboard 托管（`config_src=cloudflare`），改 hostname 在
+Zero Trust → Networks → Tunnels → altermater → Public Hostname 里改，服务器不用动。
+若拿到新 Token，直接 `sudo bash deploy/tunnel-install.sh '<NEW_TOKEN>'`。

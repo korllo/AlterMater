@@ -35,12 +35,13 @@
 #define WIFI_DEFAULT_PASS "Fei18602116016"
 
 // ---------------- 后台 ----------------
-// 本机后台地址（末尾不带斜杠）。换后台只改这一行。
-#define BACKEND_DEFAULT "http://192.168.3.97:8080/api/v1"
+// 线上地址（Cloudflare 隧道 + HTTPS，末尾不带斜杠）。
+// 局域网调试时在配网页把 Backend URL 改成 http://<内网IP>:8080/api/v1 即可，会存进 NVS。
+#define BACKEND_DEFAULT "https://altermater.spotairpod.com/api/v1"
 
-#define SYNC_INTERVAL_MS   150      // 页面/状态轮询（越小切换越快，2.5KB 载荷可承受）
+#define SYNC_INTERVAL_MS   150      // 页面/状态轮询（局域网 150ms；广域网受 RTT 限制约 0.4-1.5s）
 #define MARKET_INTERVAL_MS 15000    // 行情单独拉取，不上关键路径
-#define SYNC_TIMEOUT_MS    2500
+#define SYNC_TIMEOUT_MS    4000     // 广域 + TLS 握手比局域网慢，给足余量
 #define WIFI_TIMEOUT_MS    15000
 #define NTP_SERVER1        "ntp6.aliyun.com"
 #define NTP_SERVER2        "ntp.aliyun.com"

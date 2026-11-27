@@ -2,15 +2,25 @@
 
 > 目标：AlterMater 长期跑在服务器上，本地只做开发。域名走 Cloudflare 隧道，自动 HTTPS。
 
+**当前线上地址**：<https://altermater.spotairpod.com/>
+商家后台 `/admin/`，买家后台 `/portal/`，开发台 `/dev/`。
+
+| 项 | 值 |
+|---|---|
+| 域名 | altermater.spotairpod.com（Cloudflare，Let's Encrypt 证书） |
+| 隧道 | 命名隧道 `altermater` / `7d3118ca-eaed-4f9e-bc26-75df347f9d49` |
+| 连接器 | `cloudflared.service`，强制 `--protocol http2`，出口 LAX |
+| 实测 | 首字节 1.0–1.6 s（服务器自测，含中国→LAX 隧道往返） |
+
 ## 1. 拓扑
 
 ```
 浏览器 / ESP32 设备
-      │  https://<域名>
+      │  https://altermater.spotairpod.com
       ▼
-Cloudflare 边缘  ──Tunnel──▶  cloudflared (服务器本机)  ──▶  127.0.0.1:18910  altermater.service
-                                                              ▲
-尾座直连调试  ──▶ nginx 100.117.199.16:18911 ─────────────────┘
+Cloudflare 边缘(LAX)  ──Tunnel(http2)──▶  cloudflared  ──▶  127.0.0.1:18910  altermater.service
+                                                            ▲
+尾座直连调试  ──▶ nginx 100.117.199.16:18911 ───────────────┘
 ```
 
 - 应用只监听 `127.0.0.1:18910`，不对公网暴露端口，全部流量经隧道。
@@ -80,14 +90,14 @@ sudo tar czf ~/altermater-$(date +%F).tgz -C /opt altermater
 
 ## 6. 设备指向线上
 
-固件默认连内网后台；上线后两种改法：
+固件默认已指向 `https://altermater.spotairpod.com/api/v1`（`config.h` 的 `BACKEND_DEFAULT`）。
+局域网调试时两种改法：
 
-1. **配网门户**：长按触摸进 AP，`Backend URL` 填 `https://<域名>/api/v1`。
-2. **改默认值**：`firmware/tfx1/config.h` 的 `BACKEND_DEFAULT` 改成线上地址后重刷。
+1. **配网门户**：长按触摸进 AP，`Backend URL` 填 `http://<内网IP>:8080/api/v1`，存 NVS。
+2. **改默认值**：改 `BACKEND_DEFAULT` 后重刷。
 
-固件已支持 HTTPS（`net.h` 的 `httpBegin()`）：`https://` 走 `WiFiClientSecure`，
-默认跳过证书校验（`TLS_VERIFY 0`），并开启长连接复用，握手只做一次。
-广域网轮询建议把 `SYNC_INTERVAL_MS` 调到 400–600，别用内网的 150。
+固件 HTTPS 走 `net.h` 的 `httpBegin()`：`WiFiClientSecure` + `setInsecure()` + `setReuse(true)`，
+握手只做一次。广域网轮询实际节奏受 RTT 限制（约 0.4–1.5 s/次），不是内网的 150 ms。
 
 ## 7. 已知边界
 
