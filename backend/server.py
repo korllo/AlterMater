@@ -462,8 +462,9 @@ class Handler(BaseHTTPRequestHandler):
         if not app_db.DEMO and path in CONTROL:
             acct = api_auth.current(self.headers)
             mac = store.STATE["device"].get("mac", "")
-            owned = acct and app_db.one("SELECT id FROM devices WHERE mac=? AND account_id=?",
-                                        (mac, acct["id"]))
+            is_staff = bool(acct and acct.get("role") in ("owner", "support"))
+            owned = is_staff or (acct and app_db.one(
+                "SELECT id FROM devices WHERE mac=? AND account_id=?", (mac, acct["id"])))
             if not owned:
                 self._json({"ok": False, "error": "没有这台设备的控制权限"}, 403)
                 return

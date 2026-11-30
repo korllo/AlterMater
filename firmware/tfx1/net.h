@@ -28,14 +28,23 @@ inline WiFiClientSecure &tlsClient() {
 }
 
 inline bool httpBegin(HTTPClient &http, const String &url) {
-  http.setReuse(true);   // 保持连接，HTTPS 握手只做一次
+  // 不复用连接：Cloudflare 会主动关闭空闲连接，复用半死的 socket 会让 GET 永久阻塞
+  http.setReuse(false);
   String scheme = url.substring(0, 8);
   scheme.toLowerCase();
   if (scheme.startsWith("https")) {
-    if (!TLS_VERIFY) tlsClient().setInsecure();
-    return http.begin(tlsClient(), url);
+    WiFiClientSecure &c = tlsClient();
+    c.stop();          // 丢掉上一次残留会话
+    c.setTimeout(6);   // 连接/读超时（秒），避免无界阻塞
+    if (!TLS_VERIFY) c.setInsecure();
+    return http.begin(c, url);
   }
   return http.begin(url);
+}
+
+inline void httpClose(HTTPClient &http) {
+  http.end();
+  tlsClient().stop();   // 一起关掉，别留半开 socket
 }
 
 
@@ -231,6 +240,10 @@ inline bool connectWiFi() {
   if (cfg.ssid.isEmpty()) return false;
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
+  // 路由器自带 DNS 解析境外域名常常 2-5 秒甚至卡死，指定公共 DNS 并缩短重试
+  IPAddress dns1(223, 5, 5, 5);      // AliDNS
+  IPAddress dns2(119, 29, 29, 29);   // DNSPod
+  WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE, dns1, dns2);
   WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_TIMEOUT_MS) {
@@ -302,9 +315,9 @@ inline bool syncMarket() {
   http.setTimeout(3000);
   if (!httpBegin(http, url)) return false;
   int code = http.GET();
-  if (code != 200) { http.end(); lastErr = millis(); return false; }
+  if (code != 200) { httpClose(http); lastErr = millis(); return false; }
   String body = http.getString();
-  http.end();
+  httpClose(http);
 
   static DynamicJsonDocument mdoc(8192);
   mdoc.clear();
@@ -357,7 +370,9 @@ inline bool syncBackend() {
 
   static unsigned long lastTry = 0, backoff = 0;
   unsigned long now = millis();
-  if (now - lastTry < SYNC_INTERVAL_MS + backoff) return false;
+  // 线上走 https：每次都要 TCP+TLS 握手，间隔放 400ms，别把 DNS/握手打爆；内网仍 150ms
+  unsigned long interval = cfg.backend.startsWith("https") ? 400 : SYNC_INTERVAL_MS;
+  if (now - lastTry < interval + backoff) return false;
   lastTry = now;
 
   String url = cfg.backend + "/device/sync?mac=" + WiFi.macAddress() +
@@ -376,14 +391,23 @@ inline bool syncBackend() {
   unsigned long t0 = millis();
   int code = http.GET();
   if (code != 200) {
-    http.end();
+    httpClose(http);
     app.online = false;
     backoff = (backoff == 0) ? 500 : min(backoff * 2, 2000UL);
+    // 连续失败 15 次（约 30 秒）就重连 WiFi，清掉 DNS 缓存与半开连接
+    static uint16_t fails = 0;
+    if (++fails >= 15) {
+      fails = 0;
+      Serial.println("[net] 连续失败，重连 WiFi");
+      WiFi.disconnect();
+      delay(200);
+      WiFi.reconnect();
+    }
     return false;
   }
 
   String body = http.getString();
-  http.end();
+  httpClose(http);
   app.online = true;
   app.lastOkMs = now;
   app.syncMs = millis() - t0;
@@ -535,7 +559,7 @@ inline void postEvent(const String& type, const String& page) {
   http.addHeader("Content-Type", "application/json");
   http.POST("{\"mac\":\"" + WiFi.macAddress() + "\",\"type\":\"" + type +
             "\",\"page\":\"" + page + "\"}");
-  http.end();
+  httpClose(http);
 }
 
 // 设备本地时间（UTC + 后台下发的偏移）

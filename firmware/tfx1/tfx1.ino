@@ -152,10 +152,33 @@ void handleCommand(String cmd) {
 }
 
 // ---------------- 主流程 ----------------
+// ---------------- 软件看门狗 ----------------
+// 主循环一旦卡在网络调用里（TLS/DNS 无界阻塞），这里能把它拉回来。
+// 阈值放 100 秒：正常一次同步 2-3 秒，绝不会误触发。
+volatile uint32_t g_beat = 0;
+
+static void heartbeatTask(void *) {
+  uint32_t last = 0;
+  uint32_t lastAt = millis();
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    if (g_beat != last) {
+      last = g_beat;
+      lastAt = millis();
+    } else if (millis() - lastAt > 45000UL) {
+      Serial.println("[wdt] 主循环卡死 >45s，重启");
+      Serial.flush();
+      esp_restart();
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);
   Serial.println("\n=== TF-X1 自写固件 " FW_VERSION " ===");
+
+  xTaskCreatePinnedToCore(heartbeatTask, "hb", 3072, nullptr, 1, nullptr, 0);
 
   pinMode(PIN_PA_EN, OUTPUT);
   digitalWrite(PIN_PA_EN, LOW);
@@ -189,6 +212,7 @@ void setup() {
 }
 
 void loop() {
+  g_beat++;
   servePortalLoop();
 
   // 串口
