@@ -39,7 +39,10 @@
 // 局域网调试时在配网页把 Backend URL 改成 http://<内网IP>:8080/api/v1 即可，会存进 NVS。
 // 只在主机打开串口时才打印：没人收的 USB CDC 数据会塞满发送缓冲，
 // write() 就会反复等 100ms，长期累积会把主循环拖垮（表现为设备"离线"）。
-#define LOG_ON() ((bool)Serial)
+// SERIAL_LOG=0 时日志在编译期就被去掉，现场部署不受 USB CDC 影响。
+// 需要看日志时改成 1 重刷，并保持串口监视器打开。
+#define SERIAL_LOG 0
+#define LOG_ON() (SERIAL_LOG && (bool)Serial)
 #define LOGF(...) do { if (LOG_ON()) Serial.printf(__VA_ARGS__); } while (0)
 #define LOGLN(x)  do { if (LOG_ON()) Serial.println(x); } while (0)
 
