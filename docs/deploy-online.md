@@ -104,3 +104,23 @@ sudo tar czf ~/altermater-$(date +%F).tgz -C /opt altermater
 - 服务器直连 Yahoo / Coinbase 不通，必须经 `TFX1_PROXY`；代理断开时行情走缓存并标 `stale`。
 - 时区依赖 `zoneinfo`（Linux 自带 tzdata）；Windows 开发机无 tzdata 时走内置静态表。
 - 访客定位依赖 `CF-Connecting-IP`，故必须经 Cloudflare 或 nginx 透传，不能直连 18910。
+
+## 8. 邮件（注册验证 / 找回密码）
+
+阿里云企业邮箱，凭据只放 systemd drop-in，不进仓库：
+
+```ini
+# /etc/systemd/system/altermater.service.d/smtp.conf   (chmod 600)
+[Service]
+Environment=ALTERMATER_SMTP_HOST=smtp.qiye.aliyun.com
+Environment=ALTERMATER_SMTP_PORT=465
+Environment=ALTERMATER_SMTP_USER=cs@meenova.cn
+Environment=ALTERMATER_SMTP_PASS=***
+Environment=ALTERMATER_SMTP_FROM=cs@meenova.cn
+Environment=ALTERMATER_ALERT_TO=cs@meenova.cn
+```
+
+注意：`smtp.give.aliyun.com` 这类租户域名在公网解析不到（NXDOMAIN），
+统一用 `smtp.qiye.aliyun.com:465` / `imap.qiye.aliyun.com:993`。
+
+`/api/v1/auth/me` 会返回 `mail: true/false`，前端据此决定是否显示验证码输入框。
