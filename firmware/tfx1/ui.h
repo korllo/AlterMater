@@ -843,7 +843,7 @@ inline void drawSelfTest() {
 inline void uiBegin() {
   spr.setColorDepth(16);
   if (!spr.createSprite(240, 240)) {
-    Serial.println("sprite alloc failed");
+    LOGLN("sprite alloc failed");
     return;
   }
   spr.loadFont(FontMain);
@@ -873,7 +873,7 @@ inline void render(bool animate = true) {
   bool changed = (key != lastKey) && lastKey.length();
   lastKey = key;
   if (changed) {
-    Serial.printf("[page] %s rev=%d 间隔=%lums heap=%u\n", app.page.c_str(), app.rev,
+    LOGF("[page] %s rev=%d 间隔=%lums heap=%u\n", app.page.c_str(), app.rev,
                   lastRenderAt ? (millis() - lastRenderAt) : 0,
                   (unsigned)ESP.getFreeHeap());
   }

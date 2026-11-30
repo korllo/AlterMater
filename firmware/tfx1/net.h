@@ -219,7 +219,7 @@ inline void startPortal() {
   Serial.print("AP: ");
   Serial.print(apSsid);
   Serial.print("  http://");
-  Serial.println(WiFi.softAPIP());
+  LOGLN(WiFi.softAPIP());
 
   portal.on("/", HTTP_GET, []() { portal.send(200, "text/html; charset=utf-8", portalPage()); });
   portal.on("/save", HTTP_POST, []() {
@@ -250,10 +250,10 @@ inline bool connectWiFi() {
     delay(200);
     Serial.print(".");
   }
-  Serial.println();
+  LOGLN();
   if (WiFi.status() != WL_CONNECTED) return false;
   Serial.print("IP: ");
-  Serial.println(WiFi.localIP());
+  LOGLN(WiFi.localIP());
   // 只对时，不加本地偏移——偏移由后台下发，换算在渲染层做
   configTime(0, 0, NTP_SERVER1, NTP_SERVER2);
   return true;
@@ -323,7 +323,7 @@ inline bool syncMarket() {
   mdoc.clear();
   DeserializationError err = deserializeJson(mdoc, body);
   if (err) {
-    Serial.printf("[market] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
+    LOGF("[market] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
     lastErr = millis();
     return false;
   }
@@ -398,7 +398,7 @@ inline bool syncBackend() {
     static uint16_t fails = 0;
     if (++fails >= 15) {
       fails = 0;
-      Serial.println("[net] 连续失败，重连 WiFi");
+      LOGLN("[net] 连续失败，重连 WiFi");
       WiFi.disconnect();
       delay(200);
       WiFi.reconnect();
@@ -413,7 +413,7 @@ inline bool syncBackend() {
   app.syncMs = millis() - t0;
   backoff = 0;
   if (millis() - t0 > 300) {
-    Serial.printf("[sync] 慢 %lums / %u B\n", millis() - t0, (unsigned)body.length());
+    LOGF("[sync] 慢 %lums / %u B\n", millis() - t0, (unsigned)body.length());
   }
 
   // 静态文档只分配一次，避免每秒 malloc 造成堆碎片
@@ -421,7 +421,7 @@ inline bool syncBackend() {
   doc.clear();
   DeserializationError err = deserializeJson(doc, body);
   if (err) {
-    Serial.printf("[sync] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
+    LOGF("[sync] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
     return false;
   }
 

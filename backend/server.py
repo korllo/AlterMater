@@ -350,7 +350,9 @@ class Handler(BaseHTTPRequestHandler):
                               "weekday": t.tm_wday}
                 s["calendar"] = store.calendar_grid(t)
                 s["server_time"] = store.now_ts()
-                s["device_online"] = (time.time() - (s["device"].get("last_seen") or 0)) < 15
+                # 设备实际 2.5 秒一次同步；跨洋链路偶有 15-30 秒空档，
+                # 阈值放到 45 秒（约 18 次漏报）再判离线，避免抖动被误报
+                s["device_online"] = (time.time() - (s["device"].get("last_seen") or 0)) < 45
                 s["locales"] = [{"id": k, "name": i18n.T[k]["name"]} for k in i18n.LOCALES]
                 s["zones"] = i18n.COMMON_ZONES
                 s["offset_label"] = geo.offset_label(s["location"].get("utc_offset", 0))
@@ -385,7 +387,7 @@ class Handler(BaseHTTPRequestHandler):
             seen = max(d.get("last_seen") or 0, row.get("last_seen") or 0)
             self._json({
                 "ok": True,
-                "device_online": bool(seen) and (time.time() - seen < 90),
+                "device_online": bool(seen) and (time.time() - seen < 120),
                 "fw": (d.get("fw") or row.get("fw") or "").replace("tfx1-", "v"),
                 "faces": len(i18n.faces_payload(s["locale"]) or []),
                 "uptime": int(time.time() - STARTED),

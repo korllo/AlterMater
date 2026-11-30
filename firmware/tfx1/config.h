@@ -37,6 +37,12 @@
 // ---------------- 后台 ----------------
 // 线上地址（Cloudflare 隧道 + HTTPS，末尾不带斜杠）。
 // 局域网调试时在配网页把 Backend URL 改成 http://<内网IP>:8080/api/v1 即可，会存进 NVS。
+// 只在主机打开串口时才打印：没人收的 USB CDC 数据会塞满发送缓冲，
+// write() 就会反复等 100ms，长期累积会把主循环拖垮（表现为设备"离线"）。
+#define LOG_ON() ((bool)Serial)
+#define LOGF(...) do { if (LOG_ON()) Serial.printf(__VA_ARGS__); } while (0)
+#define LOGLN(x)  do { if (LOG_ON()) Serial.println(x); } while (0)
+
 #define BACKEND_DEFAULT "https://altermater.spotairpod.com/api/v1"
 
 #define SYNC_INTERVAL_MS   150      // 页面/状态轮询（局域网 150ms；广域网受 RTT 限制约 0.4-1.5s）
