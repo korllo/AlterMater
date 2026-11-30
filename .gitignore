@@ -27,3 +27,5 @@ _work/
 tools/font/font_main.h
 tools/font/glyphs.json
 tools/font/glyphs_test.json
+firmware/build/app_part*.bin
+firmware/build/app_p1*.bin

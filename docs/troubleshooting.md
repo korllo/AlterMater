@@ -79,3 +79,41 @@ KeyError: 'cmd'
 
 厂商上位机 `AgentCore-Light-v3` 会开机自启占用 COM6，自启项已删除。
 若又出现：任务管理器结束该进程即可。
+
+```powershell
+Get-Process -Name 'AgentCore-Light-v3' | Stop-Process -Force
+```
+
+## 7. 烧录中途掉线 / 设备进了复位循环（重要）
+
+**症状**：arduino-cli 烧到 23%–58% 报
+`PermissionError(13, '设备不识别此命令')` 或 `'指定不存在的设备'`，
+反复重试都在不同进度掉线；之后设备串口只剩
+`rst:0x3 (RTC_SW_SYS_RST)` 的 ROM 横幅无限循环（半砖）。
+
+**根因**：ESP32 核心 2.0.12 自带的 **esptool 4.5.1 stub 在 ESP32-S3 rev0.2 上
+会在写入约 1 MB 时把芯片复位**，USB 随之重新枚举，主机侧看到的就是掉线。
+跟线材、供电、波特率都无关（115200 与 921600 都会掉）。
+
+**解决**：用 esptool ≥ 5 直接烧，别走 arduino-cli 的 upload。
+
+```bash
+python -m pip install --upgrade esptool      # 5.7.0 实测可用
+python -m esptool --chip esp32s3 -p COM6 -b 460800 \
+  --before default-reset --after hard-reset write-flash \
+  --flash-mode dio --flash-freq 40m --flash-size 8MB \
+  0x0    firmware/build/tfx1.ino.bootloader.bin \
+  0x8000 firmware/build/tfx1.ino.partitions.bin \
+  0xe000 <arduino15>/packages/esp32/hardware/esp32/2.0.12/tools/partitions/boot_app0.bin \
+  0x10000 firmware/build/tfx1.ino.bin
+```
+
+看到 `Hash of data verified.` 才算成功。实测 6.2 秒写完 2.16 MB。
+
+**半砖后怎么救**：不用慌，芯片在 ROM 下载模式仍可通信
+（`python -m esptool --chip esp32s3 -p COM6 chip-id` 能读到 MAC 就说明还活着），
+直接执行上面的整片写入即可；必要时先 `erase-flash` 再写。
+
+⚠️ 每打开一次 COM6 都会因 DTR 拉低而复位设备，读串口日志时会把刚才的现象清掉。
+要抓崩溃/卡死现场，就保持端口开着连续读，别反复开关。
+
