@@ -8,7 +8,9 @@ import time
 
 import app_db as D
 import auth
+import mailer
 import ratelimit as RL
+import verify
 
 
 def _client(headers):
@@ -38,7 +40,8 @@ def handle_get(path, qs, headers):
         a = current(headers)
         return {"ok": True, "authed": bool(a), "account": _public(a),
                 "is_admin": bool(a and a.get("role") in ("owner", "support", "viewer")),
-                "need_setup": not D.has_admin(), "demo": D.DEMO}, 200
+                "need_setup": not D.has_admin(), "demo": D.DEMO,
+                "mail": mailer.configured()}, 200
     return {"ok": False, "error": "unknown endpoint"}, 404
 
 
@@ -53,6 +56,10 @@ def handle_post(path, body, headers):
                     "retry_after": wait}, 429
         email = (body.get("email") or "").strip()
         pw = body.get("password") or ""
+        if mailer.configured():
+            vok, verr = verify.check(email, "register", body.get("code"))
+            if not vok:
+                return {"ok": False, "error": verr}, 400
         try:
             a = D.create_account(email, auth.hash_password(pw), body.get("name"),
                                  body.get("company"), role="customer")
@@ -61,6 +68,55 @@ def handle_post(path, body, headers):
         token = auth.new_token()
         D.create_session(a["id"], token, ip, "", ua)
         return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
+
+    if p == "/api/v1/auth/send-code":
+        email = (body.get("email") or "").strip().lower()
+        purpose = "reset" if (body.get("purpose") == "reset") else "register"
+        if "@" not in email or "." not in email.split("@")[-1]:
+            return {"ok": False, "error": "邮箱格式不对"}, 400
+        if not mailer.configured():
+            return {"ok": False, "error": "邮件服务未配置，请联系客服"}, 503
+        ok, wait = RL.hit("code:ip:%s" % ip, 10, 3600, 1800)
+        if not ok:
+            return {"ok": False, "error": "发送过于频繁，请稍后再试", "retry_after": wait}, 429
+        if verify.last_sent(email, purpose) and time.time() - verify.last_sent(email, purpose) < 60:
+            return {"ok": False, "error": "验证码刚发过，请 60 秒后再试"}, 429
+        exists = bool(D.by_email(email))
+        if purpose == "register" and exists:
+            return {"ok": False, "error": "这个邮箱已注册，直接登录或找回密码"}, 409
+        if purpose == "reset" and not exists:
+            return {"ok": False, "error": "这个邮箱没有注册过"}, 404
+        code = verify.issue(email, purpose)
+        subject, text, html = mailer.code_mail(code, purpose, 10, body.get("locale") or "zh")
+        err_holder = {}
+
+        def done(e):
+            err_holder["e"] = e
+
+        mailer.send_async(email, subject, text, html, done)
+        return {"ok": True, "sent": True, "ttl": verify.TTL}, 200
+
+    if p == "/api/v1/auth/reset":
+        email = (body.get("email") or "").strip().lower()
+        pw = body.get("password") or ""
+        ok, wait = RL.hit("reset:%s" % ip, 10, 3600, 1800)
+        if not ok:
+            return {"ok": False, "error": "尝试过多，请稍后再试", "retry_after": wait}, 429
+        vok, verr = verify.check(email, "reset", body.get("code"))
+        if not vok:
+            return {"ok": False, "error": verr}, 400
+        a = D.by_email(email)
+        if not a:
+            return {"ok": False, "error": "账号不存在"}, 404
+        try:
+            h = auth.hash_password(pw)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}, 400
+        D.ex("UPDATE accounts SET password_hash=? WHERE id=?", (h, a["id"]))
+        D.ex("DELETE FROM sessions WHERE account_id=?", (a["id"],))
+        D.ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+             ("account:%d" % a["id"], "account.reset", email, "email-code", D.now(), ip))
+        return {"ok": True}, 200
 
     if p == "/api/v1/auth/login":
         email_key = (body.get("email") or "").strip().lower()

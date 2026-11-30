@@ -21,6 +21,7 @@ import app_db
 import api_auth
 import api_mch
 import api_portal
+import monitor
 from core import geo, i18n, market, store, weather
 
 PORT = 8080
@@ -61,6 +62,36 @@ def _lan_ip():
         return "127.0.0.1"
     finally:
         so.close()
+
+
+FW_DIR = os.path.join(WEB_DIR, "firmware")
+_fw_cache = {"mtime": 0, "info": {}}
+
+
+def _firmware_manifest():
+    """当前可推送的固件信息。文件放在 web/firmware/tfx1.bin，旁边可放 version.txt。"""
+    path = os.path.join(FW_DIR, "tfx1.bin")
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return {"ok": False, "error": "no firmware"}
+    if _fw_cache["mtime"] != mt:
+        import hashlib
+        with open(path, "rb") as f:
+            data = f.read()
+        ver = ""
+        vp = os.path.join(FW_DIR, "version.txt")
+        if os.path.exists(vp):
+            with open(vp, "r", encoding="utf-8") as f:
+                ver = f.read().strip()
+        _fw_cache.update({"mtime": mt, "info": {
+            "ok": True,
+            "version": ver or "unknown",
+            "size": len(data),
+            "md5": hashlib.md5(data).hexdigest(),
+            "url": "/firmware/tfx1.bin",
+        }})
+    return _fw_cache["info"]
 
 
 def _bootstrap():
@@ -409,6 +440,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json([json.loads(x) for x in lines if x.strip()][::-1])
                 return
 
+        if path == "/api/v1/device/fw":
+            self._json(_firmware_manifest())
+            return
+
         if path == "/api/v1/public/status":
             s = store.STATE
             d = s.get("device") or {}
@@ -509,9 +544,9 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("type") == "page_change" and body.get("page"):
                     s["pages"]["current"] = body["page"]
                     store.save()
-                cmds = list(s.get("cmd") or [])
-                s["cmd"] = []
-                self._json({"ok": True, "cmd": cmds})
+                # 注意：命令队列只由 /device/sync 与 /device/wait 消费。
+                # 这里若也清空，设备随手上报一个事件就会把待执行命令吃掉。
+                self._json({"ok": True})
                 return
 
             if path == "/api/v1/device/heartbeat":
@@ -665,6 +700,7 @@ class Handler(BaseHTTPRequestHandler):
                 if cmd:
                     s.setdefault("cmd", []).append(cmd)
                     store.log_event({"type": "cmd", "cmd": cmd})
+                    store.bump("cmd:%s" % cmd[:20])
                 self._json({"ok": True, "queued": s["cmd"]})
                 return
 
@@ -737,6 +773,7 @@ def main():
             time.sleep(20)
 
     threading.Thread(target=market_loop, daemon=True).start()
+    monitor.start()
 
     if not args.no_geo:
         threading.Thread(target=_geo_refresh, args=(True,), daemon=True).start()

@@ -6,6 +6,7 @@
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <Update.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -34,6 +35,7 @@ inline WiFiClientSecure &tlsClientShort() {
 inline WiFiClientSecure &tlsClient() { return tlsClientLong(); }
 
 volatile bool g_needRender = false;
+String g_otaUrl = "";          // 非空则由主循环执行 OTA 并重启
 SemaphoreHandle_t g_mutex = nullptr;
 
 inline void appLock()   { if (g_mutex) xSemaphoreTakeRecursive(g_mutex, portMAX_DELAY); }
@@ -522,6 +524,7 @@ inline bool applySyncBody(String &body) {
       if (cmd.startsWith("PAGE:")) app.page = cmd.substring(5);
       else if (cmd == "REBOOT") ESP.restart();
       else if (cmd == "SELFTEST") app.wantSelfTest = true;
+      else if (cmd.startsWith("OTA:")) g_otaUrl = cmd.substring(4);
     }
   }
 
@@ -653,6 +656,46 @@ inline void netTask(void *) {
       WiFi.reconnect();
     }
   }
+}
+
+// ---------------- OTA ----------------
+// 从服务器下载整包固件写进另一个 app 分区，成功后重启由 bootloader 切过去。
+// 失败不影响当前分区，设备继续用旧固件。
+inline int otaRun(const String &url, void (*progress)(int) = nullptr) {
+  if (WiFi.status() != WL_CONNECTED) return 9;
+  WiFiClientSecure &c = tlsClientShort();
+  c.stop();
+  c.setTimeout(60);
+  if (!TLS_VERIFY) c.setInsecure();
+
+  HTTPClient http;
+  http.setConnectTimeout(10000);
+  http.setTimeout(180000);   // 2 MB 走隧道要 1-2 分钟
+  if (!http.begin(c, url)) { c.stop(); return 1; }
+  int code = http.GET();
+  if (code != 200) { http.end(); c.stop(); return 2; }
+
+  int len = http.getSize();
+  if (len <= 0) { http.end(); c.stop(); return 3; }
+  if (!Update.begin(len)) { http.end(); c.stop(); return 4; }
+
+  WiFiClient *stream = http.getStreamPtr();
+  uint8_t buf[1024];
+  size_t done = 0;
+  int lastPct = -1;
+  while (done < (size_t)len) {
+    size_t n = stream->readBytes(buf, sizeof(buf));
+    if (n == 0) break;
+    if (Update.write(buf, n) != n) { Update.abort(); http.end(); c.stop(); return 5; }
+    done += n;
+    int pct = (int)(done * 100 / len);
+    if (pct != lastPct && progress) { lastPct = pct; progress(pct); }
+  }
+  if (done != (size_t)len) { Update.abort(); http.end(); c.stop(); return 6; }
+  bool ok = Update.end() && Update.isFinished();
+  http.end();
+  c.stop();
+  return ok ? 0 : 7;
 }
 
 inline void postEvent(const String& type, const String& page) {

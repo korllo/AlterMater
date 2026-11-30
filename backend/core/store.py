@@ -234,7 +234,9 @@ def bump_market():
 def snapshot(rev=None, locale_payload=None):
     """设备同步载荷。rev 未变时只回 changed=false，省流量也省重绘。"""
     tick_timers()
-    if rev is not None and str(rev) == str(STATE["rev"]):
+    # 有排队命令就必须发整包：否则 rev 相同会被 early-return 掉，命令永远送不出去
+    pending = list(STATE.get("cmd") or [])
+    if rev is not None and str(rev) == str(STATE["rev"]) and not pending:
         return {"rev": STATE["rev"], "changed": False, "server_time": now_ts()}
 
     t = local_struct()

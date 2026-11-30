@@ -22,6 +22,9 @@
   .auth .foot { margin-top: 16px; text-align: center; font-size: 12px; color: var(--ink-3); }
   .auth .foot a { color: var(--blue); }
   .auth .fine { margin-top: 10px; }
+  .code-row { display: flex; gap: 8px; }
+  .code-row input { flex: 1; }
+  .code-row .btn { white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -52,6 +55,13 @@
         <label class="field reg" hidden><span class="field-label">公司（可选）</span>
           <input type="text" id="company" placeholder="公司或工作室名"></label>
 
+        <label class="field code" hidden><span class="field-label">邮箱验证码</span>
+          <span class="code-row">
+            <input type="text" id="code" inputmode="numeric" maxlength="6" placeholder="6 位数字">
+            <button class="btn btn-quiet btn-sm" id="sendCode" type="button">获取验证码</button>
+          </span>
+        </label>
+
         <label class="field"><span class="field-label">密码</span>
           <input type="password" id="password" placeholder="至少 8 位" required minlength="8"></label>
 
@@ -59,13 +69,16 @@
       </form>
 
       <div class="msg" id="msg"></div>
-      <div class="foot">
-        忘记密码？<a href="mailto:support@tfx1.dev">联系支持</a>
+      <div class="foot" id="footLogin">
+        忘记密码？<a href="#" id="toReset">用邮箱验证码重置</a>
+      </div>
+      <div class="foot" id="footReset" hidden>
+        <a href="#" id="toLogin">返回登录</a>
       </div>
     </div>
 
     <p class="fine" style="text-align:center">
-      注册即表示同意服务条款与隐私政策 · 数据保存在你自己的服务器
+      注册即表示同意<a href="/legal/terms.html">服务条款</a>与<a href="/legal/privacy.html">隐私政策</a>
     </p>
   </div>
 </div>
@@ -75,38 +88,91 @@
 (function () {
   const { $, $$, api } = window.UI;
   let mode = "login";
+  let mailReady = false;
+  let timer = null;
+
+  function applyMode() {
+    const reg = mode === "register";
+    const reset = mode === "reset";
+    $$(".reg").forEach((el) => { el.hidden = !reg; });
+    $$(".code").forEach((el) => { el.hidden = !(mailReady && (reg || reset)); });
+    $$("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.t === mode));
+    $("#tabs").hidden = reset;
+    $("#footLogin").hidden = reset;
+    $("#footReset").hidden = !reset;
+    $("#submit").textContent = reg ? "创建账号" : (reset ? "重置密码" : "登录");
+    $("#msg").textContent = "";
+    if (reset) $("#password").placeholder = "设置新密码（至少 8 位）";
+    else $("#password").placeholder = "至少 8 位";
+  }
 
   $$("#tabs button").forEach((b) => b.addEventListener("click", () => {
     mode = b.dataset.t;
-    $$("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
-    $$(".reg").forEach((el) => { el.hidden = mode !== "register"; });
-    $("#submit").textContent = mode === "login" ? "登录" : "创建账号";
-    $("#msg").textContent = "";
+    applyMode();
   }));
+
+  $("#toReset").addEventListener("click", (e) => { e.preventDefault(); mode = "reset"; applyMode(); });
+  $("#toLogin").addEventListener("click", (e) => { e.preventDefault(); mode = "login"; applyMode(); });
+
+  $("#sendCode").addEventListener("click", async () => {
+    const email = $("#email").value.trim();
+    const btn = $("#sendCode");
+    if (!email) { $("#msg").textContent = "先填邮箱"; return; }
+    btn.disabled = true;
+    try {
+      await api("/api/v1/auth/send-code", {
+        method: "POST",
+        body: { email, purpose: mode === "register" ? "register" : "reset" },
+      });
+      $("#msg").style.color = "#1d7a3d";
+      $("#msg").textContent = "验证码已发到邮箱，10 分钟内有效";
+      let left = 60;
+      clearInterval(timer);
+      timer = setInterval(() => {
+        left -= 1;
+        btn.textContent = left + "s";
+        if (left <= 0) { clearInterval(timer); btn.disabled = false; btn.textContent = "重新发送"; }
+      }, 1000);
+    } catch (err) {
+      $("#msg").style.color = "";
+      $("#msg").textContent = err.message;
+      btn.disabled = false;
+    }
+  });
 
   $("#form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = $("#submit");
     btn.disabled = true;
+    $("#msg").style.color = "";
     $("#msg").textContent = "";
     try {
+      const email = $("#email").value.trim();
+      const password = $("#password").value;
       if (mode === "register") {
         await api("/api/v1/auth/register", {
           method: "POST",
           body: {
-            email: $("#email").value.trim(),
-            password: $("#password").value,
+            email, password,
+            code: $("#code").value.trim(),
             name: $("#name").value.trim(),
             company: $("#company").value.trim(),
           },
         });
-      } else {
-        await api("/api/v1/auth/login", {
+        location.href = "/portal/";
+      } else if (mode === "reset") {
+        await api("/api/v1/auth/reset", {
           method: "POST",
-          body: { email: $("#email").value.trim(), password: $("#password").value },
+          body: { email, password, code: $("#code").value.trim() },
         });
+        mode = "login";
+        applyMode();
+        $("#msg").style.color = "#1d7a3d";
+        $("#msg").textContent = "密码已重置，请用新密码登录";
+      } else {
+        await api("/api/v1/auth/login", { method: "POST", body: { email, password } });
+        location.href = "/portal/";
       }
-      location.href = "/portal/";
     } catch (err) {
       $("#msg").textContent = err.message;
     } finally {
@@ -114,8 +180,11 @@
     }
   });
 
-  // 已登录直接进去
-  api("/api/v1/auth/me").then((d) => { if (d.authed) location.href = "/portal/"; }).catch(() => {});
+  api("/api/v1/auth/me").then((d) => {
+    if (d.authed) { location.href = "/portal/"; return; }
+    mailReady = !!d.mail;
+    applyMode();
+  }).catch(() => { applyMode(); });
 })();
 </script>
 </body>

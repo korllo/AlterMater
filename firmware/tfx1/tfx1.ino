@@ -245,6 +245,34 @@ void loop() {
   }
 #endif
 
+  // 后台推送的固件升级：下完写另一个分区，重启后生效
+  if (g_otaUrl.length()) {
+    String u = g_otaUrl;
+    g_otaUrl = "";
+    tft.fillScreen(C_BG);
+    tft.setTextColor(TFT_WHITE, C_BG);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString("Updating firmware", 120, 96, 2);
+    tft.drawString("0%", 120, 132, 4);
+    int rc = otaRun(u, [](int pct) {
+      g_beat++;                    // 下载期间喂看门狗，别让它中途重启
+      tft.fillRect(60, 126, 120, 24, C_BG);
+      tft.drawString(String(pct) + "%", 120, 138, 4);
+    });
+    if (rc == 0) {
+      postEvent("ota_ok", "0.3.4");
+      tft.fillScreen(C_BG);
+      tft.drawString("Done, restarting", 120, 120, 2);
+      delay(600);
+      ESP.restart();
+    }
+    postEvent("ota_fail_" + String(rc), FW_VERSION);
+    app.agent = "error";
+    app.title = "Update failed";
+    app.detail = "code " + String(rc);
+    render();
+  }
+
   // 行情走独立短请求：只在行情页拉，慢也不拖累翻页
   if (syncMarket()) render();
 

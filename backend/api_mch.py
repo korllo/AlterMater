@@ -14,6 +14,14 @@ def _q(qs, k, default=""):
 def handle_get(path, qs):
     p = path.rstrip("/")
 
+    if p == "/api/v1/mch/alerts":
+        import monitor
+        return {"ok": True, "items": monitor.items(), "mail": __import__("mailer").configured()}, 200
+
+    if p == "/api/v1/mch/firmware":
+        import server
+        return server._firmware_manifest(), 200
+
     if p == "/api/v1/mch/overview":
         return D.overview(), 200
 
@@ -52,6 +60,19 @@ def handle_get(path, qs):
 
 def handle_post(path, body):
     p = path.rstrip("/")
+
+    if p == "/api/v1/mch/firmware/push":
+        import server
+        from core import store
+        info = server._firmware_manifest()
+        if not info.get("ok"):
+            return {"ok": False, "error": "服务器上还没有固件文件"}, 400
+        url = body.get("url") or ("https://%s%s" % (
+            (body.get("host") or "altermater.spotairpod.com"), info["url"]))
+        with store.LOCK:
+            store.STATE.setdefault("cmd", []).append("OTA:" + url)
+            store.bump("firmware:push")
+        return {"ok": True, "version": info["version"], "url": url}, 200
 
     if p == "/api/v1/mch/accounts/update":
         aid = body.get("id")
