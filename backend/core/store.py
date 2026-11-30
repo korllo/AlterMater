@@ -16,6 +16,32 @@ EVENT_LOG = os.path.join(BASE_DIR, "events.log")
 
 LOCK = threading.RLock()
 
+# 长轮询唤醒：设备挂着 /device/wait 时，任何 bump 都会立刻把它叫醒。
+# 用独立的 Condition，避免和 LOCK 的持有顺序打架。
+_COND = threading.Condition()
+_SEQ = [0]
+
+
+def wait_change(rev, timeout):
+    """等 rev 变化，最多 timeout 秒。返回是否真的变了。"""
+    end = time.time() + max(0.5, timeout)
+    with _COND:
+        seq0 = _SEQ[0]
+        if STATE.get("rev") != rev:
+            return True
+        while time.time() < end:
+            if STATE.get("rev") != rev or _SEQ[0] != seq0:
+                return True
+            _COND.wait(min(0.5, max(0.05, end - time.time())))
+        return STATE.get("rev") != rev
+
+
+def _notify():
+    with _COND:
+        _SEQ[0] += 1
+        _COND.notify_all()
+
+
 DEFAULT_STATE = {
     "rev": 1,
     "locale": "zh-CN",
@@ -85,6 +111,7 @@ def save():
 def bump(reason=""):
     STATE["rev"] += 1
     save()
+    _notify()
     if reason:
         log_event({"type": "admin", "reason": reason})
 
@@ -201,6 +228,7 @@ def market_payload(rev=None):
 def bump_market():
     """只推进市场版本号：不写盘、不触发整屏重绘。"""
     STATE["market_rev"] = STATE.get("market_rev", 0) + 1
+    _notify()
 
 
 def snapshot(rev=None, locale_payload=None):

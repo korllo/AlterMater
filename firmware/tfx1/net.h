@@ -22,29 +22,54 @@
 #define TLS_VERIFY 0
 #endif
 
-inline WiFiClientSecure &tlsClient() {
+// 两个独立实例：长轮询任务和主循环的短请求并发跑，共用一个会把 mbedTLS 状态写坏
+inline WiFiClientSecure &tlsClientLong() {
   static WiFiClientSecure c;
   return c;
 }
+inline WiFiClientSecure &tlsClientShort() {
+  static WiFiClientSecure c;
+  return c;
+}
+inline WiFiClientSecure &tlsClient() { return tlsClientLong(); }
 
-inline bool httpBegin(HTTPClient &http, const String &url) {
-  // 不复用连接：Cloudflare 会主动关闭空闲连接，复用半死的 socket 会让 GET 永久阻塞
-  http.setReuse(false);
+volatile bool g_needRender = false;
+SemaphoreHandle_t g_mutex = nullptr;
+
+inline void appLock()   { if (g_mutex) xSemaphoreTakeRecursive(g_mutex, portMAX_DELAY); }
+inline void appUnlock() { if (g_mutex) xSemaphoreGiveRecursive(g_mutex); }
+
+// RAII：函数中途 return 也能解锁
+struct AppGuard {
+  AppGuard()  { appLock(); }
+  ~AppGuard() { appUnlock(); }
+};
+
+
+
+// reuse=true 时保留连接（长轮询用，连接一直有数据、不会被 CDN 当空闲断掉）；
+// reuse=false 时每次新建，短请求用它更稳。
+inline bool httpBeginEx(HTTPClient &http, const String &url, bool reuse) {
+  http.setReuse(reuse);
   String scheme = url.substring(0, 8);
   scheme.toLowerCase();
   if (scheme.startsWith("https")) {
-    WiFiClientSecure &c = tlsClient();
-    c.stop();          // 丢掉上一次残留会话
-    c.setTimeout(6);   // 连接/读超时（秒），避免无界阻塞
+    WiFiClientSecure &c = reuse ? tlsClientLong() : tlsClientShort();
+    if (!reuse) c.stop();          // 丢掉上一次残留会话
+    c.setTimeout(reuse ? 35 : 6);  // 长轮询要等 28 秒才回
     if (!TLS_VERIFY) c.setInsecure();
     return http.begin(c, url);
   }
   return http.begin(url);
 }
 
+inline bool httpBegin(HTTPClient &http, const String &url) {
+  return httpBeginEx(http, url, false);
+}
+
 inline void httpClose(HTTPClient &http) {
   http.end();
-  tlsClient().stop();   // 一起关掉，别留半开 socket
+  tlsClientShort().stop();   // 短请求用完即弃，别留半开 socket
 }
 
 
@@ -328,6 +353,7 @@ inline bool syncMarket() {
     return false;
   }
 
+  AppGuard lk;            // 下面开始改 app.market*，与渲染/长轮询互斥
   app.marketRev = mdoc["rev"] | app.marketRev;
   if (!(mdoc["changed"] | false)) return false;
 
@@ -364,58 +390,8 @@ inline bool syncMarket() {
   return true;
 }
 
-// ---------------- 同步 ----------------
-inline bool syncBackend() {
-  if (WiFi.status() != WL_CONNECTED) { app.online = false; return false; }
-
-  static unsigned long lastTry = 0, backoff = 0;
-  unsigned long now = millis();
-  // 线上走 https：每次都要 TCP+TLS 握手，间隔放 400ms，别把 DNS/握手打爆；内网仍 150ms
-  unsigned long interval = cfg.backend.startsWith("https") ? 400 : SYNC_INTERVAL_MS;
-  if (now - lastTry < interval + backoff) return false;
-  lastTry = now;
-
-  String url = cfg.backend + "/device/sync?mac=" + WiFi.macAddress() +
-               "&fw=" + FW_VERSION + "&rev=" + String(app.rev) +
-               "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
-               "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
-               "&rd=" + String(app.renderMs) + "&sd=" + String(app.syncMs) +
-               "&ra=" + String(millis() - app.lastRenderMs) +
-               "&rssi=" + String(WiFi.RSSI());
-
-  HTTPClient http;
-  http.setConnectTimeout(SYNC_TIMEOUT_MS);
-  http.setTimeout(SYNC_TIMEOUT_MS);
-  if (!httpBegin(http, url)) { app.online = false; return false; }
-
-  unsigned long t0 = millis();
-  int code = http.GET();
-  if (code != 200) {
-    httpClose(http);
-    app.online = false;
-    backoff = (backoff == 0) ? 500 : min(backoff * 2, 2000UL);
-    // 连续失败 15 次（约 30 秒）就重连 WiFi，清掉 DNS 缓存与半开连接
-    static uint16_t fails = 0;
-    if (++fails >= 15) {
-      fails = 0;
-      LOGLN("[net] 连续失败，重连 WiFi");
-      WiFi.disconnect();
-      delay(200);
-      WiFi.reconnect();
-    }
-    return false;
-  }
-
-  String body = http.getString();
-  httpClose(http);
-  app.online = true;
-  app.lastOkMs = now;
-  app.syncMs = millis() - t0;
-  backoff = 0;
-  if (millis() - t0 > 300) {
-    LOGF("[sync] 慢 %lums / %u B\n", millis() - t0, (unsigned)body.length());
-  }
-
+// 解析并应用一次同步载荷（短轮询与长轮询共用）
+inline bool applySyncBody(String &body) {
   // 静态文档只分配一次，避免每秒 malloc 造成堆碎片
   static DynamicJsonDocument doc(6144);
   doc.clear();
@@ -550,6 +526,133 @@ inline bool syncBackend() {
   }
 
   return true;
+}
+
+// ---------------- 同步 ----------------
+inline bool syncBackend() {
+  if (WiFi.status() != WL_CONNECTED) { app.online = false; return false; }
+
+  static unsigned long lastTry = 0, backoff = 0;
+  unsigned long now = millis();
+  // 线上走 https：每次都要 TCP+TLS 握手，间隔放 400ms，别把 DNS/握手打爆；内网仍 150ms
+  unsigned long interval = cfg.backend.startsWith("https") ? 400 : SYNC_INTERVAL_MS;
+  if (now - lastTry < interval + backoff) return false;
+  lastTry = now;
+
+  String url = cfg.backend + "/device/sync?mac=" + WiFi.macAddress() +
+               "&fw=" + FW_VERSION + "&rev=" + String(app.rev) +
+               "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
+               "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
+               "&rd=" + String(app.renderMs) + "&sd=" + String(app.syncMs) +
+               "&ra=" + String(millis() - app.lastRenderMs) +
+               "&rssi=" + String(WiFi.RSSI());
+
+  HTTPClient http;
+  http.setConnectTimeout(SYNC_TIMEOUT_MS);
+  http.setTimeout(SYNC_TIMEOUT_MS);
+  if (!httpBegin(http, url)) { app.online = false; return false; }
+
+  unsigned long t0 = millis();
+  int code = http.GET();
+  if (code != 200) {
+    httpClose(http);
+    app.online = false;
+    backoff = (backoff == 0) ? 500 : min(backoff * 2, 2000UL);
+    // 连续失败 15 次（约 30 秒）就重连 WiFi，清掉 DNS 缓存与半开连接
+    static uint16_t fails = 0;
+    if (++fails >= 15) {
+      fails = 0;
+      LOGLN("[net] 连续失败，重连 WiFi");
+      WiFi.disconnect();
+      delay(200);
+      WiFi.reconnect();
+    }
+    return false;
+  }
+
+  String body = http.getString();
+  httpClose(http);
+  app.online = true;
+  app.lastOkMs = now;
+  app.syncMs = millis() - t0;
+  backoff = 0;
+  if (millis() - t0 > 300) {
+    LOGF("[sync] 慢 %lums / %u B\n", millis() - t0, (unsigned)body.length());
+  }
+
+  return applySyncBody(body);
+}
+
+// ---------------- 长轮询 ----------------
+// 挂住一个请求最多 25 秒，服务端 rev 一变立刻回；期间连接一直活跃，
+// 不会被 CDN 当空闲连接掐掉，TLS 握手整场只做一次。
+#ifndef LONG_POLL_SEC
+#define LONG_POLL_SEC 25
+#endif
+
+inline bool syncWait() {
+  if (WiFi.status() != WL_CONNECTED) { app.online = false; return false; }
+
+  String url = cfg.backend + "/device/wait?mac=" + WiFi.macAddress() +
+               "&fw=" + FW_VERSION + "&rev=" + String(app.rev) +
+               "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
+               "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
+               "&rd=" + String(app.renderMs) + "&sd=" + String(app.syncMs) +
+               "&ra=" + String(millis() - app.lastRenderMs) +
+               "&rssi=" + String(WiFi.RSSI()) + "&t=" + String(LONG_POLL_SEC);
+
+  HTTPClient http;
+  http.setConnectTimeout(6000);
+  http.setTimeout((LONG_POLL_SEC + 10) * 1000L);
+  if (!httpBeginEx(http, url, true)) { app.online = false; return false; }
+
+  unsigned long t0 = millis();
+  int code = http.GET();
+  if (code != 200) {
+    http.end();
+    tlsClientLong().stop();      // 连接坏了就丢掉
+    app.online = false;
+    return false;
+  }
+  String body = http.getString();
+  http.end();                    // 保留 socket 给下一轮
+  app.online = true;
+  app.lastOkMs = millis();
+  app.syncMs = millis() - t0;
+
+  bool changed;
+  {
+    AppGuard lk;
+    changed = applySyncBody(body);
+  }
+  if (changed) g_needRender = true;
+  return true;
+}
+
+// 网络任务：只做长轮询，不画屏
+inline void netTask(void *) {
+  uint8_t fails = 0;
+  delay(800);
+  for (;;) {
+    if (WiFi.status() != WL_CONNECTED) {
+      app.online = false;
+      delay(1000);
+      continue;
+    }
+    if (syncWait()) {
+      fails = 0;
+      continue;
+    }
+    fails++;
+    delay(fails > 3 ? 3000 : 1000);
+    if (fails >= 8) {            // 约 1 分钟都没成功：重连 WiFi，清 DNS 与会话
+      fails = 0;
+      LOGLN("[net] 长轮询连续失败，重连 WiFi");
+      WiFi.disconnect();
+      delay(200);
+      WiFi.reconnect();
+    }
+  }
 }
 
 inline void postEvent(const String& type, const String& page) {

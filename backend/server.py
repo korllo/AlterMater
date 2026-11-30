@@ -108,6 +108,8 @@ def _geo_refresh(silent=True, force=False, ip=None):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "TFX1Backend/2.0"
+    # 必须 HTTP/1.1 才能 keep-alive：设备长轮询要复用同一条 TLS 连接
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         if "/device/sync" in (self.path or ""):
@@ -193,6 +195,59 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)
+
+    # ---------- 设备同步（拆成两步，长轮询要复用） ----------
+    def _device_touch(self, qs):
+        """登记心跳台账：谁在线、IP、信号、用量。调用方需持有 LOCK。"""
+        mac = (qs.get("mac") or [""])[0]
+        fw = (qs.get("fw") or [""])[0]
+        if not mac:
+            return mac, fw
+        store.STATE["device"].update({"mac": mac, "fw": fw, "last_seen": store.now_ts()})
+        global _last_touch
+        if time.time() - _last_touch > 20:
+            _last_touch = time.time()
+            try:
+                _rssi = (qs.get("rssi") or [""])[0]
+                app_db.touch_device(
+                    mac, fw, True, ip=self._client_ip(),
+                    rssi=int(_rssi) if _rssi.lstrip("-").isdigit() else 0)
+            except Exception:
+                pass
+        key = time.strftime("%Y-%m-%d %H:%M")
+        if _last_min.get(mac) != key:
+            _last_min[mac] = key
+            _meter(mac, minutes=1)
+        return mac, fw
+
+    def _device_snapshot(self, qs):
+        """组装一次同步载荷。调用方需持有 LOCK。"""
+        mac = (qs.get("mac") or [""])[0]
+        rev = (qs.get("rev") or [None])[0]
+        dev_page = (qs.get("page") or [""])[0]
+        g = lambda k: (qs.get(k) or [""])[0]
+        diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap") if g(k)}
+        store.check_alarms()
+        payload = store.snapshot(rev, i18n.device_payload(store.STATE["locale"]))
+        if dev_page:
+            store.STATE["device"]["page"] = dev_page
+        if diag:
+            store.STATE["device"]["diag"] = diag
+        if diag.get("rssi"):
+            store.STATE["device"]["rssi"] = int(diag["rssi"])
+        SYNC_LOG.append({
+            "t": time.time(), "mac": mac, "ip": self._client_ip(),
+            "ua": (self.headers.get("User-Agent") or "")[:60],
+            "rev_in": rev, "rev_srv": payload.get("rev"),
+            "changed": bool(payload.get("changed")), "page": dev_page,
+            "server_page": store.STATE["pages"]["current"], "diag": diag,
+        })
+        return payload
+
+    def _device_sync(self, qs):
+        """一次完整同步。调用方需持有 LOCK。"""
+        self._device_touch(qs)
+        return self._device_snapshot(qs)
 
     # ---------- GET ----------
     def do_OPTIONS(self):
@@ -282,53 +337,28 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "请先登录"}, 401)
                 return
 
+        # 长轮询：请求挂住最多 28 秒，rev 一变立刻回；期间连接不空闲，Cloudflare 不会断
+        if path == "/api/v1/device/wait":
+            try:
+                rev0 = int((qs.get("rev") or ["0"])[0])
+            except Exception:
+                rev0 = 0
+            try:
+                tmo = float((qs.get("t") or ["25"])[0])
+            except Exception:
+                tmo = 25.0
+            tmo = max(1.0, min(28.0, tmo))
+            with LOCK:
+                self._device_touch(qs)          # 先登记心跳
+            store.wait_change(rev0, tmo)        # 放开锁等变化
+            with LOCK:
+                payload = self._device_sync(qs)  # 醒来取最新状态
+            self._json(payload)
+            return
+
         with LOCK:
             if path == "/api/v1/device/sync":
-                mac = (qs.get("mac") or [""])[0]
-                fw = (qs.get("fw") or [""])[0]
-                if mac:
-                    store.STATE["device"].update(
-                        {"mac": mac, "fw": fw, "last_seen": store.now_ts()})
-                    global _last_touch
-                    if time.time() - _last_touch > 20:
-                        _last_touch = time.time()
-                        try:
-                            _rssi = (qs.get("rssi") or [""])[0]
-                            app_db.touch_device(
-                                mac, fw, True,
-                                ip=self._client_ip(),
-                                rssi=int(_rssi) if _rssi.lstrip("-").isdigit() else 0)
-                        except Exception:
-                            pass
-                    key = time.strftime("%Y-%m-%d %H:%M")
-                    if _last_min.get(mac) != key:
-                        _last_min[mac] = key
-                        _meter(mac, minutes=1)
-                rev = (qs.get("rev") or [None])[0]
-                dev_page = (qs.get("page") or [""])[0]
-                g = lambda k: (qs.get(k) or [""])[0]
-                diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap") if g(k)}
-                store.check_alarms()
-                payload = store.snapshot(rev, i18n.device_payload(store.STATE["locale"]))
-                if dev_page:
-                    store.STATE["device"]["page"] = dev_page
-                if diag:
-                    store.STATE["device"]["diag"] = diag
-                if diag.get("rssi"):
-                    store.STATE["device"]["rssi"] = int(diag["rssi"])
-                SYNC_LOG.append({
-                    "t": time.time(),
-                    "mac": mac,
-                    "ip": self._client_ip(),
-                    "ua": (self.headers.get("User-Agent") or "")[:60],
-                    "rev_in": rev,
-                    "rev_srv": payload.get("rev"),
-                    "changed": bool(payload.get("changed")),
-                    "page": dev_page,
-                    "server_page": store.STATE["pages"]["current"],
-                    "diag": diag,
-                })
-                self._json(payload)
+                self._json(self._device_sync(qs))
                 return
 
             if path == "/api/v1/device/market":

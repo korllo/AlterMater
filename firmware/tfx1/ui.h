@@ -864,6 +864,7 @@ inline void drawClockFace() {
 }
 
 inline void render(bool animate = true) {
+  AppGuard lk;   // 与网络任务共享 app 状态
   if (!uiReady) return;
   unsigned long _rt0 = millis();
 

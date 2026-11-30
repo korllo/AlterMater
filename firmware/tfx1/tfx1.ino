@@ -180,6 +180,12 @@ void setup() {
 
   xTaskCreatePinnedToCore(heartbeatTask, "hb", 3072, nullptr, 1, nullptr, 0);
 
+  // 状态互斥 + 常连接任务：长轮询阻塞在 core 0，渲染和触摸不受影响
+  g_mutex = xSemaphoreCreateRecursiveMutex();
+#if USE_LONG_POLL
+  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 2, nullptr, 0);
+#endif
+
   pinMode(PIN_PA_EN, OUTPUT);
   digitalWrite(PIN_PA_EN, LOW);
 
@@ -225,13 +231,21 @@ void loop() {
     render(false);
   }
 
-  // 后台同步（轻载荷：页面/状态/文案）
+#if USE_LONG_POLL
+  // 长轮询跑在 netTask（core 0）；主循环只负责"有新状态就重绘"
+  if (g_needRender) {
+    g_needRender = false;
+    applyBrightness(app.brightness);
+    render();
+  }
+#else
   if (syncBackend()) {
     applyBrightness(app.brightness);
     render();
   }
+#endif
 
-  // 行情走独立通道：只在行情页拉，慢也不会拖累翻页
+  // 行情走独立短请求：只在行情页拉，慢也不拖累翻页
   if (syncMarket()) render();
 
   // 时钟页每秒重绘

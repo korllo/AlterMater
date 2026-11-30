@@ -45,6 +45,9 @@
 
 #define BACKEND_DEFAULT "https://altermater.spotairpod.com/api/v1"
 
+// 1=长轮询（常连接）  0=短轮询（已验证稳定）
+#define USE_LONG_POLL 0
+
 #define SYNC_INTERVAL_MS   150      // 页面/状态轮询（局域网 150ms；广域网受 RTT 限制约 0.4-1.5s）
 #define MARKET_INTERVAL_MS 15000    // 行情单独拉取，不上关键路径
 #define SYNC_TIMEOUT_MS    4000     // 广域 + TLS 握手比局域网慢，给足余量
