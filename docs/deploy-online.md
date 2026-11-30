@@ -124,3 +124,39 @@ Environment=ALTERMATER_ALERT_TO=cs@meenova.cn
 统一用 `smtp.qiye.aliyun.com:465` / `imap.qiye.aliyun.com:993`。
 
 `/api/v1/auth/me` 会返回 `mail: true/false`，前端据此决定是否显示验证码输入框。
+
+## 9. 数据库：SQLite → PostgreSQL
+
+默认仍是 SQLite（零依赖、单机够用）。设 `ALTERMATER_DB=postgres` 即切到 PG，
+两者 SQL 完全共用，方言差异由 `pgwrap.py` 收口（`?`→`%s`、自增、upsert、`lastrowid`）。
+
+**服务器上的实际配置**（已生效）：
+
+| 项 | 值 |
+|---|---|
+| 版本 | PostgreSQL 16.15 |
+| 库 / 用户 | `altermater` / `altermater` |
+| 密码 | 见 `/etc/systemd/system/altermater.service.d/postgres.conf`（600） |
+| 依赖 | 装在 `/opt/altermater/venv`（pg8000，纯 Python） |
+| ExecStart | `/opt/altermater/venv/bin/python server.py` |
+
+迁移（幂等，可反复跑）：
+
+```bash
+cd /opt/altermater
+ALTERMATER_DB=postgres ALTERMATER_PG_HOST=127.0.0.1 ALTERMATER_PG_USER=altermater \
+ALTERMATER_PG_PASS='***' ALTERMATER_PG_DB=altermater \
+/opt/altermater/venv/bin/python migrate_to_pg.py
+```
+
+会建表并逐表搬运 + 校正序列，最后打印「源 / 目标」行数对照。
+
+**回滚**：删掉 `postgres.conf` 里的 `ALTERMATER_DB` 一行再 `systemctl restart` 即回到 SQLite，
+`data/app.db` 一直原样保留。
+
+### 踩过的三个坑
+
+1. `NULLIF(rssi,'')` 在 PG 里是「整数与空串比较」，直接报错。改成 `COALESCE(?, rssi)`。
+2. 一条语句失败会让整个事务进入 `aborted`，后续全部 25P02。适配层现在遇错先 rollback。
+3. `SELECT id ...` 只有一列，被误判成 `INSERT ... RETURNING id` 的结果，导致 `one()` 恒返回 None。
+   现在只在 INSERT 语句上做 lastrowid 提取。

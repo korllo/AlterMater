@@ -248,13 +248,15 @@ void loop() {
   // 后台推送的固件升级：下完写另一个分区，重启后生效
   if (g_otaUrl.length()) {
     String u = g_otaUrl;
+    size_t total = g_otaTotal;
     g_otaUrl = "";
+    g_otaTotal = 0;
     tft.fillScreen(C_BG);
     tft.setTextColor(TFT_WHITE, C_BG);
     tft.setTextDatum(MC_DATUM);
     tft.drawString("Updating firmware", 120, 96, 2);
     tft.drawString("0%", 120, 132, 4);
-    int rc = otaRun(u, [](int pct) {
+    int rc = otaRun(u, total, [](int pct) {
       g_beat++;                    // 下载期间喂看门狗，别让它中途重启
       tft.fillRect(60, 126, 120, 24, C_BG);
       tft.drawString(String(pct) + "%", 120, 138, 4);

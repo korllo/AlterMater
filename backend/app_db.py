@@ -11,6 +11,10 @@ import random
 import sqlite3
 import time
 
+# ALTERMATER_DB=postgres 时走 PostgreSQL（pgwrap 适配层），默认仍用 SQLite
+BACKEND = os.environ.get("ALTERMATER_DB", "sqlite").strip().lower()
+IS_PG = BACKEND in ("postgres", "postgresql", "pg")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 # 默认与代码同级（开发机习惯）；线上用 ALTERMATER_DATA 指到可写目录
 DATA_DIR = os.environ.get("ALTERMATER_DATA") or os.path.join(os.path.dirname(HERE), "data")
@@ -106,6 +110,15 @@ def set_demo(flag):
 def db():
     global _LOCAL
     if _LOCAL is None:
+        if IS_PG:
+            import pgwrap
+            _LOCAL = pgwrap.connect()
+            _LOCAL.executescript(SCHEMA)
+            _migrate(_LOCAL)
+            if DEMO:
+                _seed(_LOCAL)
+            _LOCAL.commit()
+            return _LOCAL
         os.makedirs(DATA_DIR, exist_ok=True)
         _LOCAL = sqlite3.connect(DB_PATH, check_same_thread=False)
         _LOCAL.row_factory = sqlite3.Row
@@ -120,6 +133,11 @@ def db():
 def _migrate(conn):
     """给老库补列，避免升级时手动删库。"""
     def cols(t):
+        if IS_PG:
+            rows = conn.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name=%s",
+                (t,)).fetchall()
+            return {r["column_name"] for r in rows}
         return {r[1] for r in conn.execute("PRAGMA table_info(%s)" % t).fetchall()}
     add = []
     if "password_hash" not in cols("accounts"):
@@ -269,7 +287,7 @@ def touch_device(mac, fw, online=True, ip=None, rssi=0):
     if row:
         ex("UPDATE devices SET fw=?, status=?, last_seen=?,"
            " ip=COALESCE(NULLIF(?,''), ip),"
-           " rssi=COALESCE(NULLIF(?,''), rssi) WHERE id=?",
+           " rssi=COALESCE(?, rssi) WHERE id=?",
            (fw, "online" if online else "offline", now(), ip or "", rssi or None, row["id"]))
         return row["id"]
     aid = one("SELECT id FROM accounts ORDER BY id LIMIT 1") if DEMO else None

@@ -220,12 +220,46 @@ class Handler(BaseHTTPRequestHandler):
                  ".ico": "image/x-icon"}.get(ext, "application/octet-stream")
         with open(full, "rb") as f:
             body = f.read()
-        self.send_response(200)
+
+        # Range 支持：固件 OTA 分块下载，断了能续传
+        status, start, end = 200, 0, len(body) - 1
+        rng = self.headers.get("Range") or ""
+        # 兼容 ?r=start-end：ESP32 的 HTTPClient 加请求头不稳，URL 参数更可靠
+        if not rng and "r=" in (self.path or ""):
+            try:
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                v = (q.get("r") or [""])[0]
+                if v:
+                    rng = "bytes=" + v
+            except Exception:
+                pass
+        if rng.startswith("bytes=") and len(body) > 0:
+            spec = rng[6:].split(",")[0].strip()
+            a, _, b = spec.partition("-")
+            try:
+                if a == "" and b:
+                    start = max(0, len(body) - int(b))
+                elif a:
+                    start = int(a)
+                    if b:
+                        end = min(int(b), len(body) - 1)
+                if 0 <= start <= end < len(body):
+                    status = 206
+                else:
+                    start, end, status = 0, len(body) - 1, 200
+            except ValueError:
+                start, end, status = 0, len(body) - 1, 200
+
+        chunk = body[start:end + 1]
+        self.send_response(status)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(chunk)))
+        self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "no-cache")
+        if status == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(chunk)
 
     # ---------- 设备同步（拆成两步，长轮询要复用） ----------
     def _device_touch(self, qs):
@@ -453,7 +487,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({
                 "ok": True,
                 "device_online": bool(seen) and (time.time() - seen < 120),
-                "fw": (d.get("fw") or row.get("fw") or "").replace("tfx1-", "v"),
+                # 库里更权威（服务重启后内存是空的）
+                "fw": (row.get("fw") or d.get("fw") or "").replace("tfx1-", "v"),
                 "faces": len(i18n.faces_payload(s["locale"]) or []),
                 "uptime": int(time.time() - STARTED),
             })

@@ -70,7 +70,8 @@ def handle_post(path, body):
         url = body.get("url") or ("https://%s%s" % (
             (body.get("host") or "altermater.spotairpod.com"), info["url"]))
         with store.LOCK:
-            store.STATE.setdefault("cmd", []).append("OTA:" + url)
+            store.STATE.setdefault("cmd", []).append(
+                "OTA:%s#%d" % (url, int(info.get("size") or 0)))
             store.bump("firmware:push")
         return {"ok": True, "version": info["version"], "url": url}, 200
 

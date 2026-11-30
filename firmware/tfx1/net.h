@@ -36,6 +36,7 @@ inline WiFiClientSecure &tlsClient() { return tlsClientLong(); }
 
 volatile bool g_needRender = false;
 String g_otaUrl = "";          // 非空则由主循环执行 OTA 并重启
+size_t g_otaTotal = 0;         // 固件总字节数，由推送指令带上
 SemaphoreHandle_t g_mutex = nullptr;
 
 inline void appLock()   { if (g_mutex) xSemaphoreTakeRecursive(g_mutex, portMAX_DELAY); }
@@ -524,7 +525,15 @@ inline bool applySyncBody(String &body) {
       if (cmd.startsWith("PAGE:")) app.page = cmd.substring(5);
       else if (cmd == "REBOOT") ESP.restart();
       else if (cmd == "SELFTEST") app.wantSelfTest = true;
-      else if (cmd.startsWith("OTA:")) g_otaUrl = cmd.substring(4);
+      else if (cmd.startsWith("OTA:")) {
+        String spec = cmd.substring(4);
+        int hash = spec.indexOf('#');
+        if (hash > 0) {
+          g_otaTotal = (size_t)spec.substring(hash + 1).toInt();
+          spec = spec.substring(0, hash);
+        }
+        g_otaUrl = spec;
+      }
     }
   }
 
@@ -661,40 +670,53 @@ inline void netTask(void *) {
 // ---------------- OTA ----------------
 // 从服务器下载整包固件写进另一个 app 分区，成功后重启由 bootloader 切过去。
 // 失败不影响当前分区，设备继续用旧固件。
-inline int otaRun(const String &url, void (*progress)(int) = nullptr) {
+inline int otaRun(const String &url, size_t total, void (*progress)(int) = nullptr) {
   if (WiFi.status() != WL_CONNECTED) return 9;
-  WiFiClientSecure &c = tlsClientShort();
-  c.stop();
-  c.setTimeout(60);
-  if (!TLS_VERIFY) c.setInsecure();
+  if (total == 0) return 3;
+  if (!Update.begin(total)) return 4;
 
-  HTTPClient http;
-  http.setConnectTimeout(10000);
-  http.setTimeout(180000);   // 2 MB 走隧道要 1-2 分钟
-  if (!http.begin(c, url)) { c.stop(); return 1; }
-  int code = http.GET();
-  if (code != 200) { http.end(); c.stop(); return 2; }
-
-  int len = http.getSize();
-  if (len <= 0) { http.end(); c.stop(); return 3; }
-  if (!Update.begin(len)) { http.end(); c.stop(); return 4; }
-
-  WiFiClient *stream = http.getStreamPtr();
-  uint8_t buf[1024];
+  // 2) 分块下载：每块一条独立连接，断了重试，块内断点续写
+  const size_t CHUNK = 64 * 1024;   // 隧道单连接常只传 60-80KB 就断，块要小
   size_t done = 0;
-  int lastPct = -1;
-  while (done < (size_t)len) {
-    size_t n = stream->readBytes(buf, sizeof(buf));
-    if (n == 0) break;
-    if (Update.write(buf, n) != n) { Update.abort(); http.end(); c.stop(); return 5; }
-    done += n;
-    int pct = (int)(done * 100 / len);
-    if (pct != lastPct && progress) { lastPct = pct; progress(pct); }
+  uint8_t buf[1024];
+  while (done < total) {
+    size_t end = done + CHUNK - 1;
+    if (end >= total) end = total - 1;
+    bool okChunk = false;
+    for (int attempt = 0; attempt < 8 && !okChunk; attempt++) {
+      if (attempt) delay(800);
+      WiFiClientSecure &c = tlsClientShort();
+      c.stop();
+      c.setTimeout(20);
+      if (!TLS_VERIFY) c.setInsecure();
+      HTTPClient http;
+      http.setConnectTimeout(8000);
+      http.setTimeout(25000);
+      String chunkUrl = url + "?r=" + String(done) + "-" + String(end);
+      if (!http.begin(c, chunkUrl)) { c.stop(); continue; }
+      int code = http.GET();
+      if (code != 206) { http.end(); c.stop(); continue; }
+      WiFiClient *st = http.getStreamPtr();
+      size_t want = end - done + 1, got = 0;
+      while (got < want) {
+        size_t room = want - got;
+        size_t n = st->readBytes(buf, room > sizeof(buf) ? sizeof(buf) : room);
+        if (n == 0) break;
+        if (Update.write(buf, n) != n) { Update.abort(); http.end(); c.stop(); return 5; }
+        got += n;
+        done += n;
+        if (progress && (got & 0x3FFF) < n) progress((int)(done * 100 / total));
+      }
+      http.end();
+      c.stop();
+      okChunk = (got == want);
+    }
+    if (!okChunk) { Update.abort(); return 6; }
+    if (progress) progress((int)(done * 100 / total));
   }
-  if (done != (size_t)len) { Update.abort(); http.end(); c.stop(); return 6; }
+
+  if (done != total) { Update.abort(); return 6; }
   bool ok = Update.end() && Update.isFinished();
-  http.end();
-  c.stop();
   return ok ? 0 : 7;
 }
 
