@@ -628,7 +628,46 @@
           </div>
           <p class="fine" style="margin-top:10px">导出为当前筛选前 50 条，用于对账与备份。</p>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><h2>管理员密码</h2><p>改完其它会话立即失效；建议上线后第一件事就改</p></div></div>
+        <form id="pwForm" style="display:grid;gap:12px;max-width:420px">
+          <label class="field"><span class="field-label">当前密码</span>
+            <input type="password" id="pwCur" autocomplete="current-password" required></label>
+          <label class="field"><span class="field-label">新密码</span>
+            <input type="password" id="pwNew" autocomplete="new-password" minlength="8" placeholder="至少 8 位" required></label>
+          <label class="field"><span class="field-label">确认新密码</span>
+            <input type="password" id="pwNew2" autocomplete="new-password" minlength="8" required></label>
+          <div class="actions-row" style="align-items:center">
+            <button class="btn btn-primary btn-sm" id="pwSave" type="submit">保存新密码</button>
+            <span class="fine" id="pwMsg"></span>
+          </div>
+        </form>
       </div>`;
+
+    const pf = $("#pwForm");
+    if (pf) pf.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const cur = $("#pwCur").value;
+      const n1 = $("#pwNew").value;
+      const n2 = $("#pwNew2").value;
+      const msg = $("#pwMsg");
+      const say = (t, bad) => { msg.textContent = t; msg.style.color = bad ? "#d70015" : "#1d7a3d"; };
+      if (n1.length < 8) return say("新密码至少 8 位", true);
+      if (n1 !== n2) return say("两次输入的新密码不一致", true);
+      if (n1 === cur) return say("新密码不能与当前密码相同", true);
+      const btn = $("#pwSave");
+      btn.disabled = true;
+      try {
+        await api("/api/v1/auth/password", { method: "POST", body: { current: cur, password: n1 } });
+        pf.reset();
+        say("已更新，其它会话已失效");
+        toast("密码已更新");
+      } catch (err) {
+        say(err.message || "更新失败", true);
+      } finally { btn.disabled = false; }
+    });
 
     const grab = async (url, name, map) => {
       const d = await api(url);

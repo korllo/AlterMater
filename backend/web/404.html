@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page not found · AlterMater</title>
+<style>
+  :root{--ink:#1d1d1f;--ink-3:#6e6e73;--line:#e5e5ea;--bg-soft:#f5f5f7;--blue:#0071e3;}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#fff;color:var(--ink);
+    font:16px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;padding:24px}
+  .box{max-width:520px;text-align:center}
+  .code{font-size:76px;font-weight:700;letter-spacing:-.04em;line-height:1;margin:0 0 10px;
+    background:linear-gradient(180deg,#1d1d1f,#6e6e73);-webkit-background-clip:text;background-clip:text;color:transparent}
+  h1{font-size:22px;letter-spacing:-.01em;margin:0 0 8px}
+  p{color:var(--ink-3);margin:0 0 26px}
+  .row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+  a.btn{display:inline-flex;align-items:center;gap:6px;padding:10px 18px;border-radius:999px;
+    font-size:14px;text-decoration:none;transition:transform .15s,background .15s}
+  a.primary{background:var(--blue);color:#fff}
+  a.primary:hover{transform:translateY(-1px)}
+  a.quiet{background:var(--bg-soft);color:var(--ink);border:1px solid var(--line)}
+  a.quiet:hover{background:#ececf0}
+  .fine{margin-top:34px;font-size:12px;color:#a1a1a6}
+</style>
+</head>
+<body>
+  <div class="box">
+    <p class="code">404</p>
+    <h1>This page doesn't exist</h1>
+    <p>The link may be wrong, or the page has moved.</p>
+    <div class="row">
+      <a class="btn primary" href="/">Back to home</a>
+      <a class="btn quiet" href="/portal/">Open console</a>
+    </div>
+    <p class="fine">© 2026 AlterMater</p>
+  </div>
+</body>
+</html>

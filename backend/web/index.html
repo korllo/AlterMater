@@ -140,8 +140,8 @@
       <div class="desc">完整设备控制台：240×240 真预览、协议与固件、同步审计与落笔延迟。客户看不到这一层。</div>
       <div class="metrics">
         <div><b id="d-fw">—</b><span>固件</span></div>
-        <div><b id="d-link">—</b><span>同步耗时</span></div>
-        <div><b id="d-rssi">—</b><span>信号</span></div>
+        <div><b id="d-link">—</b><span>状态</span></div>
+        <div><b id="d-rssi">—</b><span>表盘库</span></div>
       </div>
       <span class="go">打开控制台
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h13M13 6l6 6-6 6"></path></svg>
@@ -151,11 +151,11 @@
   </div>
 
   <div class="hub-foot">
-    <span>账号域 SQLite · 设备运行时 JSON · 三端共用一套设计令牌</span>
+    <span>© 2026 AlterMater · 硬件 + 云服务</span>
     <span class="links">
-      <a href="/api/v1/mch/overview" target="_blank">商家 API</a>
-      <a href="/api/v1/portal/me?account=2" target="_blank">买家 API</a>
-      <a href="/dev/?view=device" target="_blank">设备状态</a>
+      <a href="/legal/privacy.html">Privacy</a>
+      <a href="/legal/terms.html">Terms</a>
+      <a href="mailto:support@altermater.com">Contact</a>
     </span>
   </div>
 
@@ -172,19 +172,18 @@
     $("#m-open").textContent = num(ov.kpi.open_feedback);
   } catch (e) { /* 后台未启 */ }
 
-  try {
-    const me = await api("/api/v1/portal/me?account=2");
-    $("#p-name").textContent = (me.name || "").split(" ")[0] + " " + ((me.name || "").split(" ")[1] || "").slice(0, 1) + ".";
-    $("#p-devices").textContent = (me.devices || []).length;
-    $("#p-quota").textContent = Math.round(me.used_minutes / me.quota_minutes * 100) + "%";
-  } catch (e) { /* ignore */ }
+  // 买家卡片：未登录不拉真实数据，避免把某个客户的资料暴露在门户上
+  if (!document.cookie.includes("tfx1_sess")) {
+    $("#p-name").textContent = "—";
+    $("#p-devices").textContent = "—";
+    $("#p-quota").textContent = "—";
+  }
 
   try {
-    const st = await api("/api/v1/admin/state");
-    const d = st.device || {};
-    $("#d-fw").textContent = (d.fw || "—").replace("tfx1-", "v");
-    $("#d-link").textContent = (d.diag && d.diag.sd ? d.diag.sd + "ms" : "—");
-    $("#d-rssi").textContent = d.rssi ? d.rssi + " dBm" : "—";
+    const st = await api("/api/v1/public/status");
+    $("#d-fw").textContent = st.fw || "—";
+    $("#d-link").textContent = st.device_online ? "在线" : "离线";
+    $("#d-rssi").textContent = st.faces ? st.faces + " 款" : "—";
   } catch (e) { /* ignore */ }
 })();
 </script>

@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy · AlterMater</title>
+<meta name="description" content="How AlterMater collects, uses, and protects your data.">
+<style>
+  :root{
+    --ink:#1d1d1f; --ink-2:#424245; --ink-3:#6e6e73; --line:#e5e5ea;
+    --bg:#fff; --bg-soft:#f5f5f7; --blue:#0071e3;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .bar{position:sticky;top:0;z-index:9;backdrop-filter:saturate(180%) blur(20px);
+    background:rgba(255,255,255,.82);border-bottom:1px solid var(--line)}
+  .bar-in{max-width:760px;margin:0 auto;padding:14px 24px;display:flex;align-items:center;gap:14px}
+  .brand{font-weight:600;letter-spacing:-.01em;text-decoration:none;color:var(--ink)}
+  .bar nav{margin-left:auto;display:flex;gap:18px}
+  .bar a.link{color:var(--ink-3);text-decoration:none;font-size:13.5px}
+  .bar a.link:hover{color:var(--blue)}
+  main{max-width:760px;margin:0 auto;padding:56px 24px 96px}
+  h1{font-size:40px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px;font-weight:700}
+  .meta{color:var(--ink-3);font-size:14px;margin-bottom:40px}
+  h2{font-size:20px;letter-spacing:-.01em;margin:44px 0 12px;font-weight:600}
+  h3{font-size:16px;margin:26px 0 8px;font-weight:600}
+  p,li{color:var(--ink-2)}
+  ul{padding-left:20px}
+  li{margin:6px 0}
+  a{color:var(--blue);text-decoration:none}
+  a:hover{text-decoration:underline}
+  table{width:100%;border-collapse:collapse;margin:16px 0;font-size:14.5px}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--ink-3);font-weight:600;font-size:13px;text-transform:uppercase;letter-spacing:.04em}
+  .note{background:var(--bg-soft);border-radius:14px;padding:18px 20px;margin:24px 0;font-size:14.5px;color:var(--ink-2)}
+  footer{border-top:1px solid var(--line);background:var(--bg-soft)}
+  .foot-in{max-width:760px;margin:0 auto;padding:28px 24px;color:var(--ink-3);font-size:13px;display:flex;flex-wrap:wrap;gap:12px 22px}
+  .foot-in a{color:var(--ink-3)}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="bar-in">
+    <a class="brand" href="/">AlterMater</a>
+    <nav>
+      <a class="link" href="/legal/privacy.html">Privacy</a>
+      <a class="link" href="/legal/terms.html">Terms</a>
+      <a class="link" href="/portal/">Console</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <h1>Privacy Policy</h1>
+  <p class="meta">Last updated: November 30, 2026 · Effective for all AlterMater devices and services</p>
+
+  <p>This policy explains what AlterMater ("we", "us") collects when you use our desktop clock
+  devices, the web console, and the hosted backend, why we collect it, and the choices you have.
+  We keep it short on purpose: we do not sell personal data, and we do not run advertising trackers.</p>
+
+  <h2>1. What we collect</h2>
+  <table>
+    <tr><th>Category</th><th>Examples</th><th>Why</th></tr>
+    <tr>
+      <td>Account data</td>
+      <td>Email address, display name, company (optional), password hash</td>
+      <td>Sign-in, support, billing</td>
+    </tr>
+    <tr>
+      <td>Device data</td>
+      <td>Device MAC address, firmware version, Wi-Fi signal strength, uptime, free heap</td>
+      <td>Pair a device to your account, diagnostics, firmware rollout</td>
+    </tr>
+    <tr>
+      <td>Usage data</td>
+      <td>Active minutes, page/face switches per day, sync latency</td>
+      <td>Plan metering and performance tuning</td>
+    </tr>
+    <tr>
+      <td>Network data</td>
+      <td>IP address, coarse city-level location, browser user agent, session timestamps</td>
+      <td>Security, abuse prevention, and the clock's automatic time zone</td>
+    </tr>
+    <tr>
+      <td>Content you create</td>
+      <td>Watch face selection, calendar entries, to-dos, alarms, feedback tickets</td>
+      <td>Delivering the product to your device</td>
+    </tr>
+  </table>
+  <p>We do not collect your contacts, photos, microphone audio, or precise GPS location.
+  The device's microphone and speaker are reserved for future voice features and are not
+  recorded or transmitted in the current firmware.</p>
+
+  <h2>2. How we use it</h2>
+  <ul>
+    <li>Operate the service: push your layout, faces, alarms and tickers to your device.</li>
+    <li>Authenticate you and keep your session secure.</li>
+    <li>Meter plan usage and prevent abuse (rate limiting, fraud signals).</li>
+    <li>Fix defects: aggregate latency and error telemetry.</li>
+    <li>Comply with law and enforce our <a href="/legal/terms.html">Terms</a>.</li>
+  </ul>
+  <p>We do not use your data to train advertising models, and we do not sell or rent it.</p>
+
+  <h2>3. Who processes it</h2>
+  <ul>
+    <li><strong>Cloudflare</strong> — CDN, TLS termination and tunnel connectivity. Sees connection metadata.</li>
+    <li><strong>Market data providers</strong> — quote requests are made server-side; your identity is not sent.</li>
+    <li><strong>IP geolocation</strong> — to derive city-level time zone for the clock face.</li>
+  </ul>
+  <p>These providers act as processors under our instructions. A current list is available on request.</p>
+
+  <h2>4. Retention</h2>
+  <ul>
+    <li>Account and device records: while your account is active, then up to 30 days after deletion.</li>
+    <li>Usage and diagnostic telemetry: 90 days rolling.</li>
+    <li>Backups: 14 days, encrypted at rest on our servers.</li>
+    <li>Security and audit logs: 180 days.</li>
+  </ul>
+
+  <h2>5. Your rights</h2>
+  <p>Depending on where you live you may have the right to access, correct, export, or delete your
+  personal data, and to object to certain processing. California residents have the right to know,
+  delete, and correct under the CCPA/CPRA; we do not sell or share personal information as those
+  terms are defined. EEA/UK residents may exercise GDPR rights, with contract performance and
+  legitimate interest as our legal bases.</p>
+  <p>To exercise a right, email <a href="mailto:privacy@altermater.com">privacy@altermater.com</a>
+  from the address on the account. We respond within 30 days and may ask you to verify control of
+  the account.</p>
+
+  <h2>6. Cookies</h2>
+  <p>We set one first-party session cookie (<code>tfx1_sess</code>) after you sign in. It is
+  HttpOnly, SameSite=Lax, and expires after 30 days. We do not set advertising or cross-site
+  tracking cookies.</p>
+
+  <h2>7. Children</h2>
+  <p>The service is not directed to children under 13, and we do not knowingly collect their data.
+  If you believe a child has created an account, contact us and we will delete it.</p>
+
+  <h2>8. Security</h2>
+  <p>Passwords are stored as PBKDF2-SHA256 hashes with per-account salts. Traffic is encrypted with
+  TLS 1.2+ at the edge. The application runs with a read-only system image and a dedicated
+  unprivileged account. No system is perfectly secure; if we become aware of a breach affecting
+  your data we will notify you and the relevant authorities as required.</p>
+
+  <h2>9. Changes</h2>
+  <p>If we make a material change we will update the date above and, for significant changes,
+  notify account holders by email at least 14 days before it takes effect.</p>
+
+  <h2>10. Contact</h2>
+  <p>AlterMater · <a href="mailto:privacy@altermater.com">privacy@altermater.com</a><br>
+  For security reports: <a href="mailto:security@altermater.com">security@altermater.com</a></p>
+
+  <div class="note">
+    This document is a product-level privacy notice. It is not legal advice; have counsel review it
+    before commercial launch in your jurisdiction.
+  </div>
+</main>
+
+<footer>
+  <div class="foot-in">
+    <span>© 2026 AlterMater</span>
+    <a href="/legal/privacy.html">Privacy</a>
+    <a href="/legal/terms.html">Terms</a>
+    <a href="/portal/">Console</a>
+    <a href="mailto:support@altermater.com">support@altermater.com</a>
+  </div>
+</footer>
+</body>
+</html>

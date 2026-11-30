@@ -152,6 +152,22 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return {}
 
+    def _not_found(self, path=""):
+        """浏览器给页面，接口给 JSON。"""
+        accept = self.headers.get("Accept") or ""
+        page = os.path.join(WEB_DIR, "404.html")
+        if "text/html" in accept and os.path.isfile(page):
+            with open(page, "rb") as f:
+                body = f.read()
+            self.send_response(404)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self._json({"error": "not found", "path": path}, 404)
+
     def _static(self, path):
         rel = "index.html" if path in ("/", "") else path.lstrip("/")
         if rel.endswith("/"):
@@ -160,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
         if os.path.isdir(full):
             full = os.path.join(full, "index.html")
         if not full.startswith(WEB_DIR) or not os.path.isfile(full):
-            self._json({"error": "not found"}, 404)
+            self._not_found(path)
             return
         ext = os.path.splitext(full)[1].lower()
         ctype = {".html": "text/html; charset=utf-8",
@@ -260,6 +276,12 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
+        # 控制面：登录后才允许读；设备侧 /device/* 不走这里
+        if path.startswith("/api/v1/admin/"):
+            if not app_db.DEMO and not api_auth.current(self.headers):
+                self._json({"ok": False, "error": "请先登录"}, 401)
+                return
+
         with LOCK:
             if path == "/api/v1/device/sync":
                 mac = (qs.get("mac") or [""])[0]
@@ -353,6 +375,30 @@ class Handler(BaseHTTPRequestHandler):
                     with open(store.EVENT_LOG, "r", encoding="utf-8") as f:
                         lines = f.readlines()[-80:]
                 self._json([json.loads(x) for x in lines if x.strip()][::-1])
+                return
+
+        if path == "/api/v1/public/status":
+            s = store.STATE
+            d = s.get("device") or {}
+            # 内存里的 last_seen 重启即丢，门户用库里的，免得一重启就显示离线
+            row = app_db.one("SELECT fw, last_seen FROM devices ORDER BY last_seen DESC LIMIT 1") or {}
+            seen = max(d.get("last_seen") or 0, row.get("last_seen") or 0)
+            self._json({
+                "ok": True,
+                "device_online": bool(seen) and (time.time() - seen < 90),
+                "fw": (d.get("fw") or row.get("fw") or "").replace("tfx1-", "v"),
+                "faces": len(i18n.faces_payload(s["locale"]) or []),
+                "uptime": int(time.time() - STARTED),
+            })
+            return
+
+        # 开发台同样要登录，避免公网裸奔
+        if path.startswith("/dev"):
+            if not app_db.DEMO and not api_auth.current(self.headers):
+                self.send_response(302)
+                self.send_header("Location", "/admin/login.html?next=/dev/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
 
         self._static(path)

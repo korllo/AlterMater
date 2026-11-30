@@ -8,6 +8,7 @@ import time
 
 import app_db as D
 import auth
+import ratelimit as RL
 
 
 def _client(headers):
@@ -46,6 +47,10 @@ def handle_post(path, body, headers):
     ip, ua = _client(headers)
 
     if p == "/api/v1/auth/register":
+        ok, wait = RL.hit("reg:%s" % ip, 5, 3600, 3600)
+        if not ok:
+            return {"ok": False, "error": "注册过于频繁，请 %d 分钟后再试" % max(1, (wait + 59) // 60),
+                    "retry_after": wait}, 429
         email = (body.get("email") or "").strip()
         pw = body.get("password") or ""
         try:
@@ -58,11 +63,21 @@ def handle_post(path, body, headers):
         return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
 
     if p == "/api/v1/auth/login":
+        email_key = (body.get("email") or "").strip().lower()
+        for key, limit in (("login:ip:%s" % ip, 12), ("login:em:%s" % email_key, 8)):
+            ok, wait = RL.hit(key, limit, 600, 600)
+            if not ok:
+                D.ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+                     ("anon", "auth.throttle", email_key or "-", key, D.now(), ip))
+                return {"ok": False, "error": "尝试次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60),
+                        "retry_after": wait}, 429
         a = D.by_email(body.get("email"))
         if not a or not auth.verify_password(body.get("password"), a.get("password_hash")):
             return {"ok": False, "error": "邮箱或密码不对"}, 401
         if a.get("status") == "suspended":
             return {"ok": False, "error": "账号已停用，请联系客服"}, 403
+        RL.reset("login:ip:%s" % ip)
+        RL.reset("login:em:%s" % email_key)
         token = auth.new_token()
         D.create_session(a["id"], token, ip, "", ua)
         return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
@@ -90,6 +105,10 @@ def handle_post(path, body, headers):
         a = current(headers)
         if not a:
             return {"ok": False, "error": "请先登录"}, 401
+        ok, wait = RL.hit("pw:%s:%s" % (ip, a["id"]), 6, 600, 600)
+        if not ok:
+            return {"ok": False, "error": "尝试次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60),
+                    "retry_after": wait}, 429
         old = body.get("current") or body.get("current_password") or ""
         new = body.get("password") or body.get("new_password") or ""
         if not auth.verify_password(old, a.get("password_hash")):

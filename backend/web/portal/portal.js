@@ -438,12 +438,47 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><div><h2>密码与验证</h2><p>本期使用本地模式，未接密码登录</p></div></div>
-        <div class="kv">
-          <div class="kv-row"><span class="k">登录方式</span><span class="v">演示身份切换</span></div>
+        <div class="card-head"><div><h2>修改密码</h2><p>保存后其它设备上的登录会自动失效，需要用新密码重新登录</p></div></div>
+        <form id="pwForm" style="display:grid;gap:12px;max-width:420px">
+          <label class="field"><span class="field-label">当前密码</span>
+            <input type="password" id="pwCur" autocomplete="current-password" required></label>
+          <label class="field"><span class="field-label">新密码</span>
+            <input type="password" id="pwNew" autocomplete="new-password" minlength="8" placeholder="至少 8 位" required></label>
+          <label class="field"><span class="field-label">确认新密码</span>
+            <input type="password" id="pwNew2" autocomplete="new-password" minlength="8" required></label>
+          <div class="actions-row" style="align-items:center">
+            <button class="btn btn-primary btn-sm" id="pwSave" type="submit">保存新密码</button>
+            <span class="fine" id="pwMsg"></span>
+          </div>
+        </form>
+        <div class="kv" style="margin-top:16px">
+          <div class="kv-row"><span class="k">登录方式</span><span class="v">邮箱 + 密码</span></div>
           <div class="kv-row"><span class="k">两步验证</span><span class="v"><span class="badge muted">待实现</span></span></div>
         </div>
       </div>`;
+
+    const pf = $("#pwForm");
+    if (pf) pf.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const cur = $("#pwCur").value;
+      const n1 = $("#pwNew").value;
+      const n2 = $("#pwNew2").value;
+      const msg = $("#pwMsg");
+      const say = (t, bad) => { msg.textContent = t; msg.style.color = bad ? "#d70015" : "#1d7a3d"; };
+      if (n1.length < 8) return say("新密码至少 8 位", true);
+      if (n1 !== n2) return say("两次输入的新密码不一致", true);
+      if (n1 === cur) return say("新密码不能与当前密码相同", true);
+      const btn = $("#pwSave");
+      btn.disabled = true;
+      try {
+        await api("/api/v1/auth/password", { method: "POST", body: { current: cur, password: n1 } });
+        pf.reset();
+        say("已更新，其它设备需重新登录");
+        toast("密码已更新");
+      } catch (err) {
+        say(err.message || "更新失败", true);
+      } finally { btn.disabled = false; }
+    });
 
     $$("[data-revoke]").forEach((b) => b.addEventListener("click", async () => {
       try {
