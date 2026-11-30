@@ -271,7 +271,11 @@ class Handler(BaseHTTPRequestHandler):
                     if time.time() - _last_touch > 20:
                         _last_touch = time.time()
                         try:
-                            app_db.touch_device(mac, fw, True)
+                            _rssi = (qs.get("rssi") or [""])[0]
+                            app_db.touch_device(
+                                mac, fw, True,
+                                ip=self._client_ip(),
+                                rssi=int(_rssi) if _rssi.lstrip("-").isdigit() else 0)
                         except Exception:
                             pass
                     key = time.strftime("%Y-%m-%d %H:%M")
@@ -292,6 +296,9 @@ class Handler(BaseHTTPRequestHandler):
                     store.STATE["device"]["rssi"] = int(diag["rssi"])
                 SYNC_LOG.append({
                     "t": time.time(),
+                    "mac": mac,
+                    "ip": self._client_ip(),
+                    "ua": (self.headers.get("User-Agent") or "")[:60],
                     "rev_in": rev,
                     "rev_srv": payload.get("rev"),
                     "changed": bool(payload.get("changed")),

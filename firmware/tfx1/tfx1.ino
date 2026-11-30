@@ -101,6 +101,7 @@ void handleSerial() {
 
 void handleCommand(String cmd) {
   cmd.trim();
+  String raw = cmd;        // 反序列化/串口原始大小写，URL 必须保留
   cmd.toUpperCase();
 
   if (cmd == "PING") { Serial.println("PONG:TFX1"); return; }
@@ -125,7 +126,7 @@ void handleCommand(String cmd) {
     return;
   }
   if (cmd.startsWith("CFG:BACKEND=")) {
-    cfg.backend = cmd.substring(12);
+    cfg.backend = raw.substring(12);   // 用原始大小写，否则 /api/v1 会变成 /API/V1 而 404
     saveConfig();
     Serial.println("后台地址已保存，重启生效");
     delay(300);

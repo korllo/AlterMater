@@ -267,8 +267,10 @@ def touch_device(mac, fw, online=True, ip=None, rssi=0):
         return None
     row = one("SELECT id FROM devices WHERE mac=?", (mac,))
     if row:
-        ex("UPDATE devices SET fw=?, status=?, last_seen=?, rssi=COALESCE(NULLIF(?,''), rssi) WHERE id=?",
-           (fw, "online" if online else "offline", now(), rssi or None, row["id"]))
+        ex("UPDATE devices SET fw=?, status=?, last_seen=?,"
+           " ip=COALESCE(NULLIF(?,''), ip),"
+           " rssi=COALESCE(NULLIF(?,''), rssi) WHERE id=?",
+           (fw, "online" if online else "offline", now(), ip or "", rssi or None, row["id"]))
         return row["id"]
     aid = one("SELECT id FROM accounts ORDER BY id LIMIT 1") if DEMO else None
     code = "" if DEMO else _new_bind_code()

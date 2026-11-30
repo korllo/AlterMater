@@ -29,7 +29,9 @@ inline WiFiClientSecure &tlsClient() {
 
 inline bool httpBegin(HTTPClient &http, const String &url) {
   http.setReuse(true);   // 保持连接，HTTPS 握手只做一次
-  if (url.startsWith("https")) {
+  String scheme = url.substring(0, 8);
+  scheme.toLowerCase();
+  if (scheme.startsWith("https")) {
     if (!TLS_VERIFY) tlsClient().setInsecure();
     return http.begin(tlsClient(), url);
   }
