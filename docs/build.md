@@ -63,11 +63,22 @@ set FQBN=esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=opi,
 IDLE / THINKING / WRITING / RUNNING / DONE / ERROR / NEED_CONFIRM / OFF
 PAGE:clock          # agent clock calendar weather todo timer
 BRIGHTNESS:60
-CFG:BACKEND=http://192.168.3.97:8080/api/v1
+CFG:BACKEND=https://altermater.spotairpod.com/api/v1
 STATUS              # 状态、rev、IP、后台地址
 PING                # PONG:TFX1
 PORTAL              # 手动进配网
 ```
+
+### 换后台地址的两条注意事项
+
+1. **NVS 优先于 `config.h`**：`cfg.backend = prefs.getString("backend", BACKEND_DEFAULT)`，
+   只要设备存过一次地址，重刷固件也不会改回默认值。必须用 `CFG:BACKEND=` 或配网页覆盖，
+   或者擦掉 NVS 分区（`esptool erase_region 0x9000 0x5000`）。
+2. **URL 区分大小写**：`CFG:BACKEND=` 走的是原始字符串，路径 `/api/v1` 不能变成 `/API/V1`。
+   v0.3.1 之前命令会被整体转大写导致 404，已修（`handleCommand` 里保留 `raw`）。
+
+改完会自动重启，串口能看到 `后台: https://...` → `IP: ...` → `[sync] xxms / NNNN B`。
+`[sync]` 后面的字节数是响应体积：~57 B 表示无变化，~2.4 KB 表示整屏状态。
 
 ## 七、引脚速查
 
