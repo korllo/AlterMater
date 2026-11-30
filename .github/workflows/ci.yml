@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax check
+        run: python -m compileall -q backend
+
+      - name: Import & boot smoke test
+        working-directory: backend
+        run: |
+          python - <<'PY'
+          import os, tempfile
+          os.environ["ALTERMATER_DATA"] = tempfile.mkdtemp()
+
+          import app_db, api_auth, api_mch, api_portal, server
+          from core import geo, market, store, weather, i18n
+
+          # 数据库可建、可写
+          assert app_db.has_admin() is False
+          a = app_db.create_account("ci@example.com", "x", "CI", None, role="owner")
+          assert app_db.has_admin() is True
+
+          # 时区必须是全球可用的（服务器有 tzdata）
+          ny = geo._offset_of("America/New_York")
+          assert ny in (-5 * 3600, -4 * 3600), ny
+          assert geo._offset_of("Asia/Shanghai") == 8 * 3600
+          assert geo.offset_label(19800) == "UTC+05:30"
+
+          # 未登录拒绝
+          payload, status = api_auth.handle_get("/api/v1/auth/me", {}, {})
+          assert status == 200 and payload["authed"] is False
+
+          # 路由表在
+          assert hasattr(server.Handler, "_client_ip")
+
+          print("smoke ok")
+          PY
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash syntax
+        run: |
+          for f in deploy/*.sh; do bash -n "$f"; done
+      - name: systemd unit lint
+        run: |
+          for f in deploy/*.service deploy/*.timer; do
+            grep -q '^\[' "$f" || exit 1
+          done
