@@ -254,9 +254,21 @@ def detect(ip=None):
     return None, "; ".join(errors)
 
 
+def _has_cjk(t):
+    return any("\u4e00" <= ch <= "\u9fff" for ch in (t or ""))
+
+
 def geocode(name):
-    """手动指定城市（中文名优先）。"""
-    code, official = resolve_cn_city(name)
+    """手动指定城市。
+
+    中文名先查中国天气网（拿天气城市码）；拉丁字母名直接走国际地理库——
+    否则输入 "Los Angeles" 会被天气网匹配到国内同名地点，回国后时区全错。
+    """
+    name = (name or "").strip()
+    code = None
+    official = name
+    if _has_cjk(name):
+        code, official = resolve_cn_city(name)
     if code:
         return {
             "city": official,
@@ -284,7 +296,10 @@ def geocode(name):
                 "lon": r.get("longitude") or 0.0,
                 "tz_id": r.get("timezone") or "",
                 "tz_abbr": "",
-                "utc_offset": int(r.get("utc_offset_seconds") or 0),
+                # open-meteo 不返回 utc_offset_seconds，按 tz_id 现算（含夏令时）
+                "utc_offset": (int(r.get("utc_offset_seconds"))
+                               if r.get("utc_offset_seconds") is not None
+                               else _offset_of(r.get("timezone"))),
                 "source": "manual", "provider": "open-meteo",
                 "updated": int(time.time()),
             }

@@ -13,6 +13,7 @@ TFT_eSPI tft = TFT_eSPI();
 #include "config.h"
 #include "net.h"
 #include "ui.h"
+#include "audio.h"
 
 // ---------------- 触摸 ----------------
 static long touchBase = 0;
@@ -134,6 +135,12 @@ void handleCommand(String cmd) {
     return;
   }
   if (cmd == "REBOOT") { ESP.restart(); return; }
+  if (cmd == "CHIME") { audioBegin(); chimePlay(3); return; }
+  if (cmd == "AUDB?") {
+    Serial.printf("AUDB: ready=%d reg00=0x%02X reg31=0x%02X reg32=0x%02X\n",
+                  audioReady ? 1 : 0, esRead(0x00), esRead(0x31), esRead(0x32));
+    return;
+  }
 
   if (cmd == "IDLE" || cmd == "THINKING" || cmd == "WRITING" || cmd == "RUNNING" ||
       cmd == "DONE" || cmd == "ERROR" || cmd == "NEED_CONFIRM" || cmd == "OFF") {
@@ -277,6 +284,25 @@ void loop() {
 
   // 行情走独立短请求：只在行情页拉，慢也不拖累翻页
   if (syncMarket()) render();
+
+  // 整点报时：本地时间过整点敲钟（默认关闭，音量取自后台）
+  {
+    static int lastHour = -1;
+    time_t nowTs = time(nullptr);
+    if (nowTs > 1600000000L) {
+      struct tm lt;
+      time_t local = nowTs + app.tzOffset;
+      gmtime_r(&local, &lt);
+      if (app.chimeOn && lt.tm_min == 0 && lt.tm_sec < 4 && lastHour != lt.tm_hour) {
+        lastHour = lt.tm_hour;
+        audioBegin();
+        chimePlay(lt.tm_hour);
+        render();
+      } else if (lt.tm_min != 0) {
+        lastHour = -1;
+      }
+    }
+  }
 
   // 时钟页每秒重绘
   static unsigned long lastClock = 0;

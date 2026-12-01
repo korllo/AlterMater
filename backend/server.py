@@ -22,7 +22,7 @@ import api_auth
 import api_mch
 import api_portal
 import monitor
-from core import geo, i18n, market, store, weather
+from core import alerts, geo, i18n, market, store, weather
 
 PORT = 8080
 STARTED = time.time()
@@ -560,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
                    "/api/v1/admin/todos", "/api/v1/admin/timer", "/api/v1/admin/alarm",
                    "/api/v1/admin/command", "/api/v1/admin/locale", "/api/v1/admin/location",
                    "/api/v1/admin/weather/refresh", "/api/v1/admin/market/watchlist",
-                   "/api/v1/admin/market/range")
+                   "/api/v1/admin/market/range", "/api/v1/admin/chime")
         if not app_db.DEMO and path in CONTROL:
             acct = api_auth.current(self.headers)
             mac = store.STATE["device"].get("mac", "")
@@ -711,6 +711,17 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/v1/admin/geo/detect", "/api/v1/admin/location"):
                 pass  # 网络请求放锁外
 
+            if path == "/api/v1/admin/chime":
+                ch = dict(s.get("chime") or {"enabled": False, "volume": 60})
+                if body.get("enabled") is not None:
+                    ch["enabled"] = bool(body["enabled"])
+                if body.get("volume") is not None:
+                    ch["volume"] = max(0, min(100, int(body["volume"])))
+                s["chime"] = ch
+                store.bump("chime")
+                self._json({"ok": True, "chime": ch})
+                return
+
             if path == "/api/v1/admin/market/watchlist":
                 items = body.get("symbols")
                 if isinstance(items, list):
@@ -809,6 +820,53 @@ def main():
 
     threading.Thread(target=market_loop, daemon=True).start()
     monitor.start()
+
+    def alert_loop():
+        """每 10 分钟按设备经纬度取一次 NWS 预警；有变化就 bump，新增严重预警发邮件。"""
+        last_ids = set()
+        last_pos = (0, 0)
+        while True:
+            try:
+                loc = store.STATE.get("location") or {}
+                lat, lon = loc.get("lat") or 0, loc.get("lon") or 0
+                if abs(lat - last_pos[0]) < 1e-4 and abs(lon - last_pos[1]) < 1e-4 and last_pos[0]:
+                    time.sleep(30)      # 位置没变，短睡后再看
+                    continue
+                last_pos = (lat, lon)
+                # NWS 只覆盖美国（含阿拉斯加/夏威夷），域外直接清空，避免留着旧预警
+                in_us = (24.0 <= lat <= 71.5 and -170.0 <= lon <= -66.0) or \
+                        (18.0 <= lat <= 23.0 and -161.0 <= lon <= -154.0)
+                if not in_us:
+                    with LOCK:
+                        if store.STATE.get("alert") is not None:
+                            store.STATE["alert"] = None
+                            store.bump("alert:clear")
+                    time.sleep(60)
+                    continue
+                res = alerts.fetch(lat, lon)
+                if res.get("ok"):
+                    brief = alerts.summarize(res)
+                    ids = {x["id"] for x in res.get("items") or []}
+                    with LOCK:
+                        old = store.STATE.get("alert")
+                        if json.dumps(old, sort_keys=True, ensure_ascii=False) != \
+                           json.dumps(brief, sort_keys=True, ensure_ascii=False):
+                            store.STATE["alert"] = brief
+                            store.bump("alert")
+                    severe = [x for x in (res.get("items") or [])
+                              if x["severity"] in ("Extreme", "Severe") and x["id"] not in last_ids]
+                    for x in severe[:3]:
+                        subj, text, html = mailer.alert_mail(
+                            "美国灾害预警：%s" % x["event"],
+                            ["级别：%s" % x["severity"], x["headline"],
+                             "区域：%s" % x["area"], "结束：%s" % x["ends"]])
+                        mailer.send_async(mailer.ALERT_TO, subj, text, html)
+                    last_ids = ids
+            except Exception as e:
+                print("[alert] 刷新失败:", e)
+            time.sleep(300)
+
+    threading.Thread(target=alert_loop, daemon=True).start()
 
     if not args.no_geo:
         threading.Thread(target=_geo_refresh, args=(True,), daemon=True).start()

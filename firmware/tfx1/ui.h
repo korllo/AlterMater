@@ -892,7 +892,19 @@ inline void render(bool animate = true) {
   else if (p == "timer")     pageTimer();
   else                       pageAgent();
 
-  pageDots();
+  // 灾害预警条：有预警时压在底部，盖住页码点（有告警比页码重要）
+  if (app.alertCount > 0 && app.alertEvent.length()) {
+    uint16_t bg = (app.alertSev == "Extreme" || app.alertSev == "Severe") ? 0xA000 : 0xB3E0;
+    spr.fillRect(0, 220, 240, 20, bg);
+    spr.setTextDatum(ML_DATUM);
+    spr.setTextColor(TFT_WHITE, bg);
+    spr.setTextFont(1);
+    String txt = app.alertEvent;
+    if (app.alertCount > 1) txt += " +" + String(app.alertCount - 1);
+    spr.drawString(txt, 8, 230, 1);
+  } else {
+    pageDots();
+  }
   drawAlarmOverlay();
 
   if (animate && changed) {

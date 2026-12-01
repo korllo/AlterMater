@@ -74,6 +74,8 @@ DEFAULT_STATE = {
     "market": {"symbols": [], "updated": 0, "range": "1D"},
     "alarm_active": None,
     "device": {"mac": "", "fw": "", "last_seen": 0, "rssi": 0},
+    "alert": None,          # 当前最严重的灾害预警（NWS）
+    "chime": {"enabled": False, "volume": 60},   # 整点报时，默认关闭
     "cmd": [],
 }
 
@@ -264,6 +266,8 @@ def snapshot(rev=None, locale_payload=None):
         "market_rev": STATE.get("market_rev", 0),
         "market_range": STATE.get("market_range", "1D"),
         "alarm": STATE.get("alarm_active"),
+        "alert": STATE.get("alert"),
+        "chime": STATE.get("chime") or {"enabled": False, "volume": 60},
         "cmd": list(STATE.get("cmd") or []),
     }
     if locale_payload is not None:

@@ -111,6 +111,12 @@ struct AppState {
   bool timerRunning = false;
   String timerLabel;
   bool online = false;
+  // 灾害预警（NWS）
+  String alertEvent, alertSev, alertHead, alertEnds;
+  int alertCount = 0;
+  // 整点报时
+  bool chimeOn = false;
+  int chimeVol = 60;
   bool localeEn = false;
   String timeFormat = "24h";
   String face = "flip";
@@ -516,6 +522,26 @@ inline bool applySyncBody(String &body) {
   if (app.alarmActive) {
     app.alarmLabel = String((const char*)(al["label"] | ""));
     app.alarmTime = String((const char*)(al["time"] | ""));
+  }
+
+  // 灾害预警
+  JsonObject alertObj = doc["alert"];
+  if (alertObj.isNull()) {
+    app.alertEvent = "";
+    app.alertCount = 0;
+  } else {
+    app.alertEvent = String((const char*)(alertObj["event"] | ""));
+    app.alertSev = String((const char*)(alertObj["severity"] | ""));
+    app.alertHead = String((const char*)(alertObj["headline"] | ""));
+    app.alertEnds = String((const char*)(alertObj["ends"] | ""));
+    app.alertCount = alertObj["count"] | 1;
+  }
+
+  // 整点报时开关
+  JsonObject chime = doc["chime"];
+  if (!chime.isNull()) {
+    app.chimeOn = chime["enabled"] | false;
+    app.chimeVol = chime["volume"] | 60;
   }
 
   JsonArray cmds = doc["cmd"];
