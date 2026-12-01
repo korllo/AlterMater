@@ -569,7 +569,8 @@ class Handler(BaseHTTPRequestHandler):
                    "/api/v1/admin/todos", "/api/v1/admin/timer", "/api/v1/admin/alarm",
                    "/api/v1/admin/command", "/api/v1/admin/locale", "/api/v1/admin/location",
                    "/api/v1/admin/weather/refresh", "/api/v1/admin/market/watchlist",
-                   "/api/v1/admin/market/range", "/api/v1/admin/chime")
+                   "/api/v1/admin/market/range", "/api/v1/admin/chime",
+                   "/api/v1/admin/alert/refresh")
         if not app_db.DEMO and path in CONTROL:
             acct = api_auth.current(self.headers)
             mac = store.STATE["device"].get("mac", "")
@@ -729,6 +730,27 @@ class Handler(BaseHTTPRequestHandler):
                 s["chime"] = ch
                 store.bump("chime")
                 self._json({"ok": True, "chime": ch})
+                return
+
+            if path == "/api/v1/admin/alert/refresh":
+                loc = s.get("location") or {}
+                lat, lon = float(loc.get("lat") or 0), float(loc.get("lon") or 0)
+                in_us = (24.0 <= lat <= 71.5 and -170.0 <= lon <= -66.0) or \
+                        (18.0 <= lat <= 23.0 and -161.0 <= lon <= -154.0)
+                if not in_us:
+                    s["alert"] = None
+                    store.bump("alert:clear")
+                    self._json({"ok": True, "alert": None, "count": 0, "reason": "not_us"})
+                    return
+                res = alerts.fetch(lat, lon)
+                if not res.get("ok"):
+                    self._json({"ok": False, "error": "取不到 NWS 数据，稍后再试"}, 502)
+                    return
+                brief = alerts.summarize(res)
+                s["alert"] = brief if (res.get("items") or []) else None
+                store.bump("alert:manual")
+                self._json({"ok": True, "alert": s["alert"],
+                            "count": len(res.get("items") or [])})
                 return
 
             if path == "/api/v1/admin/market/watchlist":
