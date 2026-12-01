@@ -235,6 +235,14 @@
           <div><div class="lbl">夜间调光</div><div class="sub">22:00 后自动降到 15%，不刺眼</div></div>
           <button class="switch" id="night" role="switch" aria-checked="${s.night_mode ? "true" : "false"}"><span></span></button>
         </div>
+        <div class="pref-row">
+          <div><div class="lbl">整点报时</div><div class="sub">每到整点敲钟（12 小时制，1 点 1 下、12 点 12 下）</div></div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <input type="range" id="chimeVol" min="0" max="100" value="${(d.chime && d.chime.volume != null) ? d.chime.volume : 60}" style="width:110px">
+            <span class="fine mono" id="chimeVolVal" style="width:34px;text-align:right">${(d.chime && d.chime.volume != null) ? d.chime.volume : 60}%</span>
+            <button class="switch" id="chime" role="switch" aria-checked="${d.chime && d.chime.enabled ? "true" : "false"}"><span></span></button>
+          </div>
+        </div>
       </div>`;
 
     $$("#pg .chip").forEach((b) => b.addEventListener("click", () =>
@@ -257,6 +265,17 @@
     $("#night").addEventListener("click", () => {
       const on = $("#night").getAttribute("aria-checked") === "true";
       post("/api/v1/admin/patch", { settings: { night_mode: !on } }).then(renderDisplay).catch(() => {});
+    });
+
+    const cv2 = $("#chimeVol");
+    cv2.addEventListener("input", () => { $("#chimeVolVal").textContent = cv2.value + "%"; });
+    cv2.addEventListener("change", () =>
+      post("/api/v1/admin/chime", { volume: +cv2.value }).then(() => toast("音量已更新")).catch(() => {}));
+    $("#chime").addEventListener("click", () => {
+      const on = $("#chime").getAttribute("aria-checked") === "true";
+      post("/api/v1/admin/chime", { enabled: !on })
+        .then(() => { toast(on ? "已关闭整点报时" : "已开启整点报时"); renderDisplay(); })
+        .catch(() => {});
     });
   }
 

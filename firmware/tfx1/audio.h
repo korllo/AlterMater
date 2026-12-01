@@ -70,12 +70,15 @@ inline void es8311Init() {
   esWrite(0x1B, 0x00);
   esWrite(0x1C, 0x00);
 
-  esWrite(0x31, 0x00);      // DAC 音量 0dB
+  // 0x31 是 DAC 音量：0x00 = -95dB（等于静音），0xBF = 0dB。
+  // 之前写 0x00，读回来也确认是 0x00 —— 声音全被这一条掐掉了。
+  esWrite(0x31, 0xBF);      // DAC 音量 0dB
   esWrite(0x32, 0x00);      // DAC 不静音
   esWrite(0x37, 0x08);      // 旁路
   esWrite(0x45, 0x00);
-  esWrite(0x00, 0x00);      // 正常模式
-  delay(20);
+  delay(10);
+  esWrite(0x00, 0x80);      // CSM_ON=1：codec 真正上电（0x00 是掉电）
+  delay(30);
 }
 
 inline void audioBegin() {
@@ -144,8 +147,12 @@ inline void audioStrike(float baseF, uint16_t ms, float gain) {
 inline void chimePlay(int hour24) {
   int n = hour24 % 12;
   if (n == 0) n = 12;
+  // 音量取后台设置（0-100），太低就抬到能听见的下限
+  float g = 0.55f * (app.chimeVol <= 0 ? 60 : app.chimeVol) / 100.0f;
+  if (g < 0.08f) g = 0.08f;
+  if (g > 0.85f) g = 0.85f;
   for (int i = 0; i < n; i++) {
-    audioStrike(880.0f, 520, 0.55f);
+    audioStrike(880.0f, 520, g);
     delay(280);
   }
 }
