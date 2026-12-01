@@ -14,6 +14,7 @@
 #include "config.h"
 
 static bool audioReady = false;
+static int  g_audioStage = 0;   // 0=未初始化 1=I2S失败 2=set_pin失败 3=已就绪
 
 inline void esWrite(uint8_t reg, uint8_t val) {
   Wire.beginTransmission(ES8311_ADDR);
@@ -104,12 +105,13 @@ inline void audioBegin() {
   pins.data_out_num = PIN_I2S_DI;
   pins.data_in_num = PIN_I2S_DO;
 
-  if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) return;
-  if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) return;
+  if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) { g_audioStage = 1; return; }
+  if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) { g_audioStage = 2; return; }
   i2s_set_clk(I2S_NUM_0, 16000, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_MONO);
 
   es8311Init();
   audioReady = true;
+  g_audioStage = 3;
   LOGLN("[audio] ES8311 + I2S 就绪");
 }
 
@@ -131,7 +133,8 @@ inline void audioStrike(float baseF, uint16_t ms, float gain) {
       buf[k] = (int16_t)(s * env * gain * 32000);
     }
     size_t w = 0;
-    i2s_write(I2S_NUM_0, buf, n * 2, &w, portMAX_DELAY);
+    // 不用 portMAX_DELAY：DMA 卡住时会让主循环停住直到看门狗重启
+    i2s_write(I2S_NUM_0, buf, n * 2, &w, 2000);
   }
   delay(40);
   digitalWrite(PIN_PA_EN, LOW);
@@ -145,4 +148,54 @@ inline void chimePlay(int hour24) {
     audioStrike(880.0f, 520, 0.55f);
     delay(280);
   }
+}
+
+// ---------------- 现场排查 ----------------
+// 板子上 ES8311 到底挂在哪对引脚、哪个地址，只有实测知道。
+// I2CSCAN 会把几组候选 SDA/SCL 轮流打开扫一遍 0x08..0x77，打印应答的地址。
+// 注意：这些打印必须是 Serial.printf 原文，LOG_ON() 编译期已关掉。
+inline void audioScan() {
+  // 只扫配置里的那对引脚：之前把 GPIO1/2（LCD MOSI/其他）也当 I2C 试，
+  // 直接把总线锁死到看门狗重启。实测 40/39 上确实有 0x18。
+  Serial.printf("[i2cscan] sda=%d scl=%d\n", PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.end();
+  delay(10);
+  if (!Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL)) {
+    Serial.println("[i2cscan] begin failed");
+    return;
+  }
+  delay(10);
+  int found = 0;
+  for (uint8_t a = 0x08; a < 0x78; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("[i2cscan] found 0x%02X\n", a);
+      found++;
+    }
+  }
+  Serial.printf("[i2cscan] done, %d device(s)\n", found);
+}
+
+// 只装 I2S、不碰 I2C，用来看"是不是 codec 拖死了主循环"
+inline bool audioI2sOnly() {
+  i2s_config_t cfg = {};
+  cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
+  cfg.sample_rate = 16000;
+  cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
+  cfg.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
+  cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
+  cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
+  cfg.dma_buf_count = 4;
+  cfg.dma_buf_len = 128;
+  cfg.tx_desc_auto_clear = true;
+  i2s_pin_config_t pins = {};
+  pins.mck_io_num = PIN_I2S_MCK;
+  pins.bck_io_num = PIN_I2S_BCK;
+  pins.ws_io_num = PIN_I2S_WS;
+  pins.data_out_num = PIN_I2S_DI;
+  pins.data_in_num = I2S_PIN_NO_CHANGE;
+  if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) return false;
+  if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) return false;
+  i2s_set_clk(I2S_NUM_0, 16000, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_MONO);
+  return true;
 }

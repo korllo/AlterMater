@@ -136,9 +136,27 @@ void handleCommand(String cmd) {
   }
   if (cmd == "REBOOT") { ESP.restart(); return; }
   if (cmd == "CHIME") { audioBegin(); chimePlay(3); return; }
+  if (cmd == "I2CSCAN") { audioScan(); return; }
+  if (cmd == "I2STEST") {
+    bool ok = audioI2sOnly();
+    Serial.printf("I2STEST: i2s=%d mck=%d bck=%d ws=%d dout=%d\n",
+                  ok, PIN_I2S_MCK, PIN_I2S_BCK, PIN_I2S_WS, PIN_I2S_DI);
+    if (ok) {
+      digitalWrite(PIN_PA_EN, HIGH);
+      int16_t buf[128];
+      for (int k = 0; k < 128; k++) buf[k] = (int16_t)(sinf(2 * PI * 1000 * k / 16000.0f) * 12000);
+      size_t w = 0;
+      for (int r = 0; r < 20; r++) i2s_write(I2S_NUM_0, buf, sizeof(buf), &w, 1000);
+      digitalWrite(PIN_PA_EN, LOW);
+      Serial.println("I2STEST: tone sent");
+    }
+    return;
+  }
   if (cmd == "AUDB?") {
-    Serial.printf("AUDB: ready=%d reg00=0x%02X reg31=0x%02X reg32=0x%02X\n",
-                  audioReady ? 1 : 0, esRead(0x00), esRead(0x31), esRead(0x32));
+    audioBegin();       // 之前没初始化就读书寄存器，读到的 0xFF 是"总线还没开"，不是 codec 不在
+    Serial.printf("AUDB: ready=%d stage=%d reg00=0x%02X reg01=0x%02X reg31=0x%02X reg32=0x%02X\n",
+                  audioReady ? 1 : 0, g_audioStage,
+                  esRead(0x00), esRead(0x01), esRead(0x31), esRead(0x32));
     return;
   }
 

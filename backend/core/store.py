@@ -60,7 +60,7 @@ DEFAULT_STATE = {
     "settings": {"brightness": 60, "volume": 50, "night_mode": False,
                  "idle_timeout_sec": 120, "color_scheme": "us"},
     "weather": {"city": "", "city_code": "", "temp": 0, "text": "",
-                "high": 0, "low": 0, "humidity": 0, "aqi": 0,
+                "high": 0, "low": 0, "humidity": 0, "aqi": 0, "unit": "C",
                 "obs_time": "", "source": "", "updated": 0},
     "todos": [],
     "timers": [],

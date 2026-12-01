@@ -6,6 +6,7 @@ cityDZ：今天白天最高 / 夜间最低、天气描述
 """
 
 import json
+import os
 import re
 import time
 import urllib.request
@@ -37,8 +38,12 @@ def _first_int(s, default=0):
 
 
 def _plausible(v):
-    """999 / -999 是中国天气网的"无数据"哨兵值，不能直接显示。"""
-    return isinstance(v, int) and -60 <= v <= 60
+    """999 / -999 是中国天气网的"无数据"哨兵值，不能直接显示。
+
+    区间要容得下华氏（美国夏天 100°F+、阿拉斯加 -40°F），
+    原来的 -60..60 会把 95°F 判成异常。
+    """
+    return isinstance(v, int) and -90 <= v <= 130
 
 
 def _fix_range(d):
@@ -97,9 +102,95 @@ def _itboy(code):
     })
 
 
+# ---------------- 中国以外：Open-Meteo（免 key，全球覆盖） ----------------
+OPEN_METEO = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
+              "&current=temperature_2m,relative_humidity_2m,weather_code"
+              "&daily=temperature_2m_max,temperature_2m_min"
+              "&temperature_unit=%s&timezone=auto&forecast_days=1")
+
+# WMO 4677 天气现象码 → 英文短描述（设备上只放得下一行）
+WMO = {
+    0: "Clear", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Fog", 48: "Freezing fog",
+    51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",
+    56: "Freezing drizzle", 57: "Freezing drizzle",
+    61: "Light rain", 63: "Rain", 65: "Heavy rain",
+    66: "Freezing rain", 67: "Freezing rain",
+    71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains",
+    80: "Rain showers", 81: "Rain showers", 82: "Violent showers",
+    85: "Snow showers", 86: "Heavy snow showers",
+    95: "Thunderstorm", 96: "Storm with hail", 99: "Storm with hail",
+}
+
+
+def _proxy_list():
+    out = []
+    for k in ("TFX1_PROXY", "MARKET_PROXY", "HTTPS_PROXY", "https_proxy"):
+        v = (os.environ.get(k) or "").strip()
+        if v:
+            out.append(v if "://" in v else "http://" + v)
+    out.append("http://127.0.0.1:18081")
+    return list(dict.fromkeys(out))
+
+
+def _intl_get(url, timeout=12):
+    """先直连；国内出口打不开时逐个走代理。"""
+    err = None
+    for proxy in [None] + _proxy_list():
+        try:
+            if proxy:
+                op = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            else:
+                op = urllib.request.build_opener()
+            req = urllib.request.Request(url, headers={"User-Agent": "AlterMater/1.0"})
+            with op.open(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8", "ignore"))
+        except Exception as e:
+            err = e
+    raise RuntimeError("open-meteo 取数失败: %s" % err)
+
+
+def _intl(loc):
+    lat, lon = loc.get("lat"), loc.get("lon")
+    if lat is None or lon is None:
+        raise RuntimeError("没有经纬度")
+    # 美国用华氏，其余用摄氏
+    unit = "fahrenheit" if (loc.get("cc") or "").upper() == "US" else "celsius"
+    d = _intl_get(OPEN_METEO % (lat, lon, unit))
+    cur = d.get("current") or {}
+    day = d.get("daily") or {}
+    t = (cur.get("temperature_2m"))
+    hi = ((day.get("temperature_2m_max") or [None])[0])
+    lo = ((day.get("temperature_2m_min") or [None])[0])
+    code = int(cur.get("weather_code") or 0)
+    return _fix_range({
+        "temp": int(round(t)) if t is not None else 0,
+        "text": WMO.get(code, "—"),
+        "humidity": int(cur.get("relative_humidity_2m") or 0),
+        "aqi": 0,
+        "high": int(round(hi)) if hi is not None else 0,
+        "low": int(round(lo)) if lo is not None else 0,
+        "obs_time": (cur.get("time") or "").replace("T", " "),
+        "unit": "F" if unit == "fahrenheit" else "C",
+        "source": "open-meteo",
+    })
+
+
 def refresh(city_code=None):
     loc = store.STATE["location"]
     w = store.STATE["weather"]
+
+    cc = (loc.get("cc") or "").upper()
+    # 中国以外：走 Open-Meteo。中国天气网的 city code 对国外城市无意义
+    if cc and cc != "CN":
+        data = _intl(loc)
+        w.pop("city_code", None)
+        w["city"] = loc.get("city") or w.get("city")
+        w.update(data)
+        w["updated"] = int(time.time())
+        store.bump("weather")
+        return w
 
     code = city_code or loc.get("city_code")
     if not code:
@@ -120,6 +211,7 @@ def refresh(city_code=None):
     w["city_code"] = code
     w["city"] = loc.get("city") or w.get("city")
     w.update(data)
+    w.update({"unit": "C"})
     w["updated"] = int(time.time())
     store.bump("weather")
     return w

@@ -283,7 +283,9 @@ def geocode(name):
         }
     try:
         q = urllib.parse.quote(name)
-        d = _get_json("https://geocoding-api.open-meteo.com/v1/search?name=%s&count=1&language=zh&format=json" % q)
+        # 国际城市用英文名：language=zh 会把 Los Angeles 返成"洛杉矶"，
+        # 卖到美国后屏幕上出现中文城市名很怪
+        d = _get_json("https://geocoding-api.open-meteo.com/v1/search?name=%s&count=1&language=en&format=json" % q)
         r = (d.get("results") or [None])[0]
         if r:
             return {

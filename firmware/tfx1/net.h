@@ -111,6 +111,7 @@ struct AppState {
   bool timerRunning = false;
   String timerLabel;
   bool online = false;
+  String wunit = "C";            // °C / °F，按城市所在国家决定
   // 灾害预警（NWS）
   String alertEvent, alertSev, alertHead, alertEnds;
   int alertCount = 0;
@@ -464,6 +465,7 @@ inline bool applySyncBody(String &body) {
     app.whigh = w["high"] | 0;
     app.humidity = w["humidity"] | 0;
     app.aqi = w["aqi"] | 0;
+    app.wunit = String((const char*)(w["unit"] | "C"));
     app.obsTime = String((const char*)(w["obs_time"] | ""));
   }
 

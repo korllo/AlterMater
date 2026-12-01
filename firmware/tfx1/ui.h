@@ -573,7 +573,7 @@ inline void pageWeather() {
   int tw = drawBigTime(buf, 108, 62, 64, C_RUN);
   datum(ML_DATUM);
   spr.setTextColor(C_RUN, C_BG);
-  DT("°", 108 + tw / 2 + 6, 76);
+  DT(app.wunit == "F" ? "°F" : "°", 108 + tw / 2 + 6, 76);
 
   datum(MC_DATUM);
   spr.setTextColor(C_TXT, C_BG);
