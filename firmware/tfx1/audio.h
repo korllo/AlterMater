@@ -174,8 +174,8 @@ inline void audioBegin() {
   pins.mck_io_num = PIN_I2S_MCK;
   pins.bck_io_num = PIN_I2S_BCK;
   pins.ws_io_num = PIN_I2S_WS;
-  pins.data_out_num = PIN_I2S_DI;
-  pins.data_in_num = PIN_I2S_DO;   // codec -> ESP，mic 测试要用
+  pins.data_out_num = PIN_I2S_DO;   // ESP TX -> codec DSDIN
+  pins.data_in_num = PIN_I2S_DI;    // codec ASDOUT -> ESP RX
 
   if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) { g_audioStage = 1; return; }
   if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) { g_audioStage = 2; return; }
@@ -351,7 +351,7 @@ inline bool audioI2sOnly() {
   pins.mck_io_num = PIN_I2S_MCK;
   pins.bck_io_num = PIN_I2S_BCK;
   pins.ws_io_num = PIN_I2S_WS;
-  pins.data_out_num = PIN_I2S_DI;
+  pins.data_out_num = PIN_I2S_DO;   // ESP TX -> codec DSDIN
   pins.data_in_num = I2S_PIN_NO_CHANGE;
   if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) return false;
   if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) return false;

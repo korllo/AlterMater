@@ -18,12 +18,20 @@
 // ---------------- 触摸键 TP_KEY (ESP32-S3 电容触摸) ----------------
 #define PIN_TOUCH      5
 
-// ---------------- 音频 ES8311 + NS4150B（v1 暂不驱动，保留定义） ----------------
+// ---------------- 音频 ES8311 + NS4150B ----------------
+// 以 S3天气预报电路图.pdf 为准（ES8311 引脚）：
+//   I2S_MCK -> CCLK(1)   I2S_BCK -> SCLK(6)   I2S_WS -> LRCK(8)
+//   I2S_DI  -> ASDOUT(7)  codec 的输出，进 ESP（RX）
+//   I2S_DO  -> DSDIN(9)   ESP 的输出，进 codec（TX）
+// 之前的注释把 DI/DO 当成"ESP 视角"，接反了：数据灌进了 codec 的输出脚，
+// 读的却是它的输入脚 —— 表现为麦克风全 0、喇叭完全没声。
 #define PIN_I2S_MCK    38
 #define PIN_I2S_BCK    16
 #define PIN_I2S_WS     7
-#define PIN_I2S_DI     15   // ESP -> codec
-#define PIN_I2S_DO     4    // codec -> ESP
+#define PIN_I2S_DI     15   // codec ASDOUT -> ESP RX
+#define PIN_I2S_DO     4    // ESP TX -> codec DSDIN
+#define PIN_I2S_TX     PIN_I2S_DO
+#define PIN_I2S_RX     PIN_I2S_DI
 #define PIN_I2C_SDA    40
 #define PIN_I2C_SCL    39
 #define PIN_PA_EN      8

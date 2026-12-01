@@ -82,15 +82,22 @@ PORTAL              # 手动进配网
 
 ## 七、引脚速查
 
+以 `S3天气预报电路图.pdf` 为准（ES8311 + NS4150B + FS-2308 喇叭）：
+
 | 功能 | GPIO | 功能 | GPIO |
 |---|---|---|---|
-| LCD_MOSI | 1 | I2S_WS | 7 |
-| LCD_SCLK | 18 | I2S_BCK | 16 |
-| LCD_DC | 17 | I2S_DI | 15 |
-| LCD_RST | 6 | I2S_DO | 4 |
-| LCD_BL | 2 | I2S_MCK | 38 |
-| TP_KEY | 5 | PA_EN | 8 |
+| LCD_MOSI | 1 | I2S_WS → LRCK(8) | 7 |
+| LCD_SCLK | 18 | I2S_BCK → SCLK(6) | 16 |
+| LCD_DC | 17 | I2S_DI ← ASDOUT(7) | 15 |
+| LCD_RST | 6 | I2S_DO → DSDIN(9) | 4 |
+| LCD_BL | 2 | I2S_MCK → CCLK(1) | 38 |
+| TP_KEY | 5 | ES8311_PA → NS4150 CTRL | 8 |
 | I2C_SDA | 40 | I2C_SCL | 39 |
+
+**方向别弄反**（踩过一次）：板子上的定义是"相对 ESP32 的收发"——
+`I2S_DI` 是 codec 的输出（ESP 收），`I2S_DO` 是 ESP 的输出（codec 收）。
+即 `data_out_num = 4`、`data_in_num = 15`。反了会表现成"麦克风全 0、喇叭静音"，
+因为数据灌进了 codec 的输出脚、又从它的输入脚读。
 
 ## 八、版本状态
 
