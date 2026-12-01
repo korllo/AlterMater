@@ -31,6 +31,76 @@ inline uint8_t esRead(uint8_t reg) {
   return Wire.available() ? (uint8_t)Wire.read() : 0xFF;
 }
 
+// I2S 走立体声帧：单声道样本复制到左右两个槽。
+// 之前用 ONLY_LEFT，如果功放取的是右声道，就会完全没声。
+inline void i2sWriteMono(const int16_t *mono, int n) {
+  static int16_t st[512];
+  int pairs = n > 256 ? 256 : n;
+  for (int k = 0; k < pairs; k++) { st[2 * k] = mono[k]; st[2 * k + 1] = mono[k]; }
+  size_t w = 0;
+  i2s_write(I2S_NUM_0, st, pairs * 4, &w, 2000);
+}
+
+
+// 反向验证：打开 ES8311 的 ADC，从 I2S 读回麦克风数据。
+// 全 0 说明 codec 根本没拿到时钟（MCLK/BCLK/WS 不通）；
+// 有波动说明时钟与数据线是通的，问题在功放/喇叭那一侧。
+inline int micTest(int samples = 4000) {
+  if (!audioReady) return -1;
+  esWrite(0x0E, 0x02);      // PGA + ADC 上电
+  esWrite(0x14, 0x1A);      // 模拟 mic
+  esWrite(0x17, 0xC8);      // ADC 增益
+  delay(60);
+
+  int16_t buf[256];
+  long peak = 0, sumsq = 0, n = 0;
+  int zeros = 0;
+  while (n < samples) {
+    size_t got = 0;
+    if (i2s_read(I2S_NUM_0, buf, sizeof(buf), &got, 200) != ESP_OK || got == 0) break;
+    int cnt = got / 2;
+    for (int i = 0; i < cnt; i++) {
+      int v = buf[i];
+      if (v == 0) zeros++;
+      if (abs(v) > peak) peak = abs(v);
+      sumsq += (long)v * v;
+      n++;
+    }
+  }
+  if (n == 0) return -2;
+  int rms = (int)sqrt((double)sumsq / n);
+  Serial.printf("MICTEST: n=%ld peak=%ld rms=%d zero%%=%d\n",
+                n, peak, rms, (int)(zeros * 100 / n));
+  return rms;
+}
+
+
+// 运行期重配 I2S 引脚：不用重烧就能试不同组合。
+// 用法（串口）：PINS:38,16,7,15,4   → mck,bck,ws,dout,din
+inline bool i2sReconfig(int mck, int bck, int ws, int dout, int din) {
+  i2s_driver_uninstall(I2S_NUM_0);
+  i2s_config_t cfg = {};
+  cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_RX);
+  cfg.sample_rate = 16000;
+  cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
+  cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
+  cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
+  cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
+  cfg.dma_buf_count = 4;
+  cfg.dma_buf_len = 128;
+  cfg.tx_desc_auto_clear = true;
+  i2s_pin_config_t pins = {};
+  pins.mck_io_num = mck;
+  pins.bck_io_num = bck;
+  pins.ws_io_num = ws;
+  pins.data_out_num = dout;
+  pins.data_in_num = din;
+  if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) return false;
+  if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) return false;
+  i2s_set_clk(I2S_NUM_0, 16000, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_STEREO);
+  return true;
+}
+
 inline void es8311Volume(int pct);   // 定义在后面
 
 // 寄存器序列对齐 Espressif esp-bsp/components/es8311（Apache-2.0）。
@@ -88,10 +158,10 @@ inline void audioBegin() {
   digitalWrite(PIN_PA_EN, LOW);
 
   i2s_config_t cfg = {};
-  cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
+  cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_RX);
   cfg.sample_rate = 16000;
   cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
-  cfg.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
+  cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
   cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
   cfg.dma_buf_count = 8;
@@ -105,11 +175,11 @@ inline void audioBegin() {
   pins.bck_io_num = PIN_I2S_BCK;
   pins.ws_io_num = PIN_I2S_WS;
   pins.data_out_num = PIN_I2S_DI;
-  pins.data_in_num = PIN_I2S_DO;
+  pins.data_in_num = PIN_I2S_DO;   // codec -> ESP，mic 测试要用
 
   if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) { g_audioStage = 1; return; }
   if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) { g_audioStage = 2; return; }
-  i2s_set_clk(I2S_NUM_0, 16000, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_MONO);
+  i2s_set_clk(I2S_NUM_0, 16000, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_STEREO);
 
   es8311Init();
   audioReady = true;
@@ -175,8 +245,7 @@ inline void playNote(float f, uint16_t ms, float amp, float decay) {
               + sinf(2 * PI * f * 3.0f * t) * 0.06f;
       buf[k] = (int16_t)(v * env * amp * 30000);
     }
-    size_t w = 0;
-    i2s_write(I2S_NUM_0, buf, n * 2, &w, 2000);
+    i2sWriteMono(buf, n);
   }
 }
 
@@ -269,10 +338,10 @@ inline void audioScan() {
 // 只装 I2S、不碰 I2C，用来看"是不是 codec 拖死了主循环"
 inline bool audioI2sOnly() {
   i2s_config_t cfg = {};
-  cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
+  cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_RX);
   cfg.sample_rate = 16000;
   cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
-  cfg.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
+  cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
   cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
   cfg.dma_buf_count = 4;
@@ -286,6 +355,6 @@ inline bool audioI2sOnly() {
   pins.data_in_num = I2S_PIN_NO_CHANGE;
   if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) return false;
   if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) return false;
-  i2s_set_clk(I2S_NUM_0, 16000, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_MONO);
+  i2s_set_clk(I2S_NUM_0, 16000, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_STEREO);
   return true;
 }

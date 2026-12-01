@@ -142,6 +142,33 @@ void handleCommand(String cmd) {
     return;
   }
   if (cmd == "I2CSCAN") { audioScan(); return; }
+  if (cmd == "MICTEST") { audioBegin(); micTest(4000); return; }
+  if (cmd.startsWith("PINS:")) {
+    int a[5] = {0}, idx = 0;
+    String rest = cmd.substring(5);
+    while (rest.length() && idx < 5) {
+      int comma = rest.indexOf(',');
+      String t = comma < 0 ? rest : rest.substring(0, comma);
+      a[idx++] = t.toInt();
+      rest = comma < 0 ? "" : rest.substring(comma + 1);
+    }
+    if (idx < 5) { Serial.println("PINS: 需要 5 个数字 mck,bck,ws,dout,din"); return; }
+    audioReady = false;
+    bool ok = i2sReconfig(a[0], a[1], a[2], a[3], a[4]);
+    audioReady = ok;
+    Serial.printf("PINS: %d,%d,%d,%d,%d -> %s\n", a[0], a[1], a[2], a[3], a[4], ok ? "ok" : "fail");
+    if (ok) { es8311Init(); micTest(2000); }
+    return;
+  }
+  if (cmd == "REGS") {
+    audioBegin();
+    for (uint8_t r = 0x00; r <= 0x45; r += 8) {
+      Serial.printf("REGS %02X:", r);
+      for (uint8_t k = 0; k < 8 && r + k <= 0x45; k++) Serial.printf(" %02X", esRead(r + k));
+      Serial.println();
+    }
+    return;
+  }
   if (cmd == "PATEST") {
     // 功放使能有的板子是高有效，有的是低有效。两段各 0.6 秒，听哪段有声。
     audioBegin();
