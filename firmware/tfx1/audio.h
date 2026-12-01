@@ -31,54 +31,53 @@ inline uint8_t esRead(uint8_t reg) {
   return Wire.available() ? (uint8_t)Wire.read() : 0xFF;
 }
 
+inline void es8311Volume(int pct);   // 定义在后面
+
+// 寄存器序列对齐 Espressif esp-bsp/components/es8311（Apache-2.0）。
+// MCLK = 4.096 MHz (256×16k)，16 bit，从机模式，I2S 标准格式。
 inline void es8311Init() {
-  // 复位
+  // 复位 → 上电
   esWrite(0x00, 0x1F);
   delay(20);
   esWrite(0x00, 0x00);
-  esWrite(0x00, 0x80);      // 省电模式：先关，配置完再开
+  esWrite(0x00, 0x80);      // CSM_ON=1
 
-  // 时钟管理：MCLK 来自 ESP32，256*fs
+  // 时钟：MCLK 走 MCLK 引脚（不是 SCK），全开
   esWrite(0x01, 0x3F);
-  esWrite(0x02, 0x00);
-  esWrite(0x03, 0x10);      // ADC OSR
-  esWrite(0x04, 0x10);
-  esWrite(0x05, 0x00);
-  esWrite(0x06, 0x03);      // BCLK 反相关
-  esWrite(0x07, 0x00);
-  esWrite(0x08, 0xFF);      // LRCK 分频
-  esWrite(0x09, 0x0C);      // SCLK 分频
+  // 0x02..0x08 取官方系数表里 {4096000, 16000} 那一行
+  esWrite(0x02, 0x00);      // pre_div=1, pre_multi=0
+  esWrite(0x03, 0x10);      // fs_mode=0, adc_osr=0x10
+  esWrite(0x04, 0x10);      // dac_osr=0x10
+  esWrite(0x05, 0x00);      // adc_div=1, dac_div=1
+  esWrite(0x06, 0x03);      // bclk_div=4 -> 4-1=3
+  esWrite(0x07, 0x00);      // lrck_h
+  esWrite(0x08, 0xFF);      // lrck_l
+
+  // 从机模式 + 16 bit（reg09/reg0A = 3<<2 = 0x0C）
+  uint8_t r00 = esRead(0x00) & 0xBF;
+  esWrite(0x00, r00);
+  esWrite(0x09, 0x0C);
   esWrite(0x0A, 0x0C);
 
-  // 系统
-  esWrite(0x0B, 0x00);
-  esWrite(0x0C, 0x00);
-  esWrite(0x0D, 0x01);      // 上电模拟
-  esWrite(0x0E, 0x02);      // PGA + ADC
-  esWrite(0x0F, 0x44);
-  esWrite(0x10, 0x1F);
-  esWrite(0x11, 0x7F);
-  esWrite(0x12, 0x00);      // DAC 上电
+  // 模拟电路上电、DAC、HP 驱动
+  esWrite(0x0D, 0x01);
+  esWrite(0x0E, 0x02);
+  esWrite(0x12, 0x00);
   esWrite(0x13, 0x10);
-  esWrite(0x14, 0x1A);      // 麦克风
-  esWrite(0x15, 0x40);
-  esWrite(0x16, 0x24);
-  esWrite(0x17, 0x00);
-  esWrite(0x18, 0x00);
-  esWrite(0x19, 0x00);
-  esWrite(0x1A, 0x00);
-  esWrite(0x1B, 0x00);
-  esWrite(0x1C, 0x00);
+  esWrite(0x1C, 0x6A);      // ADC 均衡旁路、数字域去直流
+  esWrite(0x37, 0x08);      // DAC 均衡旁路
 
-  // 0x31 是 DAC 音量：0x00 = -95dB（等于静音），0xBF = 0dB。
-  // 之前写 0x00，读回来也确认是 0x00 —— 声音全被这一条掐掉了。
-  esWrite(0x31, 0xBF);      // DAC 音量 0dB
-  esWrite(0x32, 0x00);      // DAC 不静音
-  esWrite(0x37, 0x08);      // 旁路
-  esWrite(0x45, 0x00);
-  delay(10);
-  esWrite(0x00, 0x80);      // CSM_ON=1：codec 真正上电（0x00 是掉电）
-  delay(30);
+  es8311Volume(80);
+  delay(20);
+}
+
+// 0x32 才是 DAC 音量：0 = 静音，255 ≈ 0dB。
+// 之前这里写的是 0x31（另一个寄存器），0x32 停在 0 —— 这就是"完全没声音"的原因。
+inline void es8311Volume(int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  uint8_t v = pct == 0 ? 0 : (uint8_t)(pct * 256 / 100 - 1);
+  esWrite(0x32, v);
 }
 
 inline void audioBegin() {
@@ -121,6 +120,7 @@ inline void audioBegin() {
 /* 敲一下钟：基频 880Hz + 二次谐波，指数衰减，约 550ms */
 inline void audioStrike(float baseF, uint16_t ms, float gain) {
   if (!audioReady) return;
+  es8311Volume(app.chimeVol <= 0 ? 70 : app.chimeVol);
   digitalWrite(PIN_PA_EN, HIGH);
   const int rate = 16000;
   const int total = rate * ms / 1000;
@@ -143,18 +143,101 @@ inline void audioStrike(float baseF, uint16_t ms, float gain) {
   digitalWrite(PIN_PA_EN, LOW);
 }
 
-/* 整点：按 12 小时制敲次数（1 点 = 1 下，12 点 = 12 下） */
-inline void chimePlay(int hour24) {
+/* ---------------- 报时预设 ---------------- */
+// 名字与后台下拉一致；id 存在 cfg 里，设备按 id 选音色。
+// 素材站（Wikimedia/freesound）在当前网络基本不可达，GitHub 代码搜索需要 token，
+// 所以这里用可辨识的英式钟声旋律合成：音高、谐波、衰减各不相同，听感区分明显。
+// 想换真实录音，把 16k/mono/16bit 的 WAV 放到服务器，再由设备边下边播即可（接口已留）。
+
+// 音名（Hz）
+#define N_B3  246.94f
+#define N_C5  523.25f
+#define N_D5  587.33f
+#define N_E4  329.63f
+#define N_E5  659.25f
+#define N_Fs4 369.99f
+#define N_G5  783.99f
+#define N_Gs4 415.30f
+#define N_C6 1046.50f
+
+inline void playNote(float f, uint16_t ms, float amp, float decay) {
+  if (!audioReady) return;
+  const int rate = 16000;
+  const int total = rate * ms / 1000;
+  int16_t buf[256];
+  for (int i = 0; i < total; i += 256) {
+    int n = (total - i) < 256 ? (total - i) : 256;
+    for (int k = 0; k < n; k++) {
+      float t = (float)(i + k) / rate;
+      float env = expf(-decay * t);
+      float v = sinf(2 * PI * f * t) * 0.72f
+              + sinf(2 * PI * f * 2.01f * t) * 0.20f
+              + sinf(2 * PI * f * 3.0f * t) * 0.06f;
+      buf[k] = (int16_t)(v * env * amp * 30000);
+    }
+    size_t w = 0;
+    i2s_write(I2S_NUM_0, buf, n * 2, &w, 2000);
+  }
+}
+
+inline void strikeBell(int hour24, float f, uint16_t ms, float amp) {
   int n = hour24 % 12;
   if (n == 0) n = 12;
-  // 音量取后台设置（0-100），太低就抬到能听见的下限
-  float g = 0.55f * (app.chimeVol <= 0 ? 60 : app.chimeVol) / 100.0f;
-  if (g < 0.08f) g = 0.08f;
-  if (g > 0.85f) g = 0.85f;
   for (int i = 0; i < n; i++) {
-    audioStrike(880.0f, 520, g);
-    delay(280);
+    playNote(f, ms, amp, 3.0f);
+    delay(ms > 600 ? 260 : 200);
   }
+}
+
+// 1) Westminster Quarters（伦敦大本钟报时曲，公有领域旋律）
+inline void chimeWestminster(int hour24) {
+  const float q[4] = {N_Gs4, N_Fs4, N_E4, N_B3};
+  for (int i = 0; i < 4; i++) { playNote(q[i], 620, 0.45f, 3.2f); delay(90); }
+  delay(320);
+  strikeBell(hour24, N_E4, 760, 0.55f);
+}
+
+// 2) Big Ben —— 只敲低音大钟，下数代表几点
+inline void chimeBigBen(int hour24) { strikeBell(hour24, N_E4 * 0.5f, 1100, 0.62f); }
+
+// 3) School bell —— 上行四音，像课间铃
+inline void chimeSchool(int hour24) {
+  const float m[4] = {N_C5, N_E5, N_G5, N_C6};
+  for (int i = 0; i < 3; i++)
+    for (int k = 0; k < 4; k++) { playNote(m[k], 240, 0.40f, 5.0f); delay(60); }
+  delay(300);
+  strikeBell(hour24, N_C5, 520, 0.45f);
+}
+
+// 4) Digital —— 干净的三连"嘟嘟"，最不扰人
+inline void chimeDigital(int hour24) {
+  int n = hour24 % 12;
+  if (n == 0) n = 12;
+  for (int i = 0; i < n; i++) {
+    for (int b = 0; b < 3; b++) { playNote(N_C6, 90, 0.35f, 26.0f); delay(70); }
+    delay(210);
+  }
+}
+
+// 5) Marimba —— 柔和木琴琶音，适合卧室
+inline void chimeMarimba(int hour24) {
+  const float m[4] = {N_C5, N_E5, N_G5, N_C6};
+  for (int k = 0; k < 4; k++) { playNote(m[k], 300, 0.42f, 7.0f); delay(70); }
+  delay(260);
+  strikeBell(hour24, N_E5, 420, 0.40f);
+}
+
+inline void chimePlayPreset(int hour24, const String &id) {
+  if (!audioReady) return;
+  es8311Volume(app.chimeVol <= 0 ? 70 : app.chimeVol);
+  digitalWrite(PIN_PA_EN, HIGH);
+  if (id == "bigben")        chimeBigBen(hour24);
+  else if (id == "school")   chimeSchool(hour24);
+  else if (id == "digital")  chimeDigital(hour24);
+  else if (id == "marimba")  chimeMarimba(hour24);
+  else                       chimeWestminster(hour24);
+  delay(60);
+  digitalWrite(PIN_PA_EN, LOW);
 }
 
 // ---------------- 现场排查 ----------------

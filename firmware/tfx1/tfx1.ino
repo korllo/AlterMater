@@ -135,8 +135,28 @@ void handleCommand(String cmd) {
     return;
   }
   if (cmd == "REBOOT") { ESP.restart(); return; }
-  if (cmd == "CHIME") { audioBegin(); chimePlay(3); return; }
+  if (cmd == "CHIME") { audioBegin(); chimePlayPreset(3, app.chimePreset); return; }
+  if (cmd.startsWith("CHIME:")) {          // 试听：CHIME:westminster / bigben / school / digital / marimba
+    audioBegin();
+    chimePlayPreset(3, cmd.substring(6));
+    return;
+  }
   if (cmd == "I2CSCAN") { audioScan(); return; }
+  if (cmd == "PATEST") {
+    // 功放使能有的板子是高有效，有的是低有效。两段各 0.6 秒，听哪段有声。
+    audioBegin();
+    es8311Volume(90);
+    Serial.println("PATEST: A) PA=HIGH");
+    digitalWrite(PIN_PA_EN, HIGH);
+    playNote(880.0f, 700, 0.6f, 1.2f);
+    digitalWrite(PIN_PA_EN, LOW);
+    delay(700);
+    Serial.println("PATEST: B) PA=LOW");
+    digitalWrite(PIN_PA_EN, LOW);
+    playNote(880.0f, 700, 0.6f, 1.2f);
+    Serial.println("PATEST: done");
+    return;
+  }
   if (cmd == "I2STEST") {
     bool ok = audioI2sOnly();
     Serial.printf("I2STEST: i2s=%d mck=%d bck=%d ws=%d dout=%d\n",
@@ -329,7 +349,7 @@ void loop() {
       if (app.chimeOn && lt.tm_min == 0 && lt.tm_sec < 4 && lastHour != lt.tm_hour) {
         lastHour = lt.tm_hour;
         audioBegin();
-        chimePlay(lt.tm_hour);
+        chimePlayPreset(lt.tm_hour, app.chimePreset);
         render();
       } else if (lt.tm_min != 0) {
         lastHour = -1;

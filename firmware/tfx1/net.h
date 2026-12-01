@@ -119,6 +119,7 @@ struct AppState {
   // 整点报时
   bool chimeOn = false;
   int chimeVol = 60;
+  String chimePreset = "westminster";   // 报时音色，见 audio.h
   bool localeEn = false;
   String timeFormat = "24h";
   String face = "flip";
@@ -545,6 +546,7 @@ inline bool applySyncBody(String &body) {
   if (!chime.isNull()) {
     app.chimeOn = chime["enabled"] | false;
     app.chimeVol = chime["volume"] | 60;
+    app.chimePreset = String((const char*)(chime["preset"] | "westminster"));
   }
 
   JsonArray cmds = doc["cmd"];

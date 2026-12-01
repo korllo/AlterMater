@@ -722,13 +722,20 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # 网络请求放锁外
 
             if path == "/api/v1/admin/chime":
-                ch = dict(s.get("chime") or {"enabled": False, "volume": 60})
+                ch = dict(s.get("chime") or {"enabled": False, "volume": 60,
+                                             "preset": "westminster"})
                 if body.get("enabled") is not None:
                     ch["enabled"] = bool(body["enabled"])
                 if body.get("volume") is not None:
                     ch["volume"] = max(0, min(100, int(body["volume"])))
+                if body.get("preset") in ("westminster", "bigben", "school",
+                                          "digital", "marimba"):
+                    ch["preset"] = body["preset"]
                 s["chime"] = ch
                 store.bump("chime")
+                if body.get("test"):        # 试听：让设备立刻响一次
+                    s.setdefault("cmd", []).append("CHIME:" + ch["preset"])
+                    store.bump("chime:test")
                 self._json({"ok": True, "chime": ch})
                 return
 

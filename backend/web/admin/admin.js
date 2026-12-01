@@ -6,7 +6,6 @@
     overview: ["概览", "今天该关心什么：新增、活跃、在线、待处理。"],
     accounts: ["账号列表", "谁注册了、用什么套餐、最近在哪登录。"],
     devices: ["设备绑定", "账号与设备的对应关系、在线状态与固件版本。"],
-    notify: ["推送与提醒", "灾害预警从哪来、报时开没开，都在这里看和改。"],
     sessions: ["会话与 IP", "登录来源、地区与设备，异常可强制下线。"],
     usage: ["使用统计", "活跃时长、页面切换与接口调用趋势。"],
     feedback: ["反馈工单", "待处理、已回复、已关闭；超过 48 小时标红。"],
@@ -591,82 +590,6 @@
   }
 
   /* ---------------- 设置 ---------------- */
-  /* ---------------- 推送与提醒 ---------------- */
-
-  async function renderNotify() {
-    const d = await api("/api/v1/admin/state");
-    const a = d.alert || null;
-    const ch = d.chime || { enabled: false, volume: 60 };
-    const loc = d.location || {};
-    const lat = +loc.lat || 0;
-    const lon = +loc.lon || 0;
-    const inUs = (lat >= 24 && lat <= 71.5 && lon >= -170 && lon <= -66) ||
-                 (lat >= 18 && lat <= 23 && lon >= -161 && lon <= -154);
-    const severe = a && /Extreme|Severe/.test(a.severity || "");
-
-    $("#view").innerHTML = `
-      <div class="card">
-        <div class="card-head">
-          <div><h2>美国灾害预警</h2>
-            <p>数据来自美国气象局（NWS），按设备城市每 5 分钟取一次；严重级别会同时发邮件通知</p></div>
-          <button class="btn btn-quiet" id="alertRefresh">立即检查</button>
-        </div>
-        <div class="kv">
-          <div class="kv-row"><span class="k">设备位置</span><span class="v">${esc(loc.city || "—")}${loc.cc ? " · " + esc(loc.cc) : ""}${loc.lat ? " (" + lat.toFixed(2) + ", " + lon.toFixed(2) + ")" : ""}</span></div>
-          <div class="kv-row"><span class="k">推送范围</span><span class="v">${inUs
-            ? (a ? badge("有预警", severe ? "danger" : "warn") : badge("无预警", "ok"))
-            : badge("不在美国，不推送", "muted")}</span></div>
-          <div class="kv-row"><span class="k">当前预警</span><span class="v">${a ? esc(a.event || "—") : (inUs ? "—" : "—")}</span></div>
-          ${a ? `
-          <div class="kv-row"><span class="k">级别</span><span class="v">${esc(a.severity || "—")}${(a.count || 1) > 1 ? " · 共 " + a.count + " 条" : ""}</span></div>
-          <div class="kv-row"><span class="k">结束时间</span><span class="v">${esc(a.ends || "—")}</span></div>
-          <div class="kv-row"><span class="k">摘要</span><span class="v" style="line-height:1.5">${esc(a.headline || "—")}</span></div>` : ""}
-        </div>
-        <p class="fine" style="margin-top:12px">有预警时设备屏幕底部会出现一条红带；离开美国会自动消失。</p>
-      </div>
-
-      <div class="card" style="margin-top:14px">
-        <div class="card-head">
-          <div><h2>整点报时</h2><p>每到整点设备喇叭敲钟，12 小时制（1 点 1 下、12 点 12 下），默认关闭</p></div>
-          <button class="switch" id="chime" role="switch" aria-checked="${ch.enabled ? "true" : "false"}"><span></span></button>
-        </div>
-        <div class="kv">
-          <div class="kv-row"><span class="k">音量</span><span class="v" style="display:flex;align-items:center;gap:10px">
-            <input type="range" id="chimeVol" min="0" max="100" value="${ch.volume != null ? ch.volume : 60}" style="width:200px">
-            <span class="mono" id="chimeVolVal" style="width:40px">${ch.volume != null ? ch.volume : 60}%</span>
-          </span></div>
-          <div class="kv-row"><span class="k">状态</span><span class="v">${ch.enabled ? badge("已开启", "ok") : badge("关闭", "muted")}</span></div>
-        </div>
-      </div>`;
-
-    $("#alertRefresh").addEventListener("click", async (e) => {
-      e.target.disabled = true;
-      e.target.textContent = "检查中…";
-      try {
-        const r = await api("/api/v1/admin/alert/refresh", { method: "POST", body: {} });
-        if (r.reason === "not_us") toast("设备不在美国，NWS 不覆盖该地区");
-        else toast(r.count ? "有 " + r.count + " 条预警" : "当前没有生效中的预警");
-        renderNotify();
-      } catch (err) {
-        toast("检查失败，稍后再试", true);
-        e.target.disabled = false;
-        e.target.textContent = "立即检查";
-      }
-    });
-
-    const vol = $("#chimeVol");
-    vol.addEventListener("input", () => { $("#chimeVolVal").textContent = vol.value + "%"; });
-    vol.addEventListener("change", () =>
-      api("/api/v1/admin/chime", { method: "POST", body: { volume: +vol.value } })
-        .then(() => toast("音量已更新")).catch(() => toast("保存失败", true)));
-    $("#chime").addEventListener("click", () => {
-      const on = $("#chime").getAttribute("aria-checked") === "true";
-      api("/api/v1/admin/chime", { method: "POST", body: { enabled: !on } })
-        .then(() => { toast(on ? "已关闭整点报时" : "已开启整点报时"); renderNotify(); })
-        .catch(() => toast("保存失败", true));
-    });
-  }
-
   async function renderSettings() {
     const meta = state.meta || (state.meta = await api("/api/v1/mch/meta"));
     const st = await api("/api/v1/admin/state").catch(() => ({}));
@@ -795,7 +718,6 @@
         case "overview": return await renderOverview();
         case "accounts": return await renderAccounts();
         case "devices": return await renderDevices();
-        case "notify": return await renderNotify();
         case "sessions": return await renderSessions();
         case "usage": return await renderUsage();
         case "feedback": return await renderFeedback();

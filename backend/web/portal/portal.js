@@ -7,6 +7,7 @@
     display: ["显示与表盘", "换页面、换表盘、调亮度，改完立刻生效。"],
     content: ["内容", "待办、闹钟与倒计时。"],
     prefs: ["偏好设置", "语言、时间制、时区与涨跌配色。"],
+    chime: ["报时与提醒", "整点报时音色可挑，美国灾害预警在这里看。"],
     profile: ["个人资料", "我们用它联系你，也会出现在发票上。"],
     security: ["安全与登录", "看看谁在用这个账号登录。"],
     plan: ["套餐与用量", "本周期用了多少、还剩多少。"],
@@ -235,14 +236,6 @@
           <div><div class="lbl">夜间调光</div><div class="sub">22:00 后自动降到 15%，不刺眼</div></div>
           <button class="switch" id="night" role="switch" aria-checked="${s.night_mode ? "true" : "false"}"><span></span></button>
         </div>
-        <div class="pref-row">
-          <div><div class="lbl">整点报时</div><div class="sub">每到整点敲钟（12 小时制，1 点 1 下、12 点 12 下）</div></div>
-          <div style="display:flex;align-items:center;gap:10px">
-            <input type="range" id="chimeVol" min="0" max="100" value="${(d.chime && d.chime.volume != null) ? d.chime.volume : 60}" style="width:110px">
-            <span class="fine mono" id="chimeVolVal" style="width:34px;text-align:right">${(d.chime && d.chime.volume != null) ? d.chime.volume : 60}%</span>
-            <button class="switch" id="chime" role="switch" aria-checked="${d.chime && d.chime.enabled ? "true" : "false"}"><span></span></button>
-          </div>
-        </div>
       </div>`;
 
     $$("#pg .chip").forEach((b) => b.addEventListener("click", () =>
@@ -267,16 +260,6 @@
       post("/api/v1/admin/patch", { settings: { night_mode: !on } }).then(renderDisplay).catch(() => {});
     });
 
-    const cv2 = $("#chimeVol");
-    cv2.addEventListener("input", () => { $("#chimeVolVal").textContent = cv2.value + "%"; });
-    cv2.addEventListener("change", () =>
-      post("/api/v1/admin/chime", { volume: +cv2.value }).then(() => toast("音量已更新")).catch(() => {}));
-    $("#chime").addEventListener("click", () => {
-      const on = $("#chime").getAttribute("aria-checked") === "true";
-      post("/api/v1/admin/chime", { enabled: !on })
-        .then(() => { toast(on ? "已关闭整点报时" : "已开启整点报时"); renderDisplay(); })
-        .catch(() => {});
-    });
   }
 
   /* ---------------- 内容 ---------------- */
@@ -393,6 +376,91 @@
   }
 
   /* ---------------- 个人资料 ---------------- */
+  /* ---------------- 报时与提醒 ---------------- */
+  const PRESETS = [
+    ["westminster", "Westminster", "伦敦大本钟旋律，最经典"],
+    ["bigben", "Big Ben", "低音大钟，只听下数"],
+    ["school", "School bell", "课间铃，上行四音"],
+    ["digital", "Digital", "三连短促提示音，最不扰人"],
+    ["marimba", "Marimba", "木琴琶音，适合卧室"],
+  ];
+
+  function renderChime() {
+    const d = state.dev || {};
+    const ch = d.chime || { enabled: false, volume: 60, preset: "westminster" };
+    const loc = d.location || {};
+    const a = d.alert || null;
+    const lat = +loc.lat || 0, lon = +loc.lon || 0;
+    const inUs = (lat >= 24 && lat <= 71.5 && lon >= -170 && lon <= -66) ||
+                 (lat >= 18 && lat <= 23 && lon >= -161 && lon <= -154);
+
+    $("#view").innerHTML = `
+      <div class="card">
+        <div class="pref-row">
+          <div><div class="lbl">整点报时</div><div class="sub">每到整点响一次，12 小时制（1 点 1 下、12 点 12 下）</div></div>
+          <button class="switch" id="chimeOn" role="switch" aria-checked="${ch.enabled ? "true" : "false"}"><span></span></button>
+        </div>
+        <div class="pref-row" style="display:block">
+          <div class="lbl">音色</div>
+          <div class="sub" style="margin:4px 0 10px">挑一个喜欢的，点右下的「试听」立刻听到</div>
+          <div class="quick" id="presets" style="flex-wrap:wrap">
+            ${PRESETS.map((p) => `<button class="chip ${p[0] === (ch.preset || "westminster") ? "on" : ""}" data-p="${p[0]}" title="${esc(p[2])}">${esc(p[1])}</button>`).join("")}
+          </div>
+          <p class="fine" style="margin-top:8px" id="presetHint">${esc((PRESETS.find((p) => p[0] === (ch.preset || "westminster")) || PRESETS[0])[2])}</p>
+        </div>
+        <div class="pref-row">
+          <div><div class="lbl">音量</div><div class="sub">夜里会显得更响，50% 左右比较合适</div></div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <input type="range" id="chimeVol" min="0" max="100" value="${ch.volume != null ? ch.volume : 60}" style="width:160px">
+            <span class="fine mono" id="chimeVolVal" style="width:38px;text-align:right">${ch.volume != null ? ch.volume : 60}%</span>
+          </div>
+        </div>
+        <div class="pref-row" style="border:0;padding-top:2px">
+          <div><div class="sub">先听一下再决定，试听不影响开关</div></div>
+          <button class="btn btn-quiet" id="chimeTest">试听</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="card-head">
+          <div><h2>美国灾害预警</h2><p>来自美国气象局（NWS），按你所在城市自动推送；有严重预警时屏幕底部会出现红带</p></div>
+        </div>
+        <div class="kv">
+          <div class="kv-row"><span class="k">所在城市</span><span class="v">${esc(loc.city || "—")}${loc.cc ? " · " + esc(loc.cc) : ""}</span></div>
+          <div class="kv-row"><span class="k">状态</span><span class="v">${inUs
+            ? (a ? `<span class="badge warn">${esc(a.event || "有预警")}</span>` : `<span class="badge muted">暂无预警</span>`)
+            : `<span class="badge muted">不在美国，不推送</span>`}</span></div>
+          ${a ? `<div class="kv-row"><span class="k">级别</span><span class="v">${esc(a.severity || "—")}${(a.count || 1) > 1 ? " · 共 " + a.count + " 条" : ""}</span></div>
+          <div class="kv-row"><span class="k">结束</span><span class="v">${esc(a.ends || "—")}</span></div>
+          <div class="kv-row"><span class="k">摘要</span><span class="v" style="line-height:1.5">${esc(a.headline || "—")}</span></div>` : ""}
+        </div>
+        <p class="fine" style="margin-top:10px">预警跟着城市走：换成美国城市后约 15 秒内出现，离开美国自动清空。</p>
+      </div>`;
+
+    $("#chimeOn").addEventListener("click", () => {
+      const on = $("#chimeOn").getAttribute("aria-checked") === "true";
+      post("/api/v1/admin/chime", { enabled: !on })
+        .then(() => { toast(on ? "已关闭整点报时" : "已开启整点报时"); return loadDevice(); })
+        .then(renderChime).catch(() => toast("保存失败", true));
+    });
+    $$("#presets .chip").forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.p;
+      const hint = (PRESETS.find((p) => p[0] === id) || PRESETS[0])[2];
+      post("/api/v1/admin/chime", { preset: id, test: true })
+        .then(() => {
+          $("#presetHint").textContent = hint;
+          $$("#presets .chip").forEach((x) => x.classList.toggle("on", x === b));
+          toast("已切换并试听");
+        }).catch(() => toast("保存失败", true));
+    }));
+    const vol = $("#chimeVol");
+    vol.addEventListener("input", () => { $("#chimeVolVal").textContent = vol.value + "%"; });
+    vol.addEventListener("change", () =>
+      post("/api/v1/admin/chime", { volume: +vol.value }).then(() => toast("音量已更新")).catch(() => {}));
+    $("#chimeTest").addEventListener("click", () =>
+      post("/api/v1/admin/chime", { test: true }).then(() => toast("已发送试听")).catch(() => {}));
+  }
+
   function renderProfile() {
     const a = state.me || {};
     $("#view").innerHTML = `
@@ -648,7 +716,7 @@
   /* ---------------- 路由 ---------------- */
   const RENDER = {
     device: renderDevice, display: renderDisplay, content: renderContent,
-    prefs: renderPrefs, profile: renderProfile, security: renderSecurity,
+    prefs: renderPrefs, chime: renderChime, profile: renderProfile, security: renderSecurity,
     plan: renderPlan, feedback: renderFeedback, help: renderHelp,
   };
 
