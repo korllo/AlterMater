@@ -822,18 +822,27 @@ def main():
     monitor.start()
 
     def alert_loop():
-        """每 10 分钟按设备经纬度取一次 NWS 预警；有变化就 bump，新增严重预警发邮件。"""
+        """按设备经纬度取 NWS 预警。
+
+        循环本身 15 秒转一圈（很轻，只读内存里的坐标）：
+          - 位置一变立刻处理，不用等 5 分钟
+          - 在美国境内：没变化就 300 秒才真正发一次网络请求
+          - 出了美国：立刻清空，屏幕上不会挂着旧的红条
+        """
         last_ids = set()
-        last_pos = (0, 0)
+        last_pos = None
+        last_fetch = 0.0
         while True:
             try:
                 loc = store.STATE.get("location") or {}
-                lat, lon = loc.get("lat") or 0, loc.get("lon") or 0
-                if abs(lat - last_pos[0]) < 1e-4 and abs(lon - last_pos[1]) < 1e-4 and last_pos[0]:
-                    time.sleep(30)      # 位置没变，短睡后再看
-                    continue
-                last_pos = (lat, lon)
-                # NWS 只覆盖美国（含阿拉斯加/夏威夷），域外直接清空，避免留着旧预警
+                lat, lon = float(loc.get("lat") or 0), float(loc.get("lon") or 0)
+                moved = (last_pos is None or abs(lat - last_pos[0]) > 1e-4
+                         or abs(lon - last_pos[1]) > 1e-4)
+                if moved:
+                    last_pos = (lat, lon)
+                    last_ids = set()      # 换了地方，旧的已通知记录作废
+
+                # NWS 只覆盖美国（含阿拉斯加/夏威夷）
                 in_us = (24.0 <= lat <= 71.5 and -170.0 <= lon <= -66.0) or \
                         (18.0 <= lat <= 23.0 and -161.0 <= lon <= -154.0)
                 if not in_us:
@@ -841,30 +850,36 @@ def main():
                         if store.STATE.get("alert") is not None:
                             store.STATE["alert"] = None
                             store.bump("alert:clear")
-                    time.sleep(60)
+                    time.sleep(15)
                     continue
-                res = alerts.fetch(lat, lon)
-                if res.get("ok"):
-                    brief = alerts.summarize(res)
-                    ids = {x["id"] for x in res.get("items") or []}
-                    with LOCK:
-                        old = store.STATE.get("alert")
-                        if json.dumps(old, sort_keys=True, ensure_ascii=False) != \
-                           json.dumps(brief, sort_keys=True, ensure_ascii=False):
-                            store.STATE["alert"] = brief
-                            store.bump("alert")
-                    severe = [x for x in (res.get("items") or [])
-                              if x["severity"] in ("Extreme", "Severe") and x["id"] not in last_ids]
-                    for x in severe[:3]:
-                        subj, text, html = mailer.alert_mail(
-                            "美国灾害预警：%s" % x["event"],
-                            ["级别：%s" % x["severity"], x["headline"],
-                             "区域：%s" % x["area"], "结束：%s" % x["ends"]])
-                        mailer.send_async(mailer.ALERT_TO, subj, text, html)
-                    last_ids = ids
+
+                if moved or time.time() - last_fetch >= 300:
+                    last_fetch = time.time()
+                    res = alerts.fetch(lat, lon)
+                    if res.get("ok"):
+                        brief = alerts.summarize(res)
+                        ids = {x["id"] for x in res.get("items") or []}
+                        with LOCK:
+                            old = store.STATE.get("alert")
+                            if json.dumps(old, sort_keys=True, ensure_ascii=False) != \
+                               json.dumps(brief, sort_keys=True, ensure_ascii=False):
+                                store.STATE["alert"] = brief
+                                store.bump("alert")
+                        severe = [x for x in (res.get("items") or [])
+                                  if x["severity"] in ("Extreme", "Severe")
+                                  and x["id"] not in last_ids]
+                        for x in severe[:3]:
+                            subj, text, html = mailer.alert_mail(
+                                "美国灾害预警：%s" % x["event"],
+                                ["级别：%s" % x["severity"], x["headline"],
+                                 "区域：%s" % x["area"], "结束：%s" % x["ends"]])
+                            mailer.send_async(mailer.ALERT_TO, subj, text, html)
+                        last_ids = ids
+                    else:
+                        last_fetch = time.time() - 240   # 失败的话 60 秒后再试
             except Exception as e:
                 print("[alert] 刷新失败:", e)
-            time.sleep(300)
+            time.sleep(15)
 
     threading.Thread(target=alert_loop, daemon=True).start()
 
