@@ -195,6 +195,15 @@ static void heartbeatTask(void *) {
       Serial.flush();
       esp_restart();
     }
+
+    // 另一条保险：循环活着但网络死了（WiFi 掉了/切不回来）。
+    // 没有这条，设备会一直"在线但不工作"，只能等人去拔电。
+    // lastOkMs==0 表示开机后就没成功同步过，同样要救（之前这个洞会一直挂着）
+    if ((app.lastOkMs ? (millis() - app.lastOkMs > 180000UL) : (millis() > 180000UL))) {
+      Serial.println("[wdt] 网络中断 >3min，重启");
+      Serial.flush();
+      esp_restart();
+    }
   }
 }
 
@@ -298,6 +307,12 @@ void loop() {
     app.title = "Update failed";
     app.detail = "code " + String(rc);
     render();
+  }
+
+  // 同步中断超过 5 秒就往后台报一条，排查不用再插串口
+  if (g_stallMs > 5000) {
+    postEvent("net_stall_" + String(g_stallMs / 1000), app.page);
+    g_stallMs = 0;
   }
 
   // 行情走独立短请求：只在行情页拉，慢也不拖累翻页

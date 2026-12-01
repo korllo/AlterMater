@@ -27,6 +27,7 @@ from core import alerts, geo, i18n, market, store, weather
 PORT = 8080
 STARTED = time.time()
 _last_touch = 0.0
+_last_touch_err = 0.0
 _last_min = {}
 
 
@@ -277,8 +278,13 @@ class Handler(BaseHTTPRequestHandler):
                 app_db.touch_device(
                     mac, fw, True, ip=self._client_ip(),
                     rssi=int(_rssi) if _rssi.lstrip("-").isdigit() else 0)
-            except Exception:
-                pass
+            except Exception as e:
+                # 以前这里是 pass。写库悄悄失败会让后台一直显示"离线"，
+                # 而设备其实每 2 秒都在同步 —— 至少让它出声，30 秒一条。
+                global _last_touch_err
+                if time.time() - _last_touch_err > 30:
+                    _last_touch_err = time.time()
+                    print("[device] 心跳写库失败:", type(e).__name__, e)
         key = time.strftime("%Y-%m-%d %H:%M")
         if _last_min.get(mac) != key:
             _last_min[mac] = key
@@ -447,7 +453,9 @@ class Handler(BaseHTTPRequestHandler):
                 s["server_time"] = store.now_ts()
                 # 设备实际 2.5 秒一次同步；跨洋链路偶有 15-30 秒空档，
                 # 阈值放到 45 秒（约 18 次漏报）再判离线，避免抖动被误报
-                s["device_online"] = (time.time() - (s["device"].get("last_seen") or 0)) < 45
+                # 跨洋隧道偶有 30-60 秒抖动，45 秒判离线会让后台红一下又绿。
+                # 120 秒与门户口径一致；真坏了由 monitor.py 在 5 分钟后发邮件。
+                s["device_online"] = (time.time() - (s["device"].get("last_seen") or 0)) < 120
                 s["locales"] = [{"id": k, "name": i18n.T[k]["name"]} for k in i18n.LOCALES]
                 s["zones"] = i18n.COMMON_ZONES
                 s["offset_label"] = geo.offset_label(s["location"].get("utc_offset", 0))
@@ -487,6 +495,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({
                 "ok": True,
                 "device_online": bool(seen) and (time.time() - seen < 120),
+                "last_seen": int(seen or 0),
                 # 库里更权威（服务重启后内存是空的）
                 "fw": (row.get("fw") or d.get("fw") or "").replace("tfx1-", "v"),
                 "faces": len(i18n.faces_payload(s["locale"]) or []),

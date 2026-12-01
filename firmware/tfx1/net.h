@@ -35,6 +35,7 @@ inline WiFiClientSecure &tlsClientShort() {
 inline WiFiClientSecure &tlsClient() { return tlsClientLong(); }
 
 volatile bool g_needRender = false;
+unsigned long g_stallMs = 0;   // 本次同步中断多久（主循环负责上报）
 String g_otaUrl = "";          // 非空则由主循环执行 OTA 并重启
 size_t g_otaTotal = 0;         // 固件总字节数，由推送指令带上
 SemaphoreHandle_t g_mutex = nullptr;
@@ -569,12 +570,139 @@ inline bool applySyncBody(String &body) {
 }
 
 // ---------------- 同步 ----------------
+// ---------------- 常连接 HTTP 客户端 ----------------
+// 为什么不用 HTTPClient：它每次 begin() 都新建一条 TLS 连接，设备一分钟要建 20 多条。
+// 实测这条隧道约 7% 的新连接会直接失败，而失败的那条可能黑几分钟。
+// 这里自己维护一条长连接，串行发 GET；出错就丢掉重连，绝不留半死 socket。
+struct KaClient {
+  WiFiClient *c = nullptr;      // 指向 WiFiClientSecure 或 WiFiClient
+  bool tls = false;
+  String host;
+  int port = 0;
+  int uses = 0;
+};
+
+static KaClient ka;
+
+// 单次请求的整体预算：超过就丢连接，绝不让主循环陪着等
+#ifndef KA_BUDGET_MS
+#define KA_BUDGET_MS 6000
+#endif
+
+inline void kaClose() {
+  if (ka.c) {
+    ka.c->stop();
+    delete ka.c;
+    ka.c = nullptr;
+  }
+  ka.uses = 0;
+}
+
+// 解析 url → host / path（只支持 http/https 的 http:// 形式由调用方判断）
+// url → host / port / path / tls。局域网调试用 http://192.168.x.x:18910 这种形式。
+inline bool kaSplit(const String &url, String &host, int &port, String &path, bool &tls) {
+  int p = url.indexOf("://");
+  if (p < 0) return false;
+  tls = url.substring(0, p) == "https";
+  int sep = url.indexOf('/', p + 3);
+  String hp = (sep < 0) ? url.substring(p + 3) : url.substring(p + 3, sep);
+  path = (sep < 0) ? "/" : url.substring(sep);
+  int colon = hp.indexOf(':');
+  if (colon > 0) { host = hp.substring(0, colon); port = hp.substring(colon + 1).toInt(); }
+  else { host = hp; port = tls ? 443 : 80; }
+  if (port <= 0) port = tls ? 443 : 80;
+  return host.length() > 0;
+}
+
+inline bool kaEnsure(const String &host, int port, bool tls) {
+  if (ka.c && ka.c->connected() && ka.host == host && ka.port == port
+      && ka.tls == tls && ka.uses < 200) return true;
+  kaClose();
+  if (tls) {
+    WiFiClientSecure *s = new WiFiClientSecure();
+    if (!TLS_VERIFY) s->setInsecure();
+    s->setTimeout(1);      // 单次读最多 1 秒，整体另有截止时间
+    ka.c = s;
+  } else {
+    WiFiClient *s = new WiFiClient();
+    s->setTimeout(1);
+    ka.c = s;
+  }
+  if (!ka.c->connect(host.c_str(), (uint16_t)port)) { kaClose(); return false; }
+  ka.host = host;
+  ka.port = port;
+  ka.tls = tls;
+  ka.uses = 0;
+  return true;
+}
+
+// 返回 HTTP 状态码（0 = 网络层失败），body 写入 out
+inline int kaGet(const String &url, String &out) {
+  String host, path;
+  int port = 443;
+  bool tls = true;
+  if (!kaSplit(url, host, port, path, tls)) return -1;
+
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (!kaEnsure(host, port, tls)) { delay(120); continue; }
+    ka.uses++;
+
+    unsigned long deadline = millis() + KA_BUDGET_MS;
+    String req = "GET " + path + " HTTP/1.1\r\nHost: " + host +
+                 "\r\nUser-Agent: AlterMater/" FW_VERSION +
+                 "\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
+    if (ka.c->print(req) == 0) { kaClose(); continue; }
+
+    // 状态行
+    String line = ka.c->readStringUntil('\n');
+    if (!line.startsWith("HTTP/")) { kaClose(); continue; }
+    int sp = line.indexOf(' ');
+    int code = (sp > 0) ? line.substring(sp + 1).toInt() : 0;
+
+    // 头
+    int clen = -1;
+    bool chunked = false;
+    for (int i = 0; i < 24; i++) {
+      if (millis() > deadline) { kaClose(); return 0; }
+      String h = ka.c->readStringUntil('\n');
+      if (h.length() == 0 || h == "\r") break;
+      String hl = h;
+      hl.toLowerCase();
+      if (hl.startsWith("content-length:")) clen = hl.substring(15).toInt();
+      else if (hl.indexOf("transfer-encoding:") == 0 && hl.indexOf("chunked") > 0) chunked = true;
+    }
+
+    out = "";
+    if (code == 200 || code == 204) {
+      if (clen >= 0) {
+        out.reserve(clen);
+        char buf[512];
+        int left = clen;
+        while (left > 0) {
+          if (millis() > deadline) { kaClose(); return 0; }
+          int want = left > (int)sizeof(buf) ? (int)sizeof(buf) : left;
+          int n = ka.c->readBytes(buf, want);
+          if (n <= 0) { kaClose(); return 0; }   // 读到一半断了：当作失败
+          out.concat(buf, n);
+          left -= n;
+        }
+      } else if (chunked) {
+        kaClose();                                // 不用 chunked，遇到就重连
+        return 0;
+      }
+    }
+    return code;
+  }
+  return 0;
+}
+
 inline bool syncBackend() {
   if (WiFi.status() != WL_CONNECTED) { app.online = false; return false; }
 
-  static unsigned long lastTry = 0, backoff = 0;
+  static unsigned long lastTry = 0, backoff = 0, failSince = 0;
   unsigned long now = millis();
   // 线上走 https：每次都要 TCP+TLS 握手，间隔放 400ms，别把 DNS/握手打爆；内网仍 150ms
+  // https 每次都是新握手（跨洋 2 秒），间隔放 400ms；局域网 150ms
   unsigned long interval = cfg.backend.startsWith("https") ? 400 : SYNC_INTERVAL_MS;
   if (now - lastTry < interval + backoff) return false;
   lastTry = now;
@@ -587,35 +715,49 @@ inline bool syncBackend() {
                "&ra=" + String(millis() - app.lastRenderMs) +
                "&rssi=" + String(WiFi.RSSI());
 
-  HTTPClient http;
-  http.setConnectTimeout(SYNC_TIMEOUT_MS);
-  http.setTimeout(SYNC_TIMEOUT_MS);
-  if (!httpBegin(http, url)) { app.online = false; return false; }
-
+  // 走常连接（见 KaClient）：同一个 socket 反复用，握手几分钟才做一次
   unsigned long t0 = millis();
-  int code = http.GET();
+  String body;
+  int code = kaGet(url, body);
   if (code != 200) {
-    httpClose(http);
     app.online = false;
-    backoff = (backoff == 0) ? 500 : min(backoff * 2, 2000UL);
-    // 连续失败 15 次（约 30 秒）就重连 WiFi，清掉 DNS 缓存与半开连接
-    static uint16_t fails = 0;
-    if (++fails >= 15) {
-      fails = 0;
-      LOGLN("[net] 连续失败，重连 WiFi");
-      WiFi.disconnect();
-      delay(200);
-      WiFi.reconnect();
+    backoff = (backoff == 0) ? 300 : min(backoff * 2, 1500UL);
+    if (!failSince) failSince = millis();
+
+    // 这里原来做的是"连续 3 次失败就 WiFi.disconnect()+reconnect()"。
+    // 实测反而更糟：L2 本来是好的，硬拉一次之后下一次 mbedTLS 握手会无界阻塞，
+    // 主循环卡死 45 秒被看门狗重启 —— 现场看到的就是"离线三分钟"。
+    //
+    // 现在的策略：
+    //   链路真的断了  → 才去 re-associate（此时拉是必要的）
+    //   链路正常但 HTTP 一直失败 → 不碰 WiFi，攒够 60 秒直接整机重启（重启 8 秒即恢复）
+    // 链路断开时只在每 10 秒拉一次；之前每个循环都 reconnect()，
+    // 无线电一直处于"正在关联"状态，永远好不了，也轮不到下面的重启兜底。
+    if (WiFi.status() != WL_CONNECTED) {
+      static unsigned long lastWiFiTry = 0;
+      if (millis() - lastWiFiTry > 10000UL) {
+        lastWiFiTry = millis();
+        LOGLN("[net] 链路断开，重新关联");
+        WiFi.reconnect();
+      }
+    }
+
+    // 兜底：不管 WiFi 状态如何，只要超过 60 秒没有一次成功，整机重启。
+    // 重启到联网约 8 秒，比让用户干等几分钟强得多。
+    unsigned long sinceOk = millis() - (app.lastOkMs ? app.lastOkMs : 0);
+    if (sinceOk > 60000UL) {
+      LOGLN("[net] 60s 无成功同步，重启");
+      delay(100);
+      esp_restart();
     }
     return false;
   }
 
-  String body = http.getString();
-  httpClose(http);
   app.online = true;
   app.lastOkMs = now;
   app.syncMs = millis() - t0;
   backoff = 0;
+  if (failSince) { g_stallMs = millis() - failSince; failSince = 0; }
   if (millis() - t0 > 300) {
     LOGF("[sync] 慢 %lums / %u B\n", millis() - t0, (unsigned)body.length());
   }

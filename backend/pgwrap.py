@@ -109,20 +109,40 @@ class Cursor:
 class Conn:
     def __init__(self):
         self._c = pg8000.dbapi.connect(**cfg())
-        self._c.autocommit = False
+        # 关键：autocommit。
+        # 原来 autocommit=False，任何一条语句失败都会让事务停在 aborted，
+        # 之后所有语句都是 25P02，而调用方大多是 try/except 吞掉 —— 结果就是
+        # "设备明明在同步，后台却一直显示离线"，一卡好几分钟。
+        # 这里每条语句独立提交，坏状态不可能跨越语句延续。
+        self._c.autocommit = True
+
+    def _reconnect(self):
+        try:
+            self._c.close()
+        except Exception:
+            pass
+        self._c = pg8000.dbapi.connect(**cfg())
+        self._c.autocommit = True
 
     def execute(self, sql, args=()):
         with LOCK:
-            cur = self._c.cursor()
-            try:
-                cur.execute(translate(sql), tuple(args or ()))
-            except Exception:
-                # 一条语句失败会让整个事务进入 aborted 状态，必须回滚才能继续用
+            for attempt in (0, 1):
+                cur = self._c.cursor()
                 try:
-                    self._c.rollback()
-                except Exception:
-                    pass
-                raise
+                    cur.execute(translate(sql), tuple(args or ()))
+                    break
+                except Exception as e:
+                    try:
+                        self._c.rollback()
+                    except Exception:
+                        pass
+                    # 连接被服务端断掉（重启/超时）时重连一次再说
+                    if attempt == 0 and ("closed" in str(e).lower()
+                                         or "network" in str(e).lower()
+                                         or "terminating" in str(e).lower()):
+                        self._reconnect()
+                        continue
+                    raise
             wrap = Cursor(cur)
             # 只有 INSERT ... RETURNING id 才把结果当成 lastrowid；
             # SELECT id 也是单列，不能误判（否则 one() 永远返回 None）
