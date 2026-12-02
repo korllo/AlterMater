@@ -14,6 +14,7 @@
 #include "config.h"
 
 static bool audioReady = false;
+inline void es8311Volume(int pct);   // 前置声明（定义在后面）
 static int  g_audioStage = 0;   // 0=未初始化 1=I2S失败 2=set_pin失败 3=已就绪
 
 inline void esWrite(uint8_t reg, uint8_t val) {
@@ -53,7 +54,8 @@ inline int micTest(int samples = 4000) {
   delay(60);
 
   int16_t buf[256];
-  long peak = 0, sumsq = 0, n = 0;
+  long peak = 0, n = 0;
+  double sumsq = 0;
   int zeros = 0;
   while (n < samples) {
     size_t got = 0;
@@ -63,12 +65,12 @@ inline int micTest(int samples = 4000) {
       int v = buf[i];
       if (v == 0) zeros++;
       if (abs(v) > peak) peak = abs(v);
-      sumsq += (long)v * v;
+      sumsq += (double)v * v;
       n++;
     }
   }
   if (n == 0) return -2;
-  int rms = (int)sqrt((double)sumsq / n);
+  int rms = (int)sqrt(sumsq / n);
   Serial.printf("MICTEST: n=%ld peak=%ld rms=%d zero%%=%d\n",
                 n, peak, rms, (int)(zeros * 100 / n));
   return rms;
@@ -99,6 +101,42 @@ inline bool i2sReconfig(int mck, int bck, int ws, int dout, int din) {
   if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) return false;
   i2s_set_clk(I2S_NUM_0, 16000, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_STEREO);
   return true;
+}
+
+
+// 闭环自检：一边往 codec 送音调，一边用板载麦克风读回，比较两者能量。
+// 麦克风能听到自己喇叭 → 功放和喇叭都是好的，问题只会出在别处；
+// 完全听不到 → 功放没开、喇叭没接，或 codec 的模拟输出没起来。
+inline int loopTest(float freq, int ms, int paLevel, bool playTone) {
+  if (!audioReady) return -1;
+  digitalWrite(PIN_PA_EN, paLevel ? HIGH : LOW);
+  es8311Volume(playTone ? 95 : 0);
+  delay(30);
+
+  const int rate = 16000;
+  const int total = rate * ms / 1000;
+  int16_t tx[64];
+  int16_t rx[168];
+  double sumsq = 0;
+  long n = 0;
+
+  for (int i = 0; i < total; i += 64) {
+    if (playTone) {
+      for (int k = 0; k < 64; k++) {
+        float t = (float)(i + k) / rate;
+        tx[k] = (int16_t)(sinf(2 * PI * freq * t) * 26000);
+      }
+      i2sWriteMono(tx, 64);
+    } else {
+      delay(4);
+    }
+    size_t got = 0;
+    if (i2s_read(I2S_NUM_0, rx, sizeof(rx), &got, 60) == ESP_OK && got) {
+      for (size_t j = 0; j < got / 2; j++) { sumsq += (long)rx[j] * rx[j]; n++; }
+    }
+  }
+  digitalWrite(PIN_PA_EN, LOW);
+  return n ? (int)sqrt(sumsq / n) : -1;
 }
 
 inline void es8311Volume(int pct);   // 定义在后面
@@ -137,12 +175,23 @@ inline void es8311Init() {
   esWrite(0x1C, 0x6A);      // ADC 均衡旁路、数字域去直流
   esWrite(0x37, 0x08);      // DAC 均衡旁路
 
+  // REG31 的 bit5/bit6 是 DAC 静音位（见 esp-bsp 的 es8311_voice_mute）。
+  // 复位后的默认值 0xBF 里 bit5 是 1 —— 也就是默认就静音着。
+  // 之前一直没清，寄存器看着全对，声音却被这一位掐掉了。
+  uint8_t r31 = esRead(0x31);
+  esWrite(0x31, r31 & ~0x60);
+
   es8311Volume(80);
   delay(20);
 }
 
 // 0x32 才是 DAC 音量：0 = 静音，255 ≈ 0dB。
 // 之前这里写的是 0x31（另一个寄存器），0x32 停在 0 —— 这就是"完全没声音"的原因。
+inline void es8311Mute(bool on) {
+  uint8_t r = esRead(0x31);
+  esWrite(0x31, on ? (r | 0x60) : (r & ~0x60));
+}
+
 inline void es8311Volume(int pct) {
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;

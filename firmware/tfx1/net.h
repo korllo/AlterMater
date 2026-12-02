@@ -35,7 +35,8 @@ inline WiFiClientSecure &tlsClientShort() {
 inline WiFiClientSecure &tlsClient() { return tlsClientLong(); }
 
 volatile bool g_needRender = false;
-unsigned long g_stallMs = 0;   // 本次同步中断多久（主循环负责上报）
+unsigned long g_stallMs = 0;
+String g_chimeReq = "";      // 后台"试听"下发的音色，主循环里播   // 本次同步中断多久（主循环负责上报）
 String g_otaUrl = "";          // 非空则由主循环执行 OTA 并重启
 size_t g_otaTotal = 0;         // 固件总字节数，由推送指令带上
 SemaphoreHandle_t g_mutex = nullptr;
@@ -556,6 +557,7 @@ inline bool applySyncBody(String &body) {
       if (cmd.startsWith("PAGE:")) app.page = cmd.substring(5);
       else if (cmd == "REBOOT") ESP.restart();
       else if (cmd == "SELFTEST") app.wantSelfTest = true;
+      else if (cmd.startsWith("CHIME:")) g_chimeReq = cmd.substring(6);
       else if (cmd.startsWith("OTA:")) {
         String spec = cmd.substring(4);
         int hash = spec.indexOf('#');

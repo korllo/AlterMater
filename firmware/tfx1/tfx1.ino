@@ -143,6 +143,31 @@ void handleCommand(String cmd) {
   }
   if (cmd == "I2CSCAN") { audioScan(); return; }
   if (cmd == "MICTEST") { audioBegin(); micTest(4000); return; }
+  if (cmd == "MUTE:0" || cmd == "MUTE:1") {
+    audioBegin();
+    es8311Mute(cmd == "MUTE:1");
+    Serial.printf("MUTE %s, reg31=0x%02X\n", cmd.c_str() + 5, esRead(0x31));
+    return;
+  }
+  if (cmd == "TONE") {
+    // 连续 3 秒 1kHz，方便人耳确认
+    audioBegin();
+    es8311Volume(95);
+    digitalWrite(PIN_PA_EN, HIGH);
+    Serial.println("TONE: 3s 1kHz");
+    for (int i = 0; i < 3; i++) playNote(1000.0f, 1000, 0.55f, 0.2f);
+    digitalWrite(PIN_PA_EN, LOW);
+    Serial.println("TONE: done");
+    return;
+  }
+  if (cmd == "LOOPTEST") {
+    audioBegin();
+    int base = micTest(1500);
+    int a = loopTest(1000.0f, 1200, 1, true);    // PA 高，放音
+    int b = loopTest(1000.0f, 1200, 0, true);    // PA 低，放音
+    Serial.printf("LOOPTEST: 静音底噪 rms=%d | PA高 rms=%d | PA低 rms=%d\n", base, a, b);
+    return;
+  }
   if (cmd.startsWith("PINS:")) {
     int a[5] = {0}, idx = 0;
     String rest = cmd.substring(5);
@@ -354,6 +379,14 @@ void loop() {
     app.title = "Update failed";
     app.detail = "code " + String(rc);
     render();
+  }
+
+  // 后台"试听"：播一次短版本，不影响整点报时
+  if (g_chimeReq.length()) {
+    String id = g_chimeReq;
+    g_chimeReq = "";
+    audioBegin();
+    chimePlayPreset(3, id);
   }
 
   // 同步中断超过 5 秒就往后台报一条，排查不用再插串口
