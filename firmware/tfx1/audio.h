@@ -336,7 +336,11 @@ inline void es8311Init() {
   esWrite(0x0A, 0x0C);
 
   // 模拟电路上电、DAC、HP 驱动
-  esWrite(0x0D, 0x01);
+  // REG0D 官方新驱动写 0xFA（旧 esp-bsp 是 0x01）。0xFA 才把 DAC 输出级
+  // 和 charge pump 一起点起来；只写 0x01 时 ADC 能用、DAC 沉默 —— 正是我们的症状。
+  esWrite(0x0D, 0xFA);
+  esWrite(0x44, 0x08);      // I2C 抗噪，官方要求连写两次
+  esWrite(0x44, 0x08);
   esWrite(0x0E, 0x02);
   esWrite(0x12, 0x00);
   esWrite(0x13, 0x10);

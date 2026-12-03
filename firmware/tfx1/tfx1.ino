@@ -171,6 +171,13 @@ void handleCommand(String cmd) {
     }
     return;
   }
+  if (cmd.startsWith("REG0D:")) {   // 运行期改模拟上电寄存器，便于对比
+    if (!audioReady) audioBegin();
+    uint8_t v = (uint8_t)strtol(cmd.substring(6).c_str(), nullptr, 16);
+    esWrite(0x0D, v);
+    Serial.printf("REG0D=0x%02X (读回 %02X)\n", v, esRead(0x0D));
+    return;
+  }
   if (cmd == "TONE") {
     // 连续 3 秒 1kHz，方便人耳确认
     audioBegin();
