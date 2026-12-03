@@ -149,6 +149,28 @@ void handleCommand(String cmd) {
     Serial.printf("MUTE %s, reg31=0x%02X\n", cmd.c_str() + 5, esRead(0x31));
     return;
   }
+  if (cmd == "LOOPBACK") {
+    audioBegin();
+    Serial.printf("LOOPBACK: 一致率 %d%%\n", loopbackTest());
+    return;
+  }
+  if (cmd == "ACOUSTIC") { audioBegin(); acousticTest(); return; }
+  if (cmd == "ACOUSTIC2") { audioBegin(); acousticToggle(); return; }
+  if (cmd == "PROBE") { audioBegin(); toneProbe(); return; }
+  if (cmd == "VOLSWEEP") { audioBegin(); volumeSweep(); return; }
+  if (cmd.startsWith("CLKCFG:")) {   // CLKCFG:pre_multi_hex,dac_osr_hex
+    if (!audioReady) audioBegin();
+    int comma = cmd.indexOf(',');
+    if (comma > 0) {
+      uint8_t a = (uint8_t)strtol(cmd.substring(7, comma).c_str(), nullptr, 16);
+      uint8_t b = (uint8_t)strtol(cmd.substring(comma + 1).c_str(), nullptr, 16);
+      esWrite(0x02, a);
+      esWrite(0x04, b);
+      Serial.printf("CLKCFG: reg02=0x%02X reg04=0x%02X (读回 %02X %02X)\n",
+                    a, b, esRead(0x02), esRead(0x04));
+    }
+    return;
+  }
   if (cmd == "TONE") {
     // 连续 3 秒 1kHz，方便人耳确认
     audioBegin();

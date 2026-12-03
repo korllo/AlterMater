@@ -14,7 +14,11 @@
 #include "config.h"
 
 static bool audioReady = false;
-inline void es8311Volume(int pct);   // 前置声明（定义在后面）
+// 前置声明（这些函数定义在文件后半部分）
+inline void es8311Volume(int pct);
+inline void playNote(float f, uint16_t ms, float amp, float decay);
+inline void i2sWriteMono(const int16_t *mono, int n);
+inline bool i2sReconfig(int mck, int bck, int ws, int dout, int din);
 static int  g_audioStage = 0;   // 0=未初始化 1=I2S失败 2=set_pin失败 3=已就绪
 
 inline void esWrite(uint8_t reg, uint8_t val) {
@@ -139,6 +143,167 @@ inline int loopTest(float freq, int ms, int paLevel, bool playTone) {
   return n ? (int)sqrt(sumsq / n) : -1;
 }
 
+
+// 把 I2S 的 RX 直接接到 TX 那根脚上做回环：读回来的数据如果和我们写的一致，
+// 说明 I2S 发送链路（DMA、BCK、WS）是好的，问题只能在 codec 之后。
+inline int loopbackTest() {
+  i2sReconfig(PIN_I2S_MCK, PIN_I2S_BCK, PIN_I2S_WS, PIN_I2S_DO, PIN_I2S_DO);
+  int16_t tx[64];
+  int16_t rx[192];
+  int good = 0, tot = 0;
+  for (int round = 0; round < 6; round++) {
+    for (int k = 0; k < 64; k++) tx[k] = (int16_t)((k * 300 + round * 17) % 20000 - 10000);
+    i2sWriteMono(tx, 64);
+    size_t got = 0;
+    if (i2s_read(I2S_NUM_0, rx, sizeof(rx), &got, 120) == ESP_OK && got >= 64) {
+      for (int k = 0; k < 60; k++) {
+        tot++;
+        if (abs(rx[2 * k] - tx[k]) < 800) good++;
+      }
+    }
+  }
+  // 恢复正常的收发引脚
+  i2sReconfig(PIN_I2S_MCK, PIN_I2S_BCK, PIN_I2S_WS, PIN_I2S_DO, PIN_I2S_DI);
+  return tot ? (good * 100 / tot) : -1;
+}
+
+// 播放时用麦克风听：单独任务放音，主循环专心读 ADC，避免收发互抢
+static void toneTask(void *) {
+  digitalWrite(PIN_PA_EN, HIGH);
+  es8311Volume(95);
+  playNote(1000.0f, 2200, 0.6f, 0.02f);
+  digitalWrite(PIN_PA_EN, LOW);
+  vTaskDelete(NULL);
+}
+
+inline void acousticTest() {
+  int16_t rx[192];
+  size_t got = 0;
+  double ss = 0; long n = 0;
+
+  unsigned long t0 = millis();
+  while (millis() - t0 < 800) {
+    if (i2s_read(I2S_NUM_0, rx, sizeof(rx), &got, 60) == ESP_OK && got)
+      for (size_t j = 0; j < got / 2; j++) { ss += (double)rx[j] * rx[j]; n++; }
+  }
+  Serial.printf("ACOUSTIC: 底噪 rms=%d\n", n ? (int)sqrt(ss / n) : -1);
+
+  xTaskCreatePinnedToCore(toneTask, "tone", 4096, nullptr, 1, nullptr, 1);
+  for (int seg = 0; seg < 5; seg++) {
+    ss = 0; n = 0;
+    t0 = millis();
+    while (millis() - t0 < 420) {
+      if (i2s_read(I2S_NUM_0, rx, sizeof(rx), &got, 60) == ESP_OK && got)
+        for (size_t j = 0; j < got / 2; j++) { ss += (double)rx[j] * rx[j]; n++; }
+    }
+    Serial.printf("ACOUSTIC: 播放中 rms=%d\n", n ? (int)sqrt(ss / n) : -1);
+  }
+}
+
+
+// 功放使能 1 秒开 / 1 秒关，交替 4 轮，每轮读麦克风。
+// 读数若跟着 PA 摆动 → 功放和喇叭是好的；读数不动 → 功放没被点亮或喇叭没接。
+static volatile bool g_toneRun = false;
+static void toneLoopTask(void *) {
+  es8311Volume(100);
+  while (g_toneRun) playNote(700.0f, 600, 0.95f, 0.02f);
+  vTaskDelete(NULL);
+}
+
+inline void acousticToggle() {
+  int16_t rx[192]; size_t got = 0;
+  g_toneRun = true;
+  xTaskCreatePinnedToCore(toneLoopTask, "tl", 4096, nullptr, 1, nullptr, 1);
+  delay(50);
+  for (int i = 0; i < 8; i++) {
+    bool on = (i % 2) == 0;
+    digitalWrite(PIN_PA_EN, on ? HIGH : LOW);
+    double ss = 0; long n = 0;
+    unsigned long t0 = millis();
+    while (millis() - t0 < 850) {
+      if (i2s_read(I2S_NUM_0, rx, sizeof(rx), &got, 60) == ESP_OK && got)
+        for (size_t j = 0; j < got / 2; j++) { ss += (double)rx[j] * rx[j]; n++; }
+    }
+    Serial.printf("PA=%s rms=%d\n", on ? "ON " : "off", n ? (int)sqrt(ss / n) : -1);
+  }
+  digitalWrite(PIN_PA_EN, LOW);
+  g_toneRun = false;   // 让放音任务自己退出；不要删当前任务（那是 loopTask）
+}
+
+
+// 单频点能量检测：在麦克风信号里找"我们正在播放的那个频率"。
+// 播放 700Hz 时 700Hz 分量明显大于播放 1500Hz 时 → 喇叭确实在发声。
+inline float goertzel(const int16_t *buf, int n, float freq, int rate) {
+  float w = 2.0f * PI * freq / rate;
+  float coeff = 2.0f * cosf(w);
+  float s0 = 0, s1 = 0, s2 = 0;
+  for (int i = 0; i < n; i++) { s0 = (float)buf[i] + coeff * s1 - s2; s2 = s1; s1 = s0; }
+  float re = s1 - s2 * cosf(w), im = s2 * sinf(w);
+  return sqrtf(re * re + im * im) / (n / 2.0f);
+}
+
+static volatile float g_probeFreq = 0;
+
+static void probeTask(void *) {
+  es8311Volume(100);
+  digitalWrite(PIN_PA_EN, HIGH);
+  while (g_probeFreq > 0) playNote(g_probeFreq, 500, 0.95f, 0.02f);
+  digitalWrite(PIN_PA_EN, LOW);
+  vTaskDelete(NULL);
+}
+
+inline void toneProbe() {
+  static int16_t buf[1024];
+  int16_t chunk[192];
+  // 底噪
+  long n = 0; size_t got = 0;
+  while (n < 1024) {
+    if (i2s_read(I2S_NUM_0, chunk, sizeof(chunk), &got, 120) == ESP_OK && got)
+      for (size_t j = 0; j < got / 2 && n < 1024; j++) buf[n++] = chunk[j];
+  }
+  Serial.printf("PROBE 底噪: 700Hz=%.0f 1500Hz=%.0f\n",
+                goertzel(buf, 1024, 700, 16000), goertzel(buf, 1024, 1500, 16000));
+
+  for (int round = 0; round < 2; round++) {
+    float f = round == 0 ? 700.0f : 1500.0f;
+    g_probeFreq = f;
+    xTaskCreatePinnedToCore(probeTask, "pr", 4096, nullptr, 1, nullptr, 1);
+    delay(300);
+    n = 0;
+    while (n < 1024) {
+      if (i2s_read(I2S_NUM_0, chunk, sizeof(chunk), &got, 120) == ESP_OK && got)
+        for (size_t j = 0; j < got / 2 && n < 1024; j++) buf[n++] = chunk[j];
+    }
+    Serial.printf("PROBE 播放%dHz: 700Hz=%.0f 1500Hz=%.0f\n", (int)f,
+                  goertzel(buf, 1024, 700, 16000), goertzel(buf, 1024, 1500, 16000));
+    g_probeFreq = 0;
+    delay(700);
+  }
+}
+
+
+// 按音量档位播放同一频率，看麦克风里的对应分量是否成比例 —— 验证"音量"到底有没有生效
+inline void volumeSweep() {
+  static int16_t buf[1024];
+  int16_t chunk[192];
+  const float f = 500.0f;
+  int vols[3] = {20, 60, 100};
+  for (int k = 0; k < 3; k++) {
+    es8311Volume(vols[k]);
+    g_probeFreq = f;
+    xTaskCreatePinnedToCore(probeTask, "pr", 4096, nullptr, 1, nullptr, 1);
+    delay(400);
+    long n = 0; size_t got = 0;
+    while (n < 1024) {
+      if (i2s_read(I2S_NUM_0, chunk, sizeof(chunk), &got, 120) == ESP_OK && got)
+        for (size_t j = 0; j < got / 2 && n < 1024; j++) buf[n++] = chunk[j];
+    }
+    Serial.printf("VOL %3d%% -> 500Hz=%.0f\n", vols[k], goertzel(buf, 1024, f, 16000));
+    g_probeFreq = 0;
+    delay(600);
+  }
+}
+
 inline void es8311Volume(int pct);   // 定义在后面
 
 // 寄存器序列对齐 Espressif esp-bsp/components/es8311（Apache-2.0）。
@@ -152,10 +317,13 @@ inline void es8311Init() {
 
   // 时钟：MCLK 走 MCLK 引脚（不是 SCK），全开
   esWrite(0x01, 0x3F);
-  // 0x02..0x08 取官方系数表里 {4096000, 16000} 那一行
-  esWrite(0x02, 0x00);      // pre_div=1, pre_multi=0
+  // 0x02..0x08 取 esp_codec_dev 系数表里 {4096000, 16000} 那一行：
+  //   pre_div=1, pre_multi=1(2x), adc_div=1, dac_div=1, bclk_div=4,
+  //   adc_osr=0x10, dac_osr=0x20
+  // 旧版 esp-bsp 是 pre_multi=0、dac_osr=0x10，DAC 侧过采样比不匹配会没声。
+  esWrite(0x02, 0x08);      // pre_div=1, pre_multi=1
   esWrite(0x03, 0x10);      // fs_mode=0, adc_osr=0x10
-  esWrite(0x04, 0x10);      // dac_osr=0x10
+  esWrite(0x04, 0x20);      // dac_osr=0x20
   esWrite(0x05, 0x00);      // adc_div=1, dac_div=1
   esWrite(0x06, 0x03);      // bclk_div=4 -> 4-1=3
   esWrite(0x07, 0x00);      // lrck_h
