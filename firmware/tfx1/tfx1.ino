@@ -135,129 +135,54 @@ void handleCommand(String cmd) {
     return;
   }
   if (cmd == "REBOOT") { ESP.restart(); return; }
-  if (cmd == "CHIME") { audioBegin(); chimePlayPreset(3, app.chimePreset); return; }
-  if (cmd.startsWith("CHIME:")) {          // 试听：CHIME:westminster / bigben / school / digital / marimba
+  // ---------- 音频（重构后只留这几条，其余归 selftest 里） ----------
+  if (cmd == "AUDTEST") { audioSelfTest(); return; }
+  if (cmd == "AUDDBG") {
     audioBegin();
-    chimePlayPreset(3, cmd.substring(6));
+    Serial.printf("AUDDBG: ready=%d err=%s\n", audioReady ? 1 : 0, audioError);
+    es8311::dump(Serial);
     return;
   }
-  if (cmd == "I2CSCAN") { audioScan(); return; }
-  if (cmd == "MICTEST") { audioBegin(); micTest(4000); return; }
-  if (cmd == "MUTE:0" || cmd == "MUTE:1") {
-    audioBegin();
-    es8311Mute(cmd == "MUTE:1");
-    Serial.printf("MUTE %s, reg31=0x%02X\n", cmd.c_str() + 5, esRead(0x31));
+  if (cmd == "CHIME" || cmd.startsWith("CHIME:")) {
+    String id = cmd == "CHIME" ? app.chimePreset : cmd.substring(6);
+    if (!chimePlayPreset(3, id, app.chimeVol)) Serial.printf("CHIME 失败: %s\n", audioError);
     return;
   }
-  if (cmd == "LOOPBACK") {
-    audioBegin();
-    Serial.printf("LOOPBACK: 一致率 %d%%\n", loopbackTest());
-    return;
-  }
-  if (cmd == "ACOUSTIC") { audioBegin(); acousticTest(); return; }
-  if (cmd == "ACOUSTIC2") { audioBegin(); acousticToggle(); return; }
-  if (cmd == "PROBE") { audioBegin(); toneProbe(); return; }
-  if (cmd == "VOLSWEEP") { audioBegin(); volumeSweep(); return; }
-  if (cmd.startsWith("CLKCFG:")) {   // CLKCFG:pre_multi_hex,dac_osr_hex
-    if (!audioReady) audioBegin();
-    int comma = cmd.indexOf(',');
-    if (comma > 0) {
-      uint8_t a = (uint8_t)strtol(cmd.substring(7, comma).c_str(), nullptr, 16);
-      uint8_t b = (uint8_t)strtol(cmd.substring(comma + 1).c_str(), nullptr, 16);
-      esWrite(0x02, a);
-      esWrite(0x04, b);
-      Serial.printf("CLKCFG: reg02=0x%02X reg04=0x%02X (读回 %02X %02X)\n",
-                    a, b, esRead(0x02), esRead(0x04));
-    }
-    return;
-  }
-  if (cmd.startsWith("REG0D:")) {   // 运行期改模拟上电寄存器，便于对比
-    if (!audioReady) audioBegin();
-    uint8_t v = (uint8_t)strtol(cmd.substring(6).c_str(), nullptr, 16);
-    esWrite(0x0D, v);
-    Serial.printf("REG0D=0x%02X (读回 %02X)\n", v, esRead(0x0D));
-    return;
-  }
-  if (cmd == "TONE") {
-    // 连续 3 秒 1kHz，方便人耳确认
-    audioBegin();
-    es8311Volume(95);
+  if (cmd == "TONE") {                 // 2 秒 700Hz，方便人耳/万用表
+    if (!audioBegin()) { Serial.printf("TONE 失败: %s\n", audioError); return; }
+    es8311::volume(100);
     digitalWrite(PIN_PA_EN, HIGH);
-    Serial.println("TONE: 3s 1kHz");
-    for (int i = 0; i < 3; i++) playNote(1000.0f, 1000, 0.55f, 0.2f);
+    aud::tone(700.0f, 2000, 0.95f);
     digitalWrite(PIN_PA_EN, LOW);
     Serial.println("TONE: done");
     return;
   }
-  if (cmd == "LOOPTEST") {
+  if (cmd.startsWith("PA:")) {         // PA:1 / PA:0 手动开关功放
     audioBegin();
-    int base = micTest(1500);
-    int a = loopTest(1000.0f, 1200, 1, true);    // PA 高，放音
-    int b = loopTest(1000.0f, 1200, 0, true);    // PA 低，放音
-    Serial.printf("LOOPTEST: 静音底噪 rms=%d | PA高 rms=%d | PA低 rms=%d\n", base, a, b);
+    pinMode(PIN_PA_EN, OUTPUT);
+    digitalWrite(PIN_PA_EN, cmd.substring(3) == "1" ? HIGH : LOW);
+    Serial.printf("PA=%d\n", digitalRead(PIN_PA_EN));
     return;
   }
-  if (cmd.startsWith("PINS:")) {
-    int a[5] = {0}, idx = 0;
-    String rest = cmd.substring(5);
-    while (rest.length() && idx < 5) {
-      int comma = rest.indexOf(',');
-      String t = comma < 0 ? rest : rest.substring(0, comma);
-      a[idx++] = t.toInt();
-      rest = comma < 0 ? "" : rest.substring(comma + 1);
-    }
-    if (idx < 5) { Serial.println("PINS: 需要 5 个数字 mck,bck,ws,dout,din"); return; }
-    audioReady = false;
-    bool ok = i2sReconfig(a[0], a[1], a[2], a[3], a[4]);
-    audioReady = ok;
-    Serial.printf("PINS: %d,%d,%d,%d,%d -> %s\n", a[0], a[1], a[2], a[3], a[4], ok ? "ok" : "fail");
-    if (ok) { es8311Init(); micTest(2000); }
-    return;
-  }
-  if (cmd == "REGS") {
+  if (cmd.startsWith("REGW:")) {       // REGW:0D,FA 直接写寄存器
     audioBegin();
-    for (uint8_t r = 0x00; r <= 0x45; r += 8) {
-      Serial.printf("REGS %02X:", r);
-      for (uint8_t k = 0; k < 8 && r + k <= 0x45; k++) Serial.printf(" %02X", esRead(r + k));
-      Serial.println();
+    int comma = cmd.indexOf(',');
+    if (comma > 0) {
+      uint8_t reg = (uint8_t)strtol(cmd.substring(5, comma).c_str(), nullptr, 16);
+      uint8_t val = (uint8_t)strtol(cmd.substring(comma + 1).c_str(), nullptr, 16);
+      es8311::write(reg, val);
+      Serial.printf("reg%02X=0x%02X (读回 %02X)\n", reg, val, es8311::read(reg));
     }
     return;
   }
-  if (cmd == "PATEST") {
-    // 功放使能有的板子是高有效，有的是低有效。两段各 0.6 秒，听哪段有声。
-    audioBegin();
-    es8311Volume(90);
-    Serial.println("PATEST: A) PA=HIGH");
-    digitalWrite(PIN_PA_EN, HIGH);
-    playNote(880.0f, 700, 0.6f, 1.2f);
-    digitalWrite(PIN_PA_EN, LOW);
-    delay(700);
-    Serial.println("PATEST: B) PA=LOW");
-    digitalWrite(PIN_PA_EN, LOW);
-    playNote(880.0f, 700, 0.6f, 1.2f);
-    Serial.println("PATEST: done");
-    return;
-  }
-  if (cmd == "I2STEST") {
-    bool ok = audioI2sOnly();
-    Serial.printf("I2STEST: i2s=%d mck=%d bck=%d ws=%d dout=%d\n",
-                  ok, PIN_I2S_MCK, PIN_I2S_BCK, PIN_I2S_WS, PIN_I2S_DI);
-    if (ok) {
-      digitalWrite(PIN_PA_EN, HIGH);
-      int16_t buf[128];
-      for (int k = 0; k < 128; k++) buf[k] = (int16_t)(sinf(2 * PI * 1000 * k / 16000.0f) * 12000);
-      size_t w = 0;
-      for (int r = 0; r < 20; r++) i2s_write(I2S_NUM_0, buf, sizeof(buf), &w, 1000);
-      digitalWrite(PIN_PA_EN, LOW);
-      Serial.println("I2STEST: tone sent");
+  if (cmd == "I2CSCAN") {
+    Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+    int found = 0;
+    for (uint8_t a = 0x08; a < 0x78; a++) {
+      Wire.beginTransmission(a);
+      if (Wire.endTransmission() == 0) { Serial.printf("[i2c] 0x%02X\n", a); found++; }
     }
-    return;
-  }
-  if (cmd == "AUDB?") {
-    audioBegin();       // 之前没初始化就读书寄存器，读到的 0xFF 是"总线还没开"，不是 codec 不在
-    Serial.printf("AUDB: ready=%d stage=%d reg00=0x%02X reg01=0x%02X reg31=0x%02X reg32=0x%02X\n",
-                  audioReady ? 1 : 0, g_audioStage,
-                  esRead(0x00), esRead(0x01), esRead(0x31), esRead(0x32));
+    Serial.printf("[i2c] %d device(s)\n", found);
     return;
   }
 
@@ -415,7 +340,7 @@ void loop() {
     String id = g_chimeReq;
     g_chimeReq = "";
     audioBegin();
-    chimePlayPreset(3, id);
+    chimePlayPreset(3, id, app.chimeVol);
   }
 
   // 同步中断超过 5 秒就往后台报一条，排查不用再插串口
@@ -438,7 +363,7 @@ void loop() {
       if (app.chimeOn && lt.tm_min == 0 && lt.tm_sec < 4 && lastHour != lt.tm_hour) {
         lastHour = lt.tm_hour;
         audioBegin();
-        chimePlayPreset(lt.tm_hour, app.chimePreset);
+        chimePlayPreset(lt.tm_hour, app.chimePreset, app.chimeVol);
         render();
       } else if (lt.tm_min != 0) {
         lastHour = -1;

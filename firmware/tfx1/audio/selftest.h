@@ -1,0 +1,154 @@
+#pragma once
+/*
+ * 音频自检
+ *
+ * 目标：不开外壳、不接仪器，就能把"哪一层坏了"定位到具体一级。
+ * 分层验证，每级给 PASS/FAIL，最后一行给结论。
+ *
+ * 串口执行：AUDTEST
+ *
+ * 说明：声音本身没法自证（芯片没有数字回环），所以最后三级是"出声让你听"，
+ * 屏幕上会打印 STAGE 编号；你只需要回答"第几段有声音"。
+ */
+#include <Arduino.h>
+#include "audio_config.h"
+#include "es8311.h"
+#include "i2s_bus.h"
+#include "chime.h"
+
+namespace aud {
+
+inline int g_pass = 0;
+inline int g_total = 0;
+
+inline void verdict(const char *name, bool ok, const char *detail = "") {
+  g_total++;
+  if (ok) g_pass++;
+  Serial.printf("[%s] %-22s %s\n", ok ? "PASS" : "FAIL", name, detail);
+}
+
+// 单音（自检用），不走预设那套包络
+inline void tone(float f, uint16_t ms, float amp = 0.9f) {
+  if (!i2s_bus::g_ready) return;
+  const int total = AUDIO_RATE * ms / 1000;
+  int16_t buf[256];
+  for (int i = 0; i < total; i += 256) {
+    int n = (total - i) < 256 ? (total - i) : 256;
+    for (int k = 0; k < n; k++) {
+      float t = (float)(i + k) / AUDIO_RATE;
+      buf[k] = (int16_t)(sinf(2 * PI * f * t) * amp * 30000);
+    }
+    i2s_bus::writeMono(buf, n);
+  }
+}
+
+// 响 n 声：第几段响几声，人耳不用看表就能记住
+inline void beeps(int n, float f = 700.0f) {
+  for (int i = 0; i < n; i++) {
+    tone(f, 320, 0.95f);
+    delay(240);
+  }
+}
+
+inline void run() {
+  g_pass = 0;
+  g_total = 0;
+  Serial.println("\n===== AUDIO SELFTEST =====");
+
+  // 1. I2C：codec 在不在总线上
+  bool i2c = es8311::present(PIN_I2C_SDA, PIN_I2C_SCL);
+  char buf[48];
+  snprintf(buf, sizeof(buf), "addr=0x%02X sda=%d scl=%d", ES8311_ADDR, PIN_I2C_SDA, PIN_I2C_SCL);
+  verdict("I2C 应答", i2c, buf);
+  if (!i2c) {
+    Serial.println("结论：codec 不在总线上，先查供电/焊接，后面都不用测");
+    return;
+  }
+
+  // 2. 寄存器：初始化后逐项核对
+  es8311::begin(0xFB);
+  struct { uint8_t reg, want; const char *name; } checks[] = {
+    {0x00, 0x80, "CSM_ON(上电)"},
+    {0x01, 0x3F, "时钟全开"},
+    {0x02, 0x08, "pre_multi=2x"},
+    {0x04, 0x20, "dac_osr=0x20"},
+    {0x08, 0xFF, "LRCK 分频"},
+    {0x09, 0x0C, "SDPIN 16bit"},
+    {0x0A, 0x0C, "SDPOUT 16bit"},
+    {0x0D, 0xFB, "模拟+DAC 上电"},
+  };
+  int bad = 0;
+  for (auto &c : checks) {
+    uint8_t got = es8311::read(c.reg);
+    if (got != c.want) {
+      bad++;
+      snprintf(buf, sizeof(buf), "reg%02X 期望 %02X 实际 %02X", c.reg, c.want, got);
+      verdict(c.name, false, buf);
+    }
+  }
+  verdict("寄存器配置", bad == 0, bad ? "见上面逐项" : "8 项全部一致");
+
+  // 3. 静音位
+  uint8_t r31 = es8311::read(0x31);
+  snprintf(buf, sizeof(buf), "reg31=0x%02X（bit5/6 必须为 0）", r31);
+  verdict("DAC 静音位", (r31 & 0x60) == 0, buf);
+
+  // 4. I2S 安装
+  bool i2s = i2s_bus::begin();
+  snprintf(buf, sizeof(buf), "mck=%d bck=%d ws=%d tx=%d rx=%d",
+           PIN_I2S_MCK, PIN_I2S_BCK, PIN_I2S_WS, PIN_I2S_DO, PIN_I2S_DI);
+  verdict("I2S 驱动", i2s, buf);
+  if (!i2s) {
+    Serial.println("结论：I2S 装不起来，检查引脚是否被占用");
+    return;
+  }
+
+  // 5-6. 出声：每段响几声 = 第几段，人耳按"几声"回答即可
+  es8311::volume(100);
+  es8311::mute(false);
+  pinMode(PIN_PA_EN, OUTPUT);
+
+  Serial.println("下面依次响 1/2/3/4/5 声，请记住\"哪一段响了\"");
+  delay(600);
+
+  struct { uint8_t power; bool pa; int n; const char *label; } stages[] = {
+    {0xFB, true,  1, "B1 模拟上电=0xFB(全开) 功放=高"},
+    {0xFA, true,  2, "B2 模拟上电=0xFA(仅DAC) 功放=高"},
+    {0x01, true,  3, "B3 模拟上电=0x01(仅ADC) 功放=高"},
+    {0xFB, true,  4, "C1 回 0xFB，功放=高（复核）"},
+    {0xFB, false, 5, "C2 回 0xFB，功放=低（极性）"},
+  };
+  for (auto &st : stages) {
+    es8311::write(0x0D, st.power);
+    digitalWrite(PIN_PA_EN, st.pa ? HIGH : LOW);
+    delay(40);
+    Serial.printf("STAGE %d 声｜%s\n", st.n, st.label);
+    beeps(st.n);
+    delay(900);
+  }
+  digitalWrite(PIN_PA_EN, LOW);
+  es8311::write(0x0D, 0xFB);
+
+  // 7. 顺带看 ADC 是否还在出数据（能出说明时钟链路是通的）
+  es8311::write(0x0E, 0x02);
+  es8311::write(0x14, 0x1A);
+  es8311::write(0x17, 0xC8);
+  int16_t mic[256];
+  int got = i2s_bus::readMono(mic, 256, 200);
+  double ss = 0;
+  for (int i = 0; i < got; i++) ss += (double)mic[i] * mic[i];
+  int rms = got ? (int)sqrt(ss / got) : -1;
+  snprintf(buf, sizeof(buf), "读到 %d 点，rms=%d", got, rms);
+  Serial.printf("[INFO] %-22s %s\n", "ADC 回读", buf);   // 参考项，不计入通过率
+
+  Serial.printf("===== %d/%d PASS =====\n", g_pass, g_total);
+  if (g_pass == g_total) {
+    Serial.println("结论：电气链路全部通过。若仍无声，问题在 codec 之后的模拟部分");
+    Serial.println("      （功放 NS4150B / 喇叭 / 耦合电容），需硬件确认。");
+  } else {
+    Serial.println("结论：见上面 FAIL 项。");
+  }
+  Serial.println("请回答：第几声有响？（1/2/3/4/5，都没响就说\"全都没\"）\n");
+}
+
+}  // namespace aud
