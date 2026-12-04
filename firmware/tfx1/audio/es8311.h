@@ -57,10 +57,12 @@ inline void mute(bool on) {
 
 /*
  * 完整初始化。
- * analog_power 默认 0xFB = 0xFA(DAC 输出级) | 0x01(ADC 模拟)。
- * 只给 0xFA 时 ADC 读不到数据，只给 0x01 时 DAC 不出声。
+ * analog_power 实测：只有 0x01 / 0x03 能让模拟通路工作（ADC 有数据）；
+ * 0xFA / 0xFB / 0xF9 / 0xFD / 0xFF / 0x3D 都会让 ADC 输出全 0。
+ * 说明 REG0D 不是简单的位掩码，高位对这个板子的模拟供电是"关"。
+ * 默认回到 0x01（官方 esp-bsp 的值，也是唯一能让整条模拟通路活着的一组）。
  */
-inline void begin(uint8_t analog_power = 0xFB) {
+inline void begin(uint8_t analog_power = 0x01) {
   // 复位
   write(0x00, 0x1F);
   delay(20);

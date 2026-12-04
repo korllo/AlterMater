@@ -50,6 +50,38 @@ inline void beeps(int n, float f = 700.0f) {
   }
 }
 
+
+// 扫描 REG0D（模拟供电位），用 ADC 是否有数据作为"模拟通路是否活着"的判据。
+// ADC 能出数据 = 模拟偏置/参考真的起来了，此时 DAC 大概率也能输出。
+inline void powerScan() {
+  es8311::write(0x0E, 0x02);
+  es8311::write(0x14, 0x1A);
+  es8311::write(0x17, 0xC8);
+  es8311::mute(false);
+  es8311::volume(100);
+
+  const uint8_t cands[] = {0xFB, 0xFA, 0xF9, 0xFD, 0xFF, 0x03, 0x01, 0x3D};
+  int16_t mic[256];
+  Serial.println("\n-- 模拟上电扫描（ADC 有数据 = 模拟通路活着）--");
+  for (uint8_t v : cands) {
+    es8311::write(0x0D, v);
+    delay(120);
+    int got = i2s_bus::readMono(mic, 256, 300);
+    double ss = 0;
+    int peak = 0;
+    for (int i = 0; i < got; i++) {
+      ss += (double)mic[i] * mic[i];
+      if (abs(mic[i]) > peak) peak = abs(mic[i]);
+    }
+    int rms = got ? (int)sqrt(ss / got) : -1;
+    Serial.printf("  0x%02X -> %d 点  rms=%-5d peak=%-5d %s\n",
+                  v, got, rms, peak, rms > 0 ? "← 有数据" : "");
+  }
+  es8311::write(0x0D, 0x01);
+  es8311::write(0x0E, 0x02);
+  Serial.println("-- 扫描结束 --\n");
+}
+
 inline void run() {
   g_pass = 0;
   g_total = 0;
@@ -66,7 +98,7 @@ inline void run() {
   }
 
   // 2. 寄存器：初始化后逐项核对
-  es8311::begin(0xFB);
+  es8311::begin(0x01);
   struct { uint8_t reg, want; const char *name; } checks[] = {
     {0x00, 0x80, "CSM_ON(上电)"},
     {0x01, 0x3F, "时钟全开"},
@@ -75,7 +107,7 @@ inline void run() {
     {0x08, 0xFF, "LRCK 分频"},
     {0x09, 0x0C, "SDPIN 16bit"},
     {0x0A, 0x0C, "SDPOUT 16bit"},
-    {0x0D, 0xFB, "模拟+DAC 上电"},
+    {0x0D, 0x01, "模拟上电"},
   };
   int bad = 0;
   for (auto &c : checks) {
@@ -112,11 +144,11 @@ inline void run() {
   delay(600);
 
   struct { uint8_t power; bool pa; int n; const char *label; } stages[] = {
-    {0xFB, true,  1, "B1 模拟上电=0xFB(全开) 功放=高"},
-    {0xFA, true,  2, "B2 模拟上电=0xFA(仅DAC) 功放=高"},
-    {0x01, true,  3, "B3 模拟上电=0x01(仅ADC) 功放=高"},
-    {0xFB, true,  4, "C1 回 0xFB，功放=高（复核）"},
-    {0xFB, false, 5, "C2 回 0xFB，功放=低（极性）"},
+    {0x01, true,  1, "B1 模拟上电=0x01 功放=高"},
+    {0x03, true,  2, "B2 模拟上电=0x03 功放=高"},
+    {0xFA, true,  3, "B3 模拟上电=0xFA 功放=高"},
+    {0x01, true,  4, "C1 回 0x01，功放=高（复核）"},
+    {0x01, false, 5, "C2 回 0x01，功放=低（极性）"},
   };
   for (auto &st : stages) {
     es8311::write(0x0D, st.power);

@@ -137,6 +137,7 @@ void handleCommand(String cmd) {
   if (cmd == "REBOOT") { ESP.restart(); return; }
   // ---------- 音频（重构后只留这几条，其余归 selftest 里） ----------
   if (cmd == "AUDTEST") { audioSelfTest(); return; }
+  if (cmd == "ADSCAN") { if (audioBegin()) aud::powerScan(); return; }
   if (cmd == "AUDDBG") {
     audioBegin();
     Serial.printf("AUDDBG: ready=%d err=%s\n", audioReady ? 1 : 0, audioError);

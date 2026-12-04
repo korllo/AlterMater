@@ -36,7 +36,7 @@ inline bool audioBegin() {
     audioError = "i2s: 驱动安装失败";
     return false;
   }
-  es8311::begin(0xFB);
+  es8311::begin(0x01);
 
   pinMode(PIN_PA_EN, OUTPUT);
   digitalWrite(PIN_PA_EN, LOW);   // 平时关功放，只在出声时打开
