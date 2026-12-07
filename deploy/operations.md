@@ -50,3 +50,49 @@ python3 deploy/prepare_ota.py firmware/build/tfx1.ino.bin \
 核对候选清单中的大小、版本和 SHA-256。获得生产发布授权后，将同一镜像交给服务器上的同一个命令，令 `--output` 指向 `/opt/altermater/web/firmware`。该目录应由受信的发布人员写入。命令先落盘以 SHA-256 命名的镜像，再原子替换 `manifest.json`。重复发布相同字节可安全重试，降版或同版异包会中止。保留历史哈希文件供已经开始的下载完成。工具仅更新发布目录，设备更新由后台的授权控制流程单独发起。
 
 通过后台清单核对版本、大小和哈希后，在受控设备上验证新系统启动报告。设备通过预置信任根检查发布源 HTTPS 连接并核验目标 SHA-256。镜像尾部校验及清单哈希属于完整性校验，独立签名密钥与 Secure Boot 需另外配置。
+
+## 英文天气预警语音
+
+TF-X1 0.3.7 使用 8 kHz 无符号 8 位 PCM，新固件可用 16 kHz 单声道 G.711 μ-law。两种格式分别计算 SHA-256，沿用原有分块下载方式。后台通过 `prepare_alert(item, preview=False, wideband=True)` 请求宽带音频，默认返回旧格式。两档均可使用本地 Piper 美式英语女声。合成时会展开地区中的州缩写，留出句间停顿，过滤低频及超出目标采样带宽的成分，并根据有效语音响度和峰值调节增益。试听的首句为 “Alert preview”。
+
+### 安装 Piper 与 LJSpeech
+
+模型作者 Bryce Beattie 将 LJSpeech medium 权重标为 public domain。训练用 LJ Speech 录音和文本由资料发布方标为 public domain。Piper 推理程序使用 GPL-3.0。保存下载版本的模型卡、依赖清单与许可证，重新分发推理程序时按该程序许可证处理。[模型作者与许可](https://brycebeattie.com/files/tts/) · [LJ Speech 数据集](https://keithito.com/LJ-Speech-Dataset/) · [固定版本模型卡](https://huggingface.co/rhasspy/piper-voices/blob/b9110752e0ab85cfcf6fc4606b9a08df4c5c1c25/en/en_US/ljspeech/medium/MODEL_CARD) · [Piper 引擎及许可](https://github.com/OHF-Voice/piper1-gpl)
+
+以下版本组合已在 Ubuntu 26.04、x86-64、Python 3.14 上验证。将 `piper_dir` 设置为长期保存并可由 systemd 服务账号读取的绝对路径。安装新副本可重新创建 venv，复制已核验的权重和对应 JSON。
+
+```bash
+set -eu
+piper_dir=/path/to/persistent/piper
+mkdir -p "$piper_dir"
+cd "$piper_dir"
+python3 -m venv venv
+venv/bin/python -m pip install --index-url https://pypi.org/simple --only-binary=:all: \
+  piper-tts==1.4.2 onnxruntime==1.32.0 numpy==2.5.5 flatbuffers==25.12.19 \
+  packaging==26.4 pathvalidate==3.3.1 protobuf==7.36.2
+venv/bin/pip freeze >requirements.lock
+base=https://huggingface.co/rhasspy/piper-voices/resolve/b9110752e0ab85cfcf6fc4606b9a08df4c5c1c25/en/en_US/ljspeech/medium
+for file in en_US-ljspeech-medium.onnx en_US-ljspeech-medium.onnx.json MODEL_CARD; do
+  curl -fLsS --retry 3 -C - "$base/$file" -o "$file.part"
+  mv "$file.part" "$file"
+done
+cat >SHA256SUMS <<'EOF'
+6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22  en_US-ljspeech-medium.onnx
+141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860  en_US-ljspeech-medium.onnx.json
+EOF
+sha256sum --check SHA256SUMS
+ALTERMATER_PIPER_DIR="$piper_dir" python3 /path/to/release/tools/test_voice.py
+```
+
+现场验证过的模型、venv 和许可记录位于 `/home/lenovo/altermater-releases/voice-wifi-20261207-C0I1eT/piper`。通过 `sudo systemctl edit altermater.service` 配置这个独立路径。
+
+```ini
+[Service]
+Environment=ALTERMATER_PIPER_DIR=/home/lenovo/altermater-releases/voice-wifi-20261207-C0I1eT/piper
+```
+
+在发布窗口执行 `systemctl daemon-reload` 和 `systemctl restart altermater.service` 以使用新配置。服务每次遇到新语句时会启动短期推理进程，使用两个 CPU 推理线程。推理和缓存读取均离线运行。省略 `ALTERMATER_PIPER_DIR` 时使用系统 eSpeak NG 1.52+ 的 en-us 声音，Debian/Ubuntu 的依赖为 `libespeak-ng1` 和 `espeak-ng-data`。安装预检会试合成一句 eSpeak 英文。已配置的 Piper 出错时，调用方收到合成失败，可保留屏幕告警并稍后重试。
+
+### 缓存与热备
+
+音频位于状态目录的 `voice-cache/alerts.sqlite3`，最多保留 128 条，每条最长 60 秒。8 kHz 和 16 kHz 两档上限分别为 480,000 字节、960,000 字节。每次准备完成的音频至少保留 15 分钟，覆盖 10 分钟预警命令和 90 秒试听命令的有效期。更新前已下发的哈希仍可读取已有音频。备份分别对正式、演示两个缓存做 SQLite 在线快照，恢复到相同的状态目录结构。缺少语音缓存的早期同格式归档也可以正常恢复。

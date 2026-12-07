@@ -851,6 +851,48 @@ inline void uiBegin() {
   uiReady = true;
 }
 
+inline void drawWifiBoot() {
+  tft.fillScreen(C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(TFT_WHITE, C_BG);
+  tft.drawString("TF-X1", 120, 66, 4);
+  tft.drawString("Connecting to Wi-Fi", 120, 120, 2);
+  tft.setTextColor(C_ACC, C_BG);
+  tft.drawString("Hold touch 3s for Wi-Fi setup", 120, 183, 2);
+}
+
+inline void drawWifiSetup() {
+  // Built-in GLCD font has a fixed six-pixel advance. At scale 3 the
+  // twelve-character password occupies 216 of the panel's 240 pixels.
+  tft.fillScreen(TFT_BLACK);
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextFont(1);
+  tft.setTextSize(2);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.drawString("Wi-Fi setup", 12, 12, 1);
+  tft.setTextSize(1);
+  tft.drawString("1. Join this network on your phone", 12, 45, 1);
+  tft.setTextSize(3);
+  tft.drawString(g_apSsid, 12, 62, 1);
+  tft.setTextSize(2);
+  tft.drawString("Hotspot password", 12, 102, 1);
+  tft.setTextColor(TFT_YELLOW, TFT_BLACK);
+  tft.setTextSize(3);
+  tft.drawString(g_apPassword, 12, 127, 1);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.setTextSize(1);
+  tft.drawString("2. Open in your phone browser", 12, 169, 1);
+  tft.setTextSize(2);
+  tft.drawString("http://" + WiFi.softAPIP().toString(), 12, 185, 1);
+  const char *status = "Hold touch 3s to cancel";
+  if (setupPhase == SetupPhase::Testing) status = "Testing home Wi-Fi...";
+  if (setupPhase == SetupPhase::Failed) status = "Try again on your phone";
+  if (setupPhase == SetupPhase::Joined) status = "Saved. Restarting...";
+  if (setupPhase == SetupPhase::Cancel) status = "Returning to device...";
+  tft.setTextSize(1);
+  tft.drawString(status, 12, 220, 1);
+}
+
 inline void drawClockFace() {
   struct tm lt;
   localTm(lt);
@@ -865,7 +907,7 @@ inline void drawClockFace() {
 
 inline void render(bool animate = true) {
   AppGuard lk;   // 与网络任务共享 app 状态
-  if (!uiReady) return;
+  if (g_portalActive || !uiReady) return;
   unsigned long _rt0 = millis();
 
   static String lastKey;

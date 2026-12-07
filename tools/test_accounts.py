@@ -136,6 +136,49 @@ class AccountTests(unittest.TestCase):
         self.assertIsNone(alerts.target(store.current()))
         self.assertEqual(store.current()["alert_status"]["state"], "outside")
 
+    def test_english_preview_and_device_result(self):
+        import hashlib
+        import time
+        from unittest.mock import patch
+        from core import store, voice
+        _, buyer = self.account("customer", "english-alerts")
+        _, owner = self.account("owner", "english-admin")
+        mac = "02:00:00:00:00:53"
+        self.db.touch_device(mac, "fixture")
+        pair, _ = self.request("GET", "device/bindcode?mac=" + mac, owner)
+        self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+        store.select_device(mac)
+        s = store.current()
+        s["alert_item"] = {"id": "fixture", "event": "Flood Warning", "area": "Jackson, AR"}
+        s["device"]["last_seen"] = time.time()
+        endpoint = "admin/alert/preview?mac=" + mac
+        self.request("POST", endpoint, buyer, {}, status=409)
+        poll = "device/sync?mac=" + mac + "&cap=ack1&speech=1&voice16=1"
+        self.request("GET", poll)
+        payload = bytes(range(256)) * 80
+        digest = hashlib.sha256(payload).hexdigest()
+        with patch.object(voice, "_synthesize", return_value=payload) as engine:
+            queued, _ = self.request("POST", endpoint, buyer, {})
+            self.assertTrue(engine.call_args.kwargs["wideband"])
+        sync, _ = self.request("GET", poll)
+        self.assertEqual(sync["cmd"], ["VOICE16:" + digest])
+        self.assertEqual(sync["cmd_id"], queued["id"])
+        data = bytearray()
+        while len(data) < len(payload):
+            conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
+            try:
+                conn.request("GET", f"/api/v1/device/voice/{digest}?offset={len(data)}")
+                reply = conn.getresponse()
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(int(reply.getheader("X-Voice-Size")), len(payload))
+                data.extend(reply.read())
+            finally:
+                conn.close()
+        self.assertEqual(bytes(data), payload)
+        self.request("GET", poll + "&ack=" + queued["id"] + "&speech_result=dynamic_ok&speech_id=" + queued["id"])
+        self.assertFalse(s["cmd"])
+        self.assertEqual(s["device"]["diag"]["speech_result"], "dynamic_ok")
+
     def test_sessions_and_account_fields(self):
         _, owner = self.account("owner", "sessions-admin")
         aid, buyer = self.account("customer", "sessions-customer")

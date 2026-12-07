@@ -9,6 +9,12 @@ PORT=18910
 
 [ -f "$SRC/backend/server.py" ] || { echo "找不到 $SRC/backend/server.py"; exit 1; }
 
+# Check the native renderer and English voice before modifying the application.
+if ! python3 "$SRC/backend/core/voice.py" --worker <<< 'Alert preview.' >/dev/null; then
+  echo 'Install eSpeak NG 1.52+ (libespeak-ng1 and espeak-ng-data) for offline alert speech.' >&2
+  exit 1
+fi
+
 echo "== 1/5 同步代码到 $APP_DIR =="
 install -d -o lenovo -g lenovo "$APP_DIR"
 install -d -o lenovo -g lenovo "$APP_DIR/data" "$APP_DIR/core"

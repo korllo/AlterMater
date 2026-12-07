@@ -35,7 +35,7 @@ MERCHANT_READ = {
 }
 CUSTOMER_CONTROLS = {
     "page", "face", "patch", "todos", "timer", "alarm", "locale", "timezone",
-    "location", "geo/detect", "weather/refresh", "chime", "alert/refresh", "alert/region",
+    "location", "geo/detect", "weather/refresh", "chime", "alert/refresh", "alert/region", "alert/preview",
     "market/watchlist", "market/range", "command",
 }
 

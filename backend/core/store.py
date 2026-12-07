@@ -79,10 +79,12 @@ DEFAULT_STATE = {
     "market": {"symbols": [], "updated": 0, "range": "1D"},
     "alarm_active": None,
     "device": {"mac": "", "fw": "", "last_seen": 0, "rssi": 0},
+    "alert_announced": [],
+    "alert_item": None,
     "alert_region": {"mode": "auto"},
     "alert_status": {"state": "pending", "checked": 0},
     "alert": None,          # 当前最严重的灾害预警（NWS）
-    "chime": {"enabled": False, "volume": 60, "preset": "westminster"},   # 整点报时，默认关闭
+    "chime": {"enabled": False, "volume": 60, "preset": "westminster", "mode": "voice"},   # 整点报时，默认关闭
     "cmd": [],
 }
 
@@ -202,8 +204,12 @@ def save():
         os.replace(tmp, path)
 
 
-def enqueue(command):
+def enqueue(command, *, expires=0, alert_id=None):
     item = {"id": str(uuid.uuid4()), "command": command}
+    if expires:
+        item["expires"] = expires
+    if alert_id:
+        item["alert_id"] = alert_id
     current()["cmd"].append(item)
     return item["id"]
 
@@ -248,11 +254,14 @@ def tick_timers():
     dirty = False
     for t in current()["timers"]:
         if t.get("running") and t.get("started_at"):
-            left = t.get("remain_sec", 0) - (now - t["started_at"])
+            deadline = t["started_at"] + t.get("remain_sec", 0)
+            left = deadline - now
             if left <= 0:
                 t["remain_sec"] = t["live_remain"] = 0
                 t["running"] = False
                 t.pop("started_at", None)
+                if current()["device"].get("speech") and now - deadline < 120:
+                    enqueue("TIMER:done", expires=deadline + 120)
                 dirty = True
                 log_event({"type": "timer_done", "id": t.get("id"), "label": t.get("label")})
             else:
@@ -286,7 +295,7 @@ def check_alarms():
             continue
         a["last_fire"] = today
         current()["alarm_active"] = {"label": a.get("label") or "", "time": hhmm, "ts": now_ts()}
-        enqueue("BEEP:once")
+        enqueue("BEEP:once", expires=now_ts() + 120)
         log_event({"type": "alarm", "time": hhmm, "label": a.get("label")})
         fired = True
         break
@@ -338,8 +347,15 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
     tick_timers()
     # 有排队命令就必须发整包：否则 rev 相同会被 early-return 掉，命令永远送不出去
     queue = current()["cmd"]
-    if acknowledged and queue and ack and ack == queue[0]["id"]:
-        queue.pop(0)
+    new_queue = [q for q in queue if not (
+        (q.get("expires") and q["expires"] <= now_ts()) or
+        (not current()["device"].get("speech") and
+         q["command"].startswith(("VOICE:", "VOICE16:", "ALERT:", "TIMER:"))) or
+        (not current()["device"].get("voice16") and q["command"].startswith("VOICE16:")))]
+    if acknowledged and new_queue and ack == new_queue[0]["id"]:
+        new_queue.pop(0)
+    if len(new_queue) != len(queue):
+        queue[:] = new_queue
         save()
     # Legacy clients cannot acknowledge delivery. Send one command per poll.
     pending = queue[:1]

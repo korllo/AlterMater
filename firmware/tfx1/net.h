@@ -5,6 +5,9 @@
 #pragma once
 
 #include <WiFi.h>
+#include <DNSServer.h>
+#include <esp_wifi.h>
+#include <atomic>
 #include <WiFiClientSecure.h>
 #include <Update.h>
 #include <WebServer.h>
@@ -19,6 +22,7 @@
 #include "device_policy.h"
 #include "sync_policy.h"
 #include <mbedtls/sha256.h>
+#include <esp_heap_caps.h>
 
 // Arduino-ESP32 2.x links the IDF root certificate bundle in libmbedtls.
 // setCACertBundle updates library-global state: configure all clients before
@@ -57,8 +61,10 @@ inline WiFiClientSecure &tlsClientLong() { static DeviceTLSClient c; return c; }
 inline WiFiClientSecure &tlsClientShort() { static DeviceTLSClient c; return c; }
 inline WiFiClientSecure &tlsClientEvent() { static DeviceTLSClient c; return c; }
 
+inline WiFiClientSecure &tlsClientSpeech() { static DeviceTLSClient c; return c; }
+
 inline void setupTLS() {
-  WiFiClientSecure *clients[] = {&tlsClientLong(), &tlsClientShort(), &tlsClientEvent()};
+  WiFiClientSecure *clients[] = {&tlsClientLong(), &tlsClientShort(), &tlsClientEvent(), &tlsClientSpeech()};
   for (auto *client : clients) {
     client->setCACertBundle(caBundle);
     client->setHandshakeTimeout(8);
@@ -157,6 +163,7 @@ struct AppState {
   int alertCount = 0;
   // 整点报时
   bool chimeOn = false;
+  bool voiceMode = true;
   int chimeVol = 60;
   String chimePreset = "westminster";   // 报时音色，见 audio.h
   bool localeEn = false;
@@ -185,6 +192,7 @@ struct AppState {
   unsigned long lastRenderMs = 0;
   unsigned long renderCount = 0;
   String renderPage = "";
+  String speechResult, speechId, speechSha;
 };
 
 static DeviceConfig cfg;
@@ -206,8 +214,84 @@ inline bool persistAck(const String &id) {
   return true;
 }
 
-inline void finishAudioRequest(const char *id, bool ok) {
+inline bool fetchSpeechClip(const char *digest, speech::Format format, uint8_t *&pcm, size_t &bytes) {
+  if (!speech::digestId(digest) || g_portalActive || g_updating || WiFi.status() != WL_CONNECTED)
+    return false;
+  String url;
+  { AppGuard lk; url = cfg.backend + "/device/voice/" + digest; }
+  const bool tls = url.startsWith("https://");
+  if (!tls && !url.startsWith("http://")) return false;
+  String path = url.substring(url.indexOf('/', url.indexOf("://") + 3));
+  WiFiClient plain;
+  WiFiClient &client = tls ? static_cast<WiFiClient &>(tlsClientSpeech()) : plain;
+  client.stop();
+  HTTPClient http;
+  http.setReuse(true);
+  http.setConnectTimeout(3500);
+  http.setTimeout(4000);
+  if (!http.begin(client, url)) return false;
+  const char *headers[] = {"X-Voice-Size"};
+  http.collectHeaders(headers, 1);
+
+  unsigned long started = millis();
+  int total = 0;
+  size_t offset = 0;
+  uint8_t *data = nullptr;
+  bool complete = false;
+  do {
+    if (g_portalActive || g_updating || millis() - started > 75000 ||
+        !http.setURL(path + "?offset=" + String(offset)) || http.GET() != 200) break;
+    String sizeText = http.header("X-Voice-Size");
+    int declared = sizeText.toInt(), count = http.getSize();
+    if (String(declared) != sizeText || !speech::validChunk(format, declared, total, offset, count)) break;
+    if (!data) {
+      total = declared;
+      data = (uint8_t *)heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (!data) break;
+    }
+    size_t end = offset + count;
+    unsigned long progress = millis();
+    while (offset < end && millis() - progress < 4000 && millis() - started < 75000 &&
+           !g_portalActive && !g_updating) {
+      int available = client.available();
+      if (available <= 0) {
+        if (!client.connected()) break;
+        delay(2);
+        continue;
+      }
+      int n = client.read(data + offset, min((size_t)available, end - offset));
+      if (n <= 0) break;
+      offset += n;
+      progress = millis();
+    }
+    if (offset != end) break;
+    complete = offset == (size_t)total;
+  } while (!complete);
+  http.end();
+  client.stop();
+  if (complete) {
+    uint8_t hash[32];
+    if (!mbedtls_sha256_ret(data, total, hash, 0)) {
+      char hex[65];
+      for (int i = 0; i < 32; ++i) snprintf(hex + 2*i, 3, "%02x", hash[i]);
+      if (strcmp(hex, digest) == 0) {
+        pcm = data;
+        bytes = total;
+        return true;
+      }
+    }
+  }
+  free(data);
+  return false;
+}
+
+inline void finishAudioRequest(const AudioRequest &job, const char *result, bool ok) {
   AppGuard lk;
+  const char *id = job.commandId;
+  app.speechResult = result;
+  app.speechId = id;
+  app.speechSha = job.digest;
+  if (Serial) Serial.printf("SPEECH:%s,id=%s,sha=%s\n", result, id, job.digest);
   if (!ok) LOGF("[audio] %s\n", audioError);
   if (!*id) return;
   if (ok) {
@@ -264,33 +348,73 @@ inline const char* MON_NAME(int m) {
   return v ? v : "";
 }
 
-static const char PORTAL_HTML[] PROGMEM = R"HTML(
-<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TF-X1 Setup</title><style>
-body{background:#0b0f14;color:#e6edf3;font-family:-apple-system,"Microsoft YaHei",sans-serif;padding:24px}
-h2{font-size:18px;margin:0 0 18px}
-label{display:block;font-size:13px;color:#8b949e;margin:14px 0 6px}
-input{width:100%;padding:10px;border-radius:8px;border:1px solid #2a3140;background:#161b22;color:#e6edf3;font-size:15px;box-sizing:border-box}
-button{width:100%;margin-top:22px;padding:12px;border-radius:8px;border:none;background:#39d0a8;color:#04150f;font-size:15px;font-weight:600}
-.tip{font-size:12px;color:#5c6673;margin-top:16px;line-height:1.7}
-</style></head><body>
-<h2>TF-X1 WiFi Setup</h2>
-<form action="/save" method="post">
-  <label>WiFi SSID (2.4G only)</label><input name="ssid" value="%SSID%">
-  <label>Password</label><input name="pass" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password">
-  <label>Backend URL</label><input name="backend" value="%BACKEND%">
-  <button type="submit">Save &amp; Reboot</button>
-</form>
-<div class="tip">Backend looks like http://192.168.3.97:8080/api/v1</div>
-</body></html>
-)HTML";
+// Phone setup is served entirely by the screen, including captive DNS.
+static DNSServer setupDNS;
+enum class SetupPhase { Ready, Testing, Failed, Joined, Cancel };
+static SetupPhase setupPhase = SetupPhase::Ready;
+inline const char *setupPhaseName() {
+  switch (setupPhase) {
+    case SetupPhase::Ready:   return "READY";
+    case SetupPhase::Testing: return "TESTING";
+    case SetupPhase::Failed:  return "FAILED";
+    case SetupPhase::Joined:  return "JOINED";
+    case SetupPhase::Cancel:  return "CANCEL";
+  }
+  return "UNKNOWN";
+}
+static String setupSsid, setupPass, setupMessage, setupToken;
+static unsigned long setupSince, setupRetryAt;
+static bool suppressAutoSetup = false;
+static std::atomic<uint32_t> stationIpGeneration{0};
+static uint32_t testedGeneration = 0;
+static bool candidateStarted = false;
+
+inline String setupRandom(unsigned length) {
+  static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  String out;
+  out.reserve(length);
+  while (length--) out += alphabet[esp_random() & 31];
+  return out;
+}
+
+inline bool legacyLanBackend(const String &url) {
+  int scheme = url.indexOf("://");
+  if (scheme < 0) return false;
+  String host = url.substring(scheme + 3);
+  int slash = host.indexOf('/');
+  if (slash >= 0) host.remove(slash);
+  int port = host.indexOf(':');
+  if (port >= 0) host.remove(port);
+  host.toLowerCase();
+  IPAddress ip;
+  if (!ip.fromString(host)) return host == "localhost" || host.endsWith(".local") || host.indexOf('.') < 0;
+  return ip[0] == 10 || ip[0] == 127 || (ip[0] == 192 && ip[1] == 168) ||
+         (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) || (ip[0] == 169 && ip[1] == 254);
+}
+
+inline bool writeNetworkProfile(Preferences &nvs, const DeviceConfig &profile) {
+  StaticJsonDocument<1024> record;
+  record["ssid"] = profile.ssid;
+  record["pass"] = profile.pass;
+  record["backend"] = profile.backend;
+  String json;
+  if (record.overflowed() || !serializeJson(record, json)) return false;
+  return nvs.putString("netProfile", json) == json.length();
+}
 
 inline void loadConfig() {
   prefs.begin("tfx1", false);
-  cfg.ssid = prefs.getString("ssid", "");
-  cfg.pass = prefs.getString("pass", "");
-  cfg.backend = prefs.getString("backend", BACKEND_DEFAULT);
+  StaticJsonDocument<1024> record;
+  if (!deserializeJson(record, prefs.getString("netProfile", "")) &&
+      record["ssid"].is<const char *>() && record["pass"].is<const char *>()) {
+    cfg.ssid = record["ssid"].as<String>();
+    cfg.pass = record["pass"].as<String>();
+    cfg.backend = record["backend"] | BACKEND_DEFAULT;
+  } else {
+    cfg.ssid = prefs.getString("ssid", "");
+    cfg.pass = prefs.getString("pass", "");
+    cfg.backend = prefs.getString("backend", BACKEND_DEFAULT);
+  }
   app.brightness = prefs.getInt("bright", 60);
   app.volume = prefs.getInt("vol", 50);
   g_ack = prefs.getString("cmdAck", "");
@@ -300,108 +424,291 @@ inline void loadConfig() {
 
 inline void saveConfig() {
   prefs.begin("tfx1", false);
-  prefs.putString("ssid", cfg.ssid);
-  prefs.putString("pass", cfg.pass);
-  prefs.putString("backend", cfg.backend);
+  if (prefs.isKey("netProfile")) writeNetworkProfile(prefs, cfg);
+  else prefs.putString("backend", cfg.backend);
   prefs.putInt("bright", app.brightness);
   prefs.putInt("vol", app.volume);
   prefs.end();
 }
 
-// ---------------- 配网 ----------------
 inline String htmlValue(String value) {
-  value.replace("&", "&amp;");
-  value.replace("<", "&lt;");
-  value.replace(">", "&gt;");
-  value.replace("\"", "&quot;");
+  value.replace("&", "&amp;"); value.replace("<", "&lt;");
+  value.replace(">", "&gt;"); value.replace("\"", "&quot;");
   return value;
 }
 
-inline String portalPage() {
-  String html = FPSTR(PORTAL_HTML);
-  html.replace("%SSID%", htmlValue(cfg.ssid));
-  html.replace("%BACKEND%", htmlValue(cfg.backend));
-  return html;
-}
+static const char SETUP_HEAD[] PROGMEM = R"HTML(<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TF-X1 · Wi-Fi 配网</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#17272c;font:16px/1.55 system-ui,sans-serif}main{max-width:30rem;margin:auto;padding:32px 20px}
+h1{font-size:26px;margin:0 0 4px}p{margin:8px 0 18px}label{display:block;margin-top:16px;font-weight:600}input,select,button{width:100%;font:inherit;padding:11px;border:1px solid #839598;border-radius:8px;background:white;color:inherit}button{margin-top:16px;background:#105950;color:white;border:0;font-weight:600}button.quiet{background:white;color:#105950;border:1px solid #839598}
+small{color:#425457}p[role=status]{padding:12px;background:#fff;border-left:3px solid #14776b}
+</style></head><body><main><h1>连接家庭 Wi-Fi</h1>)HTML";
 
-inline void startPortal(bool retrySavedWiFi = false) {
-  if (g_portalActive) return;
-  g_portalActive = true;
-  g_retrySavedWiFi = retrySavedWiFi;
-  WiFi.mode(retrySavedWiFi ? WIFI_AP_STA : WIFI_AP);
-  g_apSsid = String(DEVICE_NAME) + "-" + String((uint32_t)(ESP.getEfuseMac() & 0xFFFF), HEX);
-  static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  g_apPassword = "";
-  for (int i = 0; i < 12; ++i) g_apPassword += alphabet[esp_random() & 31];
-  WiFi.softAP(g_apSsid.c_str(), g_apPassword.c_str());
-
-  static bool routesInstalled = false;
-  if (routesInstalled) { portal.begin(); return; }
-  routesInstalled = true;
-  portal.on("/", HTTP_GET, []() {
-    if (portal.client().localIP() != WiFi.softAPIP()) { portal.send(403); return; }
-    portal.send(200, "text/html; charset=utf-8", portalPage());
-  });
-  portal.on("/save", HTTP_POST, []() {
-    if (portal.client().localIP() != WiFi.softAPIP()) { portal.send(403); return; }
-    AppGuard lk;
-    bool sameNetwork = cfg.ssid == portal.arg("ssid");
-    cfg.ssid = portal.arg("ssid");
-    if (!sameNetwork || portal.arg("pass").length()) cfg.pass = portal.arg("pass");
-    if (portal.hasArg("backend")) cfg.backend = portal.arg("backend");
-    saveConfig();
-    portal.send(200, "text/html; charset=utf-8",
-                "<meta charset='utf-8'><body style='background:#0b0f14;color:#e6edf3;font-family:sans-serif;padding:40px'>"
-                "<h2>Saved, rebooting...</h2></body>");
-    delay(1200);
-    ESP.restart();
-  });
-  portal.begin();
-}
-
-inline bool connectWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
-  // 路由器自带 DNS 解析境外域名常常 2-5 秒甚至卡死，指定公共 DNS 并缩短重试
-  IPAddress dns1(223, 5, 5, 5);      // AliDNS
-  IPAddress dns2(119, 29, 29, 29);   // DNSPod
-  WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE, dns1, dns2);
-  if (cfg.ssid.isEmpty()) WiFi.begin();  // recover SDK-saved networks on upgrade
-  else WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
-  unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_TIMEOUT_MS) {
-    delay(200);
-    Serial.print(".");
+inline void sendSetupPage() {
+  String page = FPSTR(SETUP_HEAD);
+  if (setupPhase == SetupPhase::Testing || setupPhase == SetupPhase::Joined || setupPhase == SetupPhase::Cancel) {
+    page += "<p role=status>" + htmlValue(setupMessage) + "</p>";
+    if (setupPhase == SetupPhase::Testing) page += "<script>setTimeout(()=>location.replace('/'),1800)</script><noscript><a href='/'>刷新连接状态</a></noscript>";
+  } else {
+    page += "<p>选择 2.4 GHz 网络。手机提示热点无互联网时，请保持连接。</p>";
+    if (setupMessage.length()) page += "<p role=status>" + htmlValue(setupMessage) + "</p>";
+    page += R"HTML(<form method="post" action="/save"><label for="network">可用网络</label>
+<select id="network" name="network"><option value="">手动输入或隐藏网络</option></select>
+<small id="scan">正在扫描附近的 Wi-Fi…</small>
+<label for="ssid">手动输入网络名称</label><input id="ssid" name="ssid" maxlength="32" autocapitalize="off" spellcheck="false">
+<label for="pass">Wi-Fi 密码</label><input id="pass" name="pass" type="password" maxlength="64" autocomplete="new-password">
+<small>开放网络请留空。只有连接成功后才会保存。</small>)HTML";
+    page += "<input type=hidden name=token value=\"" + setupToken + "\"><button>测试并保存</button></form>";
+    page += R"HTML(<script>
+const pick=document.querySelector('#network'), manual=document.querySelector('#ssid'), note=document.querySelector('#scan');
+pick.onchange=()=>{ manual.disabled=!!pick.value; if(pick.value) manual.value=''; };
+async function networks(){try{let r=await fetch('/networks',{cache:'no-store'}), d=await r.json();
+if(d.busy){setTimeout(networks,900);return}
+for(const n of d.names)pick.add(new Option(n,n));
+note.textContent=d.names.length?'找不到时可手动输入。':'未发现网络，可手动输入名称。';
+}catch(e){note.textContent='扫描未完成，可手动输入名称。'}}networks();
+</script>)HTML";
   }
-  LOGLN();
-  if (WiFi.status() != WL_CONNECTED) return false;
-  Serial.print("IP: ");
-  LOGLN(WiFi.localIP());
-  // 只对时，不加本地偏移——偏移由后台下发，换算在渲染层做
-  configTime(0, 0, NTP_SERVER1, NTP_SERVER2);
+  if (setupPhase != SetupPhase::Joined && setupPhase != SetupPhase::Cancel)
+    page += "<form method=post action=/cancel><input type=hidden name=token value=\"" + setupToken +
+            "\"><button class=quiet>取消并返回设备</button></form>";
+  page += "</main></body></html>";
+  portal.send(200, "text/html; charset=utf-8", page);
+}
+
+inline bool setupRequest(bool writing = false) {
+  portal.sendHeader("Cache-Control", "no-store");
+  portal.sendHeader("Referrer-Policy", "no-referrer");
+  if (portal.client().localIP() != WiFi.softAPIP() ||
+      (writing && (portal.hostHeader() != WiFi.softAPIP().toString() &&
+                   portal.hostHeader() != WiFi.softAPIP().toString() + ":80")) ||
+      (writing && portal.arg("token") != setupToken)) {
+    portal.send(403, "text/plain", "Open the setup address on the device.");
+    return false;
+  }
   return true;
 }
 
-inline void servePortalLoop() {
-  if (!g_portalActive) return;
-  portal.handleClient();
-  // During initial association failure keep provisioning available while
-  // periodically trying the saved network. A manually opened portal stays open.
-  if (!g_retrySavedWiFi) return;
-  static unsigned long lastTry = 0;
-  if (WiFi.status() == WL_CONNECTED) {
-    portal.stop();
-    WiFi.softAPdisconnect(true);
+inline void beginSavedNetwork() {
+  if (cfg.ssid.length()) WiFi.begin(cfg.ssid.c_str(), cfg.pass.length() ? cfg.pass.c_str() : nullptr);
+  else WiFi.disconnect(false, false);
+}
+
+inline void startPortal(bool retrySavedWiFi = false) {
+  if (g_portalActive || g_updating) return;
+  g_portalActive = true;
+  WiFi.mode(WIFI_AP_STA);
+  // Refuse trials if the SDK cannot keep candidate credentials out of flash.
+  if (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) {
     WiFi.mode(WIFI_STA);
-    configTime(0, 0, NTP_SERVER1, NTP_SERVER2);
     g_portalActive = false;
-    g_apPassword = "";
-    AppGuard lk;
-    g_needRender = true;
-  } else if (millis() - lastTry >= 10000UL) {
-    lastTry = millis();
-    WiFi.reconnect();
+    return;
+  }
+  WiFi.setAutoReconnect(false);
+  g_apSsid = String(DEVICE_NAME) + "-" + String((uint32_t)(ESP.getEfuseMac() & 0xFFFF), HEX);
+  g_apPassword = setupRandom(12);
+  if (!WiFi.softAP(g_apSsid.c_str(), g_apPassword.c_str())) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    g_portalActive = false;
+    return;
+  }
+  g_retrySavedWiFi = retrySavedWiFi;
+  setupSince = setupRetryAt = millis();
+  setupPhase = SetupPhase::Ready;
+  setupToken = setupRandom(24);
+  setupMessage = "";
+  setupDNS.start(53, "*", WiFi.softAPIP());
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true);
+
+  static bool routesInstalled = false;
+  if (!routesInstalled) {
+    routesInstalled = true;
+    portal.on("/", HTTP_GET, []() {
+      if (!setupRequest()) return;
+      if (portal.hostHeader() != WiFi.softAPIP().toString() && portal.hostHeader() != WiFi.softAPIP().toString() + ":80") {
+        portal.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/");
+        portal.send(302);
+        return;
+      }
+      g_retrySavedWiFi = false;
+      sendSetupPage();
+    });
+    portal.on("/networks", HTTP_GET, []() {
+      if (!setupRequest()) return;
+      DynamicJsonDocument doc(4096);
+      int found = WiFi.scanComplete();
+      doc["busy"] = found == WIFI_SCAN_RUNNING;
+      JsonArray names = doc.createNestedArray("names");
+      for (int i = 0; i < found && names.size() < 40; ++i) {
+        String ssid = WiFi.SSID(i);
+        if (!ssid.length()) continue;
+        bool seen = false;
+        for (JsonVariant name : names) if (ssid == name.as<const char *>()) { seen = true; break; }
+        if (!seen) names.add(ssid);
+      }
+      String body;
+      serializeJson(doc, body);
+      portal.send(200, "application/json", body);
+    });
+    portal.on("/save", HTTP_POST, []() {
+      if (!setupRequest(true)) return;
+      if (setupPhase == SetupPhase::Ready || setupPhase == SetupPhase::Failed) {
+        setupSsid = portal.arg("network");
+        if (!setupSsid.length()) setupSsid = portal.arg("ssid");
+        setupPass = portal.arg("pass");
+        bool validPsk = true;
+        if (setupPass.length() == 64) {
+          for (size_t i = 0; i < 64; ++i)
+            if (!isxdigit(static_cast<unsigned char>(setupPass[i]))) { validPsk = false; break; }
+        }
+        if (!validPsk || !setupSsid.length() || setupSsid.length() > 32 || setupPass.length() > 64 ||
+            (setupPass.length() && setupPass.length() < 8)) {
+          setupPass = "";
+          setupPhase = SetupPhase::Failed;
+          setupMessage = "网络名称须为 1–32 字节。加密网络密码须为 8–63 个字符或 64 位十六进制密钥。";
+        } else {
+          esp_wifi_scan_stop();
+          WiFi.scanDelete();
+          WiFi.disconnect(false, false);
+          candidateStarted = false;
+          g_retrySavedWiFi = false;
+          setupSince = millis();
+          setupPhase = SetupPhase::Testing;
+          setupMessage = "正在验证 Wi-Fi 并等待路由器分配地址，最多约 25 秒。如果热点短暂断开，请重新连接后刷新。";
+        }
+      }
+      portal.sendHeader("Location", "/");
+      portal.send(303);
+    });
+    portal.on("/cancel", HTTP_POST, []() {
+      if (!setupRequest(true)) return;
+      if (setupPhase != SetupPhase::Joined) {
+        setupPhase = SetupPhase::Cancel;
+        setupSince = millis();
+        setupMessage = "已取消，设备将返回原有网络设置。";
+      }
+      sendSetupPage();
+    });
+    portal.onNotFound([]() {
+      if (!setupRequest()) return;
+      portal.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/");
+      portal.send(302);
+    });
+  }
+  portal.begin();
+}
+
+inline void startNetworkClock() {
+  // SNTP runs asynchronously; TLS clients reject handshakes until UTC is usable.
+  configTime(0, 0, NTP_SERVER2, "pool.ntp.org", "time.cloudflare.com");
+}
+
+inline bool connectWiFi() {
+  WiFi.onEvent([](WiFiEvent_t) { ++stationIpGeneration; }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+  WiFi.mode(WIFI_STA);
+  // Recover an older SDK-only profile before placing all trial Wi-Fi settings in RAM.
+  if (!cfg.ssid.length()) {
+    wifi_config_t old{};
+    if (esp_wifi_get_config(WIFI_IF_STA, &old) == ESP_OK && old.sta.ssid[0]) {
+      char ssid[33]{}, pass[65]{};
+      memcpy(ssid, old.sta.ssid, sizeof old.sta.ssid);
+      memcpy(pass, old.sta.password, sizeof old.sta.password);
+      cfg.ssid = ssid;
+      cfg.pass = pass;
+    }
+  }
+  if (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) return false;
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  if (!cfg.ssid.length()) return false;
+  beginSavedNetwork();
+  unsigned long started = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - started < WIFI_TIMEOUT_MS) delay(100);
+  if (WiFi.status() != WL_CONNECTED) return false;
+  startNetworkClock();
+  return true;
+}
+
+inline void stopSetup() {
+  portal.stop();
+  setupDNS.stop();
+  WiFi.scanDelete();
+  WiFi.softAPdisconnect(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  setupPass = setupToken = g_apPassword = "";
+  g_portalActive = false;
+  AppGuard lk;
+  g_needRender = true;
+}
+
+inline void servePortalLoop() {
+  static unsigned long lostSince = 0;
+  if (!g_portalActive) {
+    if (WiFi.status() == WL_CONNECTED) {
+      lostSince = 0;
+      suppressAutoSetup = false;
+    } else if (!lostSince) {
+      lostSince = millis();
+    } else if (!suppressAutoSetup && millis() - lostSince >= 60000) {
+      startPortal(true);
+      lostSince = millis();
+    }
+    return;
+  }
+  setupDNS.processNextRequest();
+  portal.handleClient();
+  if (setupPhase == SetupPhase::Cancel && millis() - setupSince >= 1200) {
+    WiFi.disconnect(false, false);
+    beginSavedNetwork();
+    suppressAutoSetup = true;
+    stopSetup();
+    return;
+  }
+  if (setupPhase == SetupPhase::Joined && millis() - setupSince >= 10000) ESP.restart();
+  if (setupPhase == SetupPhase::Testing) {
+    // Even when re-entering the same SSID, require a fresh association and DHCP event.
+    // Otherwise a cached WL_CONNECTED/IP from the previous password could pass the trial.
+    if (!candidateStarted && WiFi.status() != WL_CONNECTED) {
+      wifi_ap_record_t previous{};
+      if (esp_wifi_sta_get_ap_info(&previous) != ESP_OK) {
+        testedGeneration = stationIpGeneration.load();
+        WiFi.begin(setupSsid.c_str(), setupPass.length() ? setupPass.c_str() : nullptr);
+        candidateStarted = true;
+      }
+    }
+    bool joined = candidateStarted && stationIpGeneration.load() != testedGeneration &&
+                  WiFi.status() == WL_CONNECTED && WiFi.SSID() == setupSsid && uint32_t(WiFi.localIP());
+    if (joined) {
+      DeviceConfig next{setupSsid, setupPass, legacyLanBackend(cfg.backend) ? String(BACKEND_DEFAULT) : cfg.backend};
+      Preferences nvs;
+      bool saved = nvs.begin("tfx1", false) && writeNetworkProfile(nvs, next);
+      nvs.end();
+      setupPass = "";
+      setupSince = millis();
+      setupPhase = saved ? SetupPhase::Joined : SetupPhase::Failed;
+      setupMessage = saved ? "Wi-Fi 连接成功，设置已保存。设备会在 10 秒内重启，手机可返回家庭网络。" :
+                             "已连接 Wi-Fi，但设备保存失败，原设置仍保留。请重试。";
+      if (!saved) beginSavedNetwork();
+    } else if (millis() - setupSince >= 25000) {
+      setupMessage = WiFi.status() == WL_NO_SSID_AVAIL ? "找不到这个网络。请检查 2.4 GHz 网络名称后重试。" :
+          "未能连接或取得地址。请核对密码、路由器的 2.4 GHz 设置和 DHCP，再试一次。原设置已保留。";
+      setupPhase = SetupPhase::Failed;
+      setupPass = "";
+      WiFi.disconnect(false, false);
+      beginSavedNetwork();
+    }
+  } else if (g_retrySavedWiFi && setupPhase == SetupPhase::Ready) {
+    if (WiFi.status() == WL_CONNECTED) {
+      stopSetup();
+      startNetworkClock();
+    } else if (cfg.ssid.length() && millis() - setupRetryAt >= 15000) {
+      setupRetryAt = millis();
+      beginSavedNetwork();
+    }
   }
 }
 
@@ -523,10 +830,21 @@ inline void acceptCommand(const String &cmd, const String &id) {
   else if (cmd == "REBOOT") {
     if (persistAck(id)) g_reboot = true;
     return;
-  } else if (cmd == "BEEP:once" || cmd.startsWith("CHIME:")) {
-    bool alarm = cmd == "BEEP:once";
-    if (queueAudio(alarm ? 1 : 3, alarm ? String("beep") : cmd.substring(6),
-                   alarm ? app.volume : app.chimeVol, id)) g_busyId = id;
+  } else if (cmd.startsWith("CHIME:")) {
+    if (queueAudio(app.voiceMode ? AudioKind::Preview : AudioKind::Tone, 3, app.chimeVol,
+                   cmd.substring(6), id)) g_busyId = id;
+    return;
+  } else if (cmd == "BEEP:once" || cmd == "TIMER:done" || cmd == "ALERT:beep" || cmd == "ALERT:voice") {
+    AudioKind kind = AudioKind::Tone;
+    if (cmd == "ALERT:voice") kind = AudioKind::Alert;
+    else if (app.voiceMode && cmd == "BEEP:once") kind = AudioKind::Alarm;
+    else if (app.voiceMode && cmd == "TIMER:done") kind = AudioKind::Timer;
+    if (queueAudio(kind, 1, app.volume, "beep", id)) g_busyId = id;
+    return;
+  } else if (cmd.startsWith("VOICE:") || cmd.startsWith("VOICE16:")) {
+    bool wide = cmd.startsWith("VOICE16:");
+    if (queueAudio(AudioKind::Dynamic, 1, app.volume, "", id, cmd.substring(wide ? 8 : 6),
+                   wide ? speech::Format::MuLaw16 : speech::Format::Pcm8)) g_busyId = id;
     return;
   } else if (cmd.startsWith("OTA:")) {
     if (id.isEmpty() || g_updating || g_otaSpec.length()) return;
@@ -684,6 +1002,7 @@ inline bool applySyncBody(String &body, bool &changed) {
   JsonObject chime = doc["chime"];
   if (!chime.isNull()) {
     app.chimeOn = chime["enabled"] | false;
+    app.voiceMode = strcmp(chime["mode"] | "voice", "tone") != 0;
     app.chimeVol = chime["volume"] | 60;
     app.chimePreset = String((const char*)(chime["preset"] | "westminster"));
   }
@@ -829,7 +1148,8 @@ inline int kaGet(const String &url, String &out) {
 inline String syncUrl(const char *endpoint) {
   AppGuard lk;
   return cfg.backend + endpoint + "?mac=" + WiFi.macAddress() +
-         "&cap=ack1&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +
+         "&cap=ack1&speech=1&voice16=1&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
+         "&speech_sha=" + app.speechSha + "&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +
          "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
          "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
          "&rd=" + String(app.renderMs) + "&sd=" + String(app.syncMs) +

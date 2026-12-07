@@ -23,6 +23,7 @@ jobs:
           python tools/test_device_runtime.py
           python tools/test_accounts.py
           python tools/test_alerts.py
+          python tools/test_voice.py
 
       - name: Import & boot smoke test
         working-directory: backend

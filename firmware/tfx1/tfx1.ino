@@ -46,7 +46,8 @@ bool touchPressed() {
 void applyBrightness(int percent) {
   time_t now = time(nullptr);
   int hour = now > 1600000000 ? ((now + app.tzOffset) / 3600) % 24 : -1;
-  percent = device_policy::brightness(constrain(percent, 0, 100), app.nightMode, hour);
+  percent = g_portalActive ? max(70, constrain(percent, 0, 100)) :
+                             device_policy::brightness(constrain(percent, 0, 100), app.nightMode, hour);
   static int previous = -1;
   if (previous == percent) return;
   previous = percent;
@@ -95,7 +96,7 @@ void nextFace() {
 // ---------------- 串口命令 ----------------
 void handleSerial() {
   static String buf;
-  while (Serial.available()) {
+  while (Serial.available() > 0) {
     char c = Serial.read();
     if (c == '\n' || c == '\r') {
       if (buf.length()) { handleCommand(buf); buf = ""; }
@@ -116,6 +117,27 @@ void handleCommand(String cmd) {
                   app.agent.c_str(), app.rev, app.page.c_str(), app.face.c_str(),
                   (long)touchRead(PIN_TOUCH), touchBase,
                   WiFi.localIP().toString().c_str(), cfg.backend.c_str());
+    return;
+  }
+  if (cmd == "WIFISETUP:INFO") {
+    if (!g_portalActive) { Serial.println("WIFISETUP:INACTIVE"); return; }
+    Serial.printf("WIFISETUP:INFO SSID=%s AP_PASS=%s URL=http://%s/ PHASE=%s\n",
+                  g_apSsid.c_str(), g_apPassword.c_str(), WiFi.softAPIP().toString().c_str(), setupPhaseName());
+    return;
+  }
+  if (cmd == "WIFISETUP" || cmd == "PORTAL") {
+    if (g_updating || g_otaSpec.length() || g_reboot) { Serial.println("WIFISETUP:BUSY"); return; }
+    startPortal();
+    if (g_portalActive) {
+      g_retrySavedWiFi = false;
+      applyBrightness(app.brightness);
+      drawWifiSetup();
+    }
+    Serial.println(g_portalActive ? "WIFISETUP:READY (see screen)" : "WIFISETUP:FAILED");
+    return;
+  }
+  if (g_portalActive) {
+    Serial.println("WIFISETUP:BUSY");
     return;
   }
   if (cmd.startsWith("PAGE:")) {
@@ -173,7 +195,7 @@ void handleCommand(String cmd) {
   if (cmd == "CHIME" || cmd.startsWith("CHIME:")) {
     String id = cmd == "CHIME" ? app.chimePreset : cmd.substring(6);
     id.toLowerCase();
-    if (!queueAudio(3, id, app.chimeVol)) Serial.println("CHIME queue unavailable");
+    if (!queueAudio(app.voiceMode ? AudioKind::Preview : AudioKind::Tone, 3, app.chimeVol, id)) Serial.println("CHIME queue unavailable");
     return;
   }
   if (cmd == "TONE") {                 // 2 秒 700Hz，方便人耳/万用表
@@ -225,8 +247,6 @@ void handleCommand(String cmd) {
     return;
   }
 
-  if (cmd == "PORTAL") { startPortal(); return; }
-
   Serial.println("未知命令: " + cmd);
 }
 
@@ -246,7 +266,6 @@ static void heartbeatTask(void *) {
       lastAt = millis();
     } else if (!g_updating && millis() - lastAt > 45000UL) {
       Serial.println("[wdt] 主循环卡死 >45s，重启");
-      Serial.flush();
       esp_restart();
     }
   }
@@ -278,6 +297,7 @@ void setup() {
   applyBrightness(app.brightness);
   Serial.printf("后台: %s\n", cfg.backend.c_str());
 
+  drawWifiBoot();
   bool ok = connectWiFi();
   if (!ok) {
     // 连不上就给个配网入口，屏幕也能看
@@ -302,27 +322,40 @@ void loop() {
   servePortalLoop();
 
   static bool showingPortal = false;
+  static SetupPhase displayedPhase = SetupPhase::Ready;
+  static bool releaseSeen = false;
+  static unsigned long cancelPressAt = 0;
   if (g_portalActive) {
-    if (!showingPortal) {
-      tft.fillScreen(C_BG);
-      tft.setTextDatum(MC_DATUM);
-      tft.setTextColor(TFT_WHITE, C_BG);
-      tft.drawString("Wi-Fi setup", 120, 28, 4);
-      tft.drawString("Connect to", 120, 67, 2);
-      tft.drawString(g_apSsid, 120, 89, 4);
-      tft.drawString("Password", 120, 127, 2);
-      tft.drawString(g_apPassword, 120, 151, 2);
-      tft.drawString("Open http://192.168.4.1", 120, 195, 2);
+    if (!showingPortal || displayedPhase != setupPhase) {
+      if (!showingPortal) {
+        releaseSeen = false;
+        cancelPressAt = 0;
+      }
+      applyBrightness(app.brightness);
+      drawWifiSetup();
+      displayedPhase = setupPhase;
       showingPortal = true;
+    }
+    if (!touchPressed()) { releaseSeen = true; cancelPressAt = 0; }
+    else if (releaseSeen && setupPhase != SetupPhase::Joined && setupPhase != SetupPhase::Cancel) {
+      if (!cancelPressAt) cancelPressAt = millis();
+      if (millis() - cancelPressAt >= TOUCH_LONG_MS) {
+        setupPhase = SetupPhase::Cancel;
+        setupSince = millis();
+        setupMessage = "已取消，设备将返回原有网络设置。";
+        releaseSeen = false;
+      }
     }
     handleSerial();
     delay(5);
     return;
   }
+  if (showingPortal) applyBrightness(app.brightness);
   showingPortal = false;
   {
     AppGuard lk;  // synchronization only applies complete snapshots between UI iterations
     handleSerial();
+    if (g_portalActive) return;
     if (g_completedId.length() && persistAck(g_completedId)) {
       g_completedId = "";
       g_busyId = "";
@@ -380,7 +413,7 @@ void loop() {
     time_t utc = time(nullptr);
     if (hourly.due(utc, app.tzOffset, app.chimeOn)) {
       int64_t hour = (utc + app.tzOffset) / 3600;
-      if (queueAudio(hour % 24, app.chimePreset, app.chimeVol)) hourly.lastPlayed = hour;
+      if (queueAudio(app.voiceMode ? AudioKind::Hour : AudioKind::Tone, hour % 24, app.chimeVol, app.chimePreset)) hourly.lastPlayed = hour;
     }
 
     applyBrightness(app.brightness);
@@ -413,6 +446,10 @@ void loop() {
       if (now && !touchDown) {
         touchDown = true;
         downAt = millis();
+      } else if (now && touchDown && millis() - downAt >= TOUCH_LONG_MS) {
+        awaitingSecond = false;
+        touchDown = false;
+        startPortal();
       } else if (!now && touchDown) {
         touchDown = false;
         unsigned long held = millis() - downAt;

@@ -170,7 +170,9 @@
               <button class="btn btn-quiet btn-sm" id="bindAnother">绑定另一台</button>
               <button class="btn btn-quiet btn-sm" id="btnReboot">重启设备</button>
             </div>
-            <p class="fine" style="margin-top:10px">自检会显示 8 秒白框与四角标记，用来确认屏幕完整无裁切。</p>
+            <details style="margin-top:12px"><summary>用手机设置小屏 Wi-Fi</summary>
+            <p>用 USB-C 给小屏供电。首次使用或需要换网时，按屏幕提示进入配网；已联网可长按触摸区约 3 秒。手机连接屏上显示的热点，输入屏上的热点密码。</p>
+            <p>打开手机的配网页，选择家里的 2.4 GHz Wi-Fi 并输入密码。若手机未弹出页面，在浏览器访问屏上显示的地址。配网完成后，小屏可只接电源使用。</p></details>
           </div>
 
           <div class="card">
@@ -427,6 +429,16 @@
     if (!el || !state.dev) return;
     const { alert_region: region, alert_status: status, location: loc, alert } = state.dev;
     if (!region || !status) return;
+    const preview = $("#alertPreview");
+    if (preview) {
+      preview.disabled = preview.dataset.sending === "yes" || !(alert && state.dev.device_online && state.dev.device?.speech);
+      const diag = state.dev.device?.diag;
+      const feedback = $("#alertPlayback");
+      if (feedback && preview.dataset.delivery && diag?.speech_id === preview.dataset.delivery) {
+        const messages = { dynamic_ok: "小屏已播完英文预警", dynamic_fallback: "语音下载失败，小屏已播放内置英文提醒", audio_error: "小屏播放失败", muted: "小屏已静音" };
+        if (messages[diag.speech_result]) feedback.textContent = messages[diag.speech_result];
+      }
+    }
     const where = region.mode === "manual" ? [region.name, region.state].filter(Boolean).join(" · ") : [loc.city, loc.cc].filter(Boolean).join(" · ");
     const messages = { outside: "设备城市不在 NWS 覆盖范围，可手动选择美国地区", pending: "等待查询 NWS", error: "NWS 暂时不可用，稍后自动重试", ready: alert ? "有生效预警" : "暂无生效预警" };
     const rows = [["当前关注", where || "尚未定位"], ["状态", messages[status.state] || "等待查询 NWS"]];
@@ -507,16 +519,24 @@
   function renderChime() {
     const d = state.dev || {};
     const ch = d.chime || { enabled: false, volume: 60, preset: "westminster" };
-
+    const speech = !!d.device?.speech;
+    const voiceMode = speech && ch.mode !== "tone";
 
     $("#view").innerHTML = `
       <div class="card">
         <div class="pref-row">
-          <div><div class="lbl">整点报时</div><div class="sub">每到整点响一次，12 小时制（1 点 1 下、12 点 12 下）</div></div>
+          <label for="playMode" class="lbl">小屏播放方式</label>
+          <select id="playMode" ${speech ? "" : "disabled"} aria-label="小屏播放方式">
+            <option value="voice" ${voiceMode ? "selected" : ""}>英文语音</option>
+            <option value="tone" ${voiceMode ? "" : "selected"}>钟声与提示音</option>
+          </select>
+        </div>
+        <div class="pref-row">
+          <div><div class="lbl">整点报时</div><div class="sub">${voiceMode ? "按设备当地时间，用英文读出当前整点" : "按设备当地时间播放所选钟声"}</div></div>
           <button class="switch" id="chimeOn" role="switch" aria-checked="${ch.enabled ? "true" : "false"}"><span></span></button>
         </div>
-        <div class="pref-row" style="display:block">
-          <div class="lbl">音色</div>
+        <div class="pref-row" style="display:${voiceMode ? "none" : "block"}">
+          <div class="lbl">钟声音色</div>
           <div class="sub" style="margin:4px 0 10px">挑一个喜欢的，点右下的「试听」立刻听到</div>
           <div class="quick" id="presets" style="flex-wrap:wrap">
             ${PRESETS.map((p) => `<button class="chip ${p[0] === (ch.preset || "westminster") ? "on" : ""}" data-p="${p[0]}" title="${esc(p[2])}">${esc(p[1])}</button>`).join("")}
@@ -524,7 +544,7 @@
           <p class="fine" style="margin-top:8px" id="presetHint">${esc((PRESETS.find((p) => p[0] === (ch.preset || "westminster")) || PRESETS[0])[2])}</p>
         </div>
         <div class="pref-row">
-          <div><div class="lbl">音量</div><div class="sub">夜里会显得更响，50% 左右比较合适</div></div>
+          <div><div class="lbl">音量</div><div class="sub">整点与预警试听的扬声器音量</div></div>
           <div style="display:flex;align-items:center;gap:10px">
             <input type="range" id="chimeVol" min="0" max="100" value="${ch.volume != null ? ch.volume : 60}" style="width:160px">
             <span class="fine mono" id="chimeVolVal" style="width:38px;text-align:right">${ch.volume != null ? ch.volume : 60}%</span>
@@ -556,6 +576,8 @@
           <div class="actions-row" style="margin:12px 0">
             <button class="btn btn-primary" id="saveAlert">保存地区</button>
             <button type="button" class="btn btn-quiet" id="refreshAlert">刷新当前预警</button>
+            <button type="button" class="btn btn-quiet" id="alertPreview" disabled>在小屏试听英文预警</button>
+            <span class="fine" role="status" id="alertPlayback"></span>
           </div>
         </form>
         <div class="kv" id="alertSummary"></div>
@@ -563,6 +585,28 @@
 
     bindAlertRegion();
     updateAlertSummary();
+    const playMode = $("#playMode");
+    playMode.onchange = async () => {
+      playMode.disabled = true;
+      try {
+        await post("/api/v1/admin/chime", { mode: playMode.value });
+        if (playMode.isConnected) renderChime();
+      } catch (err) { playMode.value = voiceMode ? "voice" : "tone"; showError(err); }
+      finally { if (playMode.isConnected) playMode.disabled = !speech; }
+    };
+    const preview = $("#alertPreview"), feedback = $("#alertPlayback");
+    preview.onclick = async () => {
+      preview.dataset.sending = "yes";
+      preview.dataset.delivery = "";
+      preview.disabled = true;
+      feedback.textContent = "正在准备英文语音…";
+      try {
+        const result = await post("/api/v1/admin/alert/preview", {});
+        preview.dataset.delivery = result.id;
+        feedback.textContent = "已发送，等待小屏播放";
+      } catch (err) { feedback.textContent = err.message; }
+      finally { preview.dataset.sending = ""; updateAlertSummary(); }
+    };
     $("#chimeOn").addEventListener("click", () => {
       const on = $("#chimeOn").getAttribute("aria-checked") === "true";
       post("/api/v1/admin/chime", { enabled: !on })

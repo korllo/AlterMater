@@ -26,7 +26,8 @@ import monitor
 import mailer
 import re
 import hashlib
-from core import alerts, geo, i18n, market, store, weather
+from datetime import datetime
+from core import alerts, geo, i18n, market, store, voice, weather
 
 PORT = 8080
 STARTED = time.time()
@@ -153,7 +154,56 @@ def _refresh_market():
         return state["market"]
 
 
+def _set_alert_item(state, item):
+    # An old region or superseded bulletin must not be spoken on reconnection.
+    ident = item["id"] if item else None
+    state["cmd"][:] = [q for q in state["cmd"] if not q.get("alert_id") or q["alert_id"] == ident]
+    state["alert_item"] = item
+
+
+def _queue_alert(item, *, preview=False):
+    with LOCK:
+        state = store.current()
+        if not state["device"].get("speech") or not item:
+            return None
+        region = alerts.target(state)
+        mode = state["chime"].get("mode", "voice")
+        wideband = bool(state["device"].get("voice16"))
+        if not preview and item["id"] in state["alert_announced"]:
+            return None
+    deadline = time.time() + (90 if preview else 600)
+    for key in ("ends", "expires"):
+        if item.get(key):
+            try:
+                deadline = min(deadline, datetime.fromisoformat(item[key].replace("Z", "+00:00")).timestamp())
+            except ValueError:
+                pass
+    if deadline <= time.time():
+        return None
+    command = "ALERT:beep"
+    if preview or mode == "voice":
+        try:
+            digest = voice.prepare_alert(item, preview=preview, wideband=wideband)
+            command = ("VOICE16:" if wideband else "VOICE:") + digest
+        except (RuntimeError, OSError):
+            if preview:
+                raise
+            command = "ALERT:voice"
+    with LOCK:
+        if (region != alerts.target(state) or item != state["alert_item"] or
+                not state["device"].get("speech") or deadline <= time.time()):
+            return None
+        if not preview:
+            if item["id"] in state["alert_announced"] or mode != state["chime"].get("mode", "voice"):
+                return None
+            state["alert_announced"] = (state["alert_announced"] + [item["id"]])[-128:]
+        ident = store.enqueue(command, expires=deadline, alert_id=item["id"])
+        store.bump("alert:preview" if preview else "alert:announce")
+        return ident
+
+
 def _reset_alert(state):
+    _set_alert_item(state, None)
     state["alert"] = None
     state["alert_status"] = {"state": "pending" if alerts.target(state) else "outside", "checked": 0}
 
@@ -173,6 +223,7 @@ def _fetch_alert():
                 brief = state["alert"] or {}
                 if any(alerts.expired(brief.get(k), time.time()) for k in ("ends", "expires")):
                     state["alert"] = None
+                    _set_alert_item(state, None)
                     store.bump("alert:expired")
                 state["alert_status"] = {**status, "state": "error"}
                 store.save()
@@ -181,6 +232,7 @@ def _fetch_alert():
     with LOCK:
         if region != alerts.target(state) or status is not state["alert_status"]:
             return None
+        _set_alert_item(state, res["top"])
         state["alert_status"] = {"state": "ready" if region else "outside", "checked": res["updated"] if region else 0}
         if brief != state["alert"]:
             state["alert"] = brief
@@ -398,10 +450,12 @@ class Handler(BaseHTTPRequestHandler):
         rev = (qs.get("rev") or [None])[0]
         dev_page = (qs.get("page") or [""])[0]
         g = lambda k: (qs.get(k) or [""])[0]
-        diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap") if g(k)}
+        diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap", "speech_result", "speech_id", "speech_sha") if g(k)}
         store.check_alarms()
         acknowledged = g("cap") == "ack1"
         store.current()["device"]["ack_commands"] = acknowledged
+        store.current()["device"]["speech"] = acknowledged and g("speech") == "1"
+        store.current()["device"]["voice16"] = store.current()["device"]["speech"] and g("voice16") == "1"
         payload = store.snapshot(rev, i18n.device_payload(store.current()["locale"]),
                                  acknowledged=acknowledged, ack=g("ack"))
         if payload.get("cmd") and not acknowledged:
@@ -476,6 +530,25 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/v1/auth/"):
             obj, code = api_auth.handle_get(path, qs, self.headers)
             self._json(obj, code)
+            return
+
+        if path.startswith("/api/v1/device/voice/"):
+            try:
+                offset = int((qs.get("offset") or ["0"])[0])
+                chunk, total = voice.read_chunk(path.rsplit("/", 1)[-1], offset)
+            except ValueError:
+                self._json({"error": "invalid clip or offset"}, 400)
+                return
+            except FileNotFoundError:
+                self._json({"error": "clip unavailable"}, 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.send_header("X-Voice-Size", str(total))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(chunk)
             return
 
         if path == "/api/v1/device/bindcode":
@@ -615,7 +688,7 @@ class Handler(BaseHTTPRequestHandler):
                 s["face"] = s.get("face", "flip")
                 s["faces"] = i18n.faces_payload(s["locale"])
                 s["backend_url"] = "http://%s:%d/api/v1" % (_lan_ip(), PORT)
-                for private in ("cmd", "legacy_unconfirmed"):
+                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item"):
                     s.pop(private, None)
                 self._json(s)
                 return
@@ -874,6 +947,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/v1/admin/chime":
                 ch = dict(s.get("chime") or {"enabled": False, "volume": 60,
                                              "preset": "westminster"})
+                if "mode" in body:
+                    if body["mode"] not in ("voice", "tone"):
+                        self._json({"error": "无效的播放方式"}, 400)
+                        return
+                    ch["mode"] = body["mode"]
                 if body.get("enabled") is not None:
                     ch["enabled"] = bool(body["enabled"])
                 if body.get("volume") is not None:
@@ -883,7 +961,7 @@ class Handler(BaseHTTPRequestHandler):
                     ch["preset"] = body["preset"]
                 s["chime"] = ch
                 if body.get("test"):
-                    store.enqueue("CHIME:" + ch["preset"])
+                    store.enqueue("CHIME:" + ch["preset"], expires=time.time()+90)
                 store.bump("chime:test" if body.get("test") else "chime")
                 self._json({"ok": True, "chime": ch})
                 return
@@ -897,6 +975,23 @@ class Handler(BaseHTTPRequestHandler):
                 store.bump("cmd:" + cmd)
                 self._json({"ok": True, "queued": True, "id": ident})
                 return
+
+        if path == "/api/v1/admin/alert/preview":
+            with LOCK:
+                if not s["device"].get("speech") or time.time() - s["device"].get("last_seen", 0) > 120:
+                    self._json({"error": "需要已上线的英文语音固件"}, 409)
+                    return
+                item = s["alert_item"]
+            try:
+                ident = _queue_alert(item, preview=True)
+            except (RuntimeError, OSError):
+                self._json({"error": "英文语音暂时无法生成，请稍后再试"}, 503)
+                return
+            if not ident:
+                self._json({"error": "当前没有可试听的有效预警，请刷新后重试"}, 409)
+                return
+            self._json({"ok": True, "id": ident})
+            return
 
         if path == "/api/v1/admin/alert/region":
             try:
@@ -1011,7 +1106,7 @@ def main():
             for mac in store.device_ids() or [None]:
                 store.select_device(mac)
                 with LOCK:
-                    pos = alerts.target(store.current())
+                    pos = (alerts.target(store.current()), bool(store.current()["device"].get("speech")))
                     pending = store.current()["alert_status"]["state"] == "pending"
                 old_pos, next_check, seen = previous.get(mac, (None, 0, set()))
                 if not pending and pos == old_pos and time.monotonic() < next_check:
@@ -1022,6 +1117,7 @@ def main():
                     res = _fetch_alert()
                     if res is None:
                         continue
+                    _queue_alert(res.get("top"))
                     ids = set()
                     for item in res["items"]:
                         ids.add(item["id"])

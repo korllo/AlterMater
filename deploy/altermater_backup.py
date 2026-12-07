@@ -77,11 +77,13 @@ def backup(args):
                 tar.add(pgdump, "accounts.pgdump")
 
             state_names = {"state.json", "events.log", "device-states", "demo-state"}
+            # Preserve audio referenced by queued commands, including uncheckpointed WAL.
+            voice_dirs = {runtime / subdir / "voice-cache" for subdir in (".", "demo-state")}
 
             def app_filter(member):
                 path = Path(member.name)
                 if (path.parts[:2] in {("app", "venv"), ("app", "data")}
-                        or (len(path.parts) > 1 and path.parts[1] in state_names)
+                        or (len(path.parts) > 1 and (path.parts[1] in state_names or path.parts[1] == "voice-cache"))
                         or "__pycache__" in path.parts or path.suffix in {".tmp", ".pyc"}):
                     return None
                 return member
@@ -93,11 +95,19 @@ def backup(args):
                 root = runtime / name
                 paths = sorted(root.rglob("*")) if root.is_dir() else [root]
                 for path in paths:
+                    if path.parent in voice_dirs:
+                        continue
                     if path.is_file() and path.suffix != ".tmp":
                         with path.open("rb") as stream:
                             entry = tar.gettarinfo(fileobj=stream, arcname="app/" +
                                                    path.relative_to(runtime).as_posix())
                             tar.addfile(entry, stream)
+            for index, directory in enumerate(sorted(voice_dirs)):
+                db = directory / "alerts.sqlite3"
+                if db.is_file():
+                    copy = stage / f"voice-{index}.sqlite3"
+                    snapshot_db(db, copy)
+                    tar.add(copy, "app/" + db.relative_to(runtime).as_posix())
             if data.is_dir():
                 for item in sorted(data.iterdir()):
                     if item.name.endswith(("-wal", "-shm", "-journal")):

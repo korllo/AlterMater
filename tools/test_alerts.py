@@ -46,6 +46,36 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(alerts.target(store.current()), ("area", "NY"))
         self.assertEqual(store.current()["alert_status"]["state"], "pending")
 
+    def test_alert_delivery_dedup_modes_and_region_changes(self):
+        s = store.current()
+        s["device"]["speech"] = True
+        item = {"id": "a", "event": "Flood Warning"}
+        server._set_alert_item(s, item)
+        with patch.object(server.voice, "prepare_alert", return_value="a"*64) as synth:
+            ident = server._queue_alert(item)
+            self.assertTrue(ident)
+            self.assertIsNone(server._queue_alert(item))
+            self.assertTrue(server._queue_alert(item, preview=True))
+            self.assertEqual(synth.call_count, 2)
+        store.configure(self.root)
+        s = store.current()
+        self.assertIsNone(server._queue_alert(item))
+        server._reset_alert(s)
+        self.assertFalse(s["cmd"])
+        item = {**item, "id": "b"}
+        server._set_alert_item(s, item)
+        s["chime"]["mode"] = "tone"
+        server._queue_alert(item)
+        self.assertEqual(s["cmd"][0]["command"], "ALERT:beep")
+        s["chime"]["mode"] = "voice"
+        item = {**item, "id": "c"}
+        server._set_alert_item(s, item)
+        with patch.object(server.voice, "prepare_alert", side_effect=RuntimeError("unavailable")):
+            server._queue_alert(item)
+            self.assertEqual(s["cmd"][0]["command"], "ALERT:voice")
+            with self.assertRaises(RuntimeError):
+                server._queue_alert(item, preview=True)
+
     def test_failure_does_not_report_all_clear(self):
         s = store.current()
         s["location"].update(city="Toronto", cc="CA", lat=43.6, lon=-79.4)

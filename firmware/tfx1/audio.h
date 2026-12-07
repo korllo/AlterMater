@@ -19,6 +19,7 @@
 #include "audio/i2s_bus.h"
 #include "audio/chime.h"
 #include "audio/selftest.h"
+#include "audio/speech_assets.h"
 
 inline bool audioReady = false;
 inline const char *audioError = "";
@@ -68,25 +69,85 @@ inline void audioSelfTest() { aud::run(); }
 
 // A single worker owns playback. The queue copies POD values; no String objects
 // cross FreeRTOS queue boundaries. Remote commands report completion to sync.
+enum class AudioKind : uint8_t { Tone, Hour, Alarm, Timer, Preview, Alert, Dynamic };
 struct AudioRequest {
-  int hour;
-  int volume;
-  char preset[16];
-  char commandId[37];
+  AudioKind kind;
+  speech::Format format;
+  int hour, volume;
+  char preset[16], digest[65], commandId[37];
 };
 static QueueHandle_t audioQueue = nullptr;
 static SemaphoreHandle_t audioHardware = nullptr;
-void finishAudioRequest(const char *commandId, bool ok);
+bool fetchSpeechClip(const char *digest, speech::Format format, uint8_t *&data, size_t &bytes);
+void finishAudioRequest(const AudioRequest &job, const char *result, bool ok);
+
+inline bool playSpeech(speech::Clip clip, int volume) {
+  if (!clip.data || !clip.bytes || !audioBegin()) return false;
+  es8311::volume(volume);
+  es8311::mute(volume <= 0);
+  if (volume <= 0) return true;
+  digitalWrite(PIN_PA_EN, HIGH);
+  delay(15);
+  int16_t samples[256];
+  bool ok = true;
+  for (size_t i = 0; i < clip.bytes && ok;) {
+    size_t count, frames;
+    if (clip.format == speech::Format::MuLaw16) {
+      count = min((size_t)256, clip.bytes - i);
+      for (size_t j = 0; j < count; ++j) samples[j] = speech::decodeMuLaw(clip.data[i+j]);
+      frames = count;
+    } else {
+      count = min((size_t)128, clip.bytes - i);
+      speech::upsample(clip.data + i, clip.bytes - i, count, samples);
+      frames = count * 2;
+    }
+    i += count;
+    ok = i2s_bus::writeMono(samples, frames);
+  }
+  delay(55); // drain outstanding DMA frames before disabling the amplifier
+  digitalWrite(PIN_PA_EN, LOW);
+  if (!ok) {
+    audioError = "i2s: speech PCM write failed";
+    i2s_bus::stop();
+    audioReady = false;
+  }
+  return ok;
+}
 
 inline void audioTask(void *) {
   AudioRequest job;
   for (;;) {
     if (xQueueReceive(audioQueue, &job, portMAX_DELAY) != pdTRUE) continue;
+    uint8_t *downloaded = nullptr;
+    size_t bytes = 0;
+    speech::Clip clip{};
+    const char *result = "tone";
+    switch (job.kind) {
+      case AudioKind::Tone: break;
+      case AudioKind::Hour:
+        clip = speech::embedded[speech::hourlyIndex(job.hour)]; result = "hour_voice"; break;
+      case AudioKind::Alarm: clip = speech::embedded[speech::Alarm]; result = "alarm_voice"; break;
+      case AudioKind::Timer: clip = speech::embedded[speech::Timer]; result = "timer_voice"; break;
+      case AudioKind::Preview: clip = speech::embedded[speech::Preview]; result = "preview_voice"; break;
+      case AudioKind::Alert: clip = speech::embedded[speech::Alert]; result = "alert_voice"; break;
+      case AudioKind::Dynamic:
+        // The network fetch holds neither the app mutex nor the audio hardware lock.
+        if (job.volume > 0 && fetchSpeechClip(job.digest, job.format, downloaded, bytes)) {
+          clip = {downloaded, bytes, job.format};
+          result = "dynamic_ok";
+        } else {
+          clip = speech::embedded[speech::Alert];
+          result = "dynamic_fallback";
+        }
+        break;
+    }
     xSemaphoreTake(audioHardware, portMAX_DELAY);
     while (aud::g_holdActive) delay(40);
-    bool ok = chimePlayPreset(job.hour, job.preset, job.volume);
+    bool ok = job.kind == AudioKind::Tone ? chimePlayPreset(job.hour, job.preset, job.volume)
+                                          : playSpeech(clip, job.volume);
     xSemaphoreGive(audioHardware);
-    finishAudioRequest(job.commandId, ok);
+    free(downloaded);
+    finishAudioRequest(job, !ok ? "audio_error" : job.volume <= 0 ? "muted" : result, ok);
   }
 }
 
@@ -94,18 +155,24 @@ inline void startAudioWorker() {
   audioHardware = xSemaphoreCreateMutex();
   audioQueue = xQueueCreate(24, sizeof(AudioRequest));
   if (!audioQueue || !audioHardware ||
-      xTaskCreate(audioTask, "chime", 6144, nullptr, 1, nullptr) != pdPASS) {
+      xTaskCreate(audioTask, "audio", 14336, nullptr, 1, nullptr) != pdPASS) {
     if (audioQueue) vQueueDelete(audioQueue);
     audioQueue = nullptr;
   }
 }
 
-inline bool queueAudio(int hour, const String &preset, int volume, const String &id = "") {
+inline bool queueAudio(AudioKind kind, int hour, int volume, const String &preset = "",
+                       const String &id = "", const String &digest = "",
+                       speech::Format format = speech::Format::Pcm8) {
   if (!audioQueue || preset.length() >= sizeof(AudioRequest::preset)) return false;
   AudioRequest job{};
+  job.kind = kind;
+  job.format = format;
   job.hour = hour;
   job.volume = volume;
   preset.toCharArray(job.preset, sizeof(job.preset));
   id.toCharArray(job.commandId, sizeof(job.commandId));
+  if (kind == AudioKind::Dynamic && speech::digestId(digest.c_str()))
+    digest.toCharArray(job.digest, sizeof(job.digest));
   return xQueueSend(audioQueue, &job, 0) == pdTRUE;
 }

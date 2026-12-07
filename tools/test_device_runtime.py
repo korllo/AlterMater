@@ -40,6 +40,20 @@ class DeviceRuntimeTests(unittest.TestCase):
         store.configure(self.temp.name)
         self.assertFalse(receive()["changed"])
 
+    def test_timer_and_unsupported_or_expired_audio_commands(self):
+        s = store.current()
+        s["device"]["speech"] = True
+        s["timers"] = [dict(running=True, started_at=1000, remain_sec=10)]
+        with patch.object(store.time, "time", return_value=1011):
+            self.assertEqual(store.snapshot(acknowledged=True)["cmd"], ["TIMER:done"])
+            self.assertEqual(len(s["cmd"]), 1)
+        with patch.object(store.time, "time", return_value=1131):
+            self.assertEqual(store.snapshot(acknowledged=True)["cmd"], [])
+        s["device"]["speech"] = False
+        store.enqueue("VOICE:" + "f" * 64)
+        store.enqueue("CHIME:school")
+        self.assertEqual(store.snapshot()["cmd"], ["CHIME:school"])
+
     def test_legacy_delivery_and_upgrade(self):
         store.enqueue("CHIME:digital")
         store.bump()
