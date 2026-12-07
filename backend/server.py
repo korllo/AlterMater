@@ -27,7 +27,7 @@ import mailer
 import re
 import hashlib
 from datetime import datetime
-from core import alerts, geo, i18n, market, store, voice, weather
+from core import alerts, geo, i18n, market, reminders, store, voice, weather
 
 PORT = 8080
 STARTED = time.time()
@@ -167,12 +167,16 @@ def _set_alert_item(state, item):
 def _queue_alert(item, *, preview=False):
     with LOCK:
         state = store.current()
-        if not state["device"].get("speech") or not item:
+        if not state["device"].get("speech") or not item or item != state["alert_item"]:
             return None
         region = alerts.target(state)
         mode = state["chime"].get("mode", "voice")
         wideband = bool(state["device"].get("voice16"))
         if not preview and item["id"] in state["alert_announced"]:
+            return None
+        if reminders.muted(state, time.time(), item.get("severity", ""), preview):
+            state["alert_announced"] = (state["alert_announced"] + [item["id"]])[-128:]
+            store.save()
             return None
     deadline = time.time() + (90 if preview else 600)
     for key in ("ends", "expires"):
@@ -200,6 +204,9 @@ def _queue_alert(item, *, preview=False):
             if item["id"] in state["alert_announced"] or mode != state["chime"].get("mode", "voice"):
                 return None
             state["alert_announced"] = (state["alert_announced"] + [item["id"]])[-128:]
+            if reminders.muted(state, time.time(), item.get("severity", "")):
+                store.save()
+                return None
         ident = store.enqueue(command, expires=deadline, alert_id=item["id"], preview=preview)
         store.bump("alert:preview" if preview else "alert:announce")
         return ident
@@ -454,8 +461,18 @@ class Handler(BaseHTTPRequestHandler):
         dev_page = (qs.get("page") or [""])[0]
         g = lambda k: (qs.get(k) or [""])[0]
         diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap", "speech_result", "speech_id", "speech_sha") if g(k)}
-        store.check_alarms()
         acknowledged = g("cap") == "ack1"
+        if store.negotiate_reminders(acknowledged and g("reminders") == "1"):
+            rev = None
+        device = store.current()["device"]
+        if device.get("reminders") and g("focus_state") in ("idle", "running", "paused", "done"):
+            remain, due = g("focus_remain"), g("focus_due")
+            if re.fullmatch(r"[0-9]{1,8}", remain) and re.fullmatch(r"[0-9]{1,10}", due):
+                device["focus"] = {"state": g("focus_state"), "remain": int(remain),
+                                   "due": int(due), "reported_at": store.now_ts()}
+        elif not device.get("reminders"):
+            device.pop("focus", None)
+        store.check_alarms()
         store.current()["device"]["ack_commands"] = acknowledged
         store.current()["device"]["speech"] = acknowledged and g("speech") == "1"
         store.current()["device"]["voice16"] = store.current()["device"]["speech"] and g("voice16") == "1"
@@ -634,10 +651,20 @@ class Handler(BaseHTTPRequestHandler):
                 tmo = 25.0
             tmo = max(1.0, min(28.0, tmo))
             with LOCK:
-                self._device_touch(qs)          # 先登记心跳
-            store.wait_change(rev0, tmo)        # 放开锁等变化
+                self._device_touch(qs)
+                capable = qs.get("cap") == ["ack1"] and qs.get("reminders") == ["1"]
+                changed = store.negotiate_reminders(capable)
+            if not changed:
+                store.wait_change(rev0, tmo)
             with LOCK:
-                payload = self._device_sync(qs)  # 醒来取最新状态
+                if bool(store.current()["device"].get("reminders")) != capable:
+                    # A request from the previous firmware may still be waiting
+                    # when its replacement starts syncing. Never undo that handoff.
+                    payload = {"changed": False, "rev": store.current()["rev"], "server_time": store.now_ts()}
+                else:
+                    if changed:
+                        qs.pop("rev", None)
+                    payload = self._device_snapshot(qs)
             self._json(payload)
             return
 
@@ -691,6 +718,12 @@ class Handler(BaseHTTPRequestHandler):
                               "weekday": t.tm_wday}
                 s["calendar"] = store.calendar_grid(t)
                 s["server_time"] = store.now_ts()
+                s["device"].setdefault("reminders", False)
+                s["device"].setdefault("local_reminders", False)
+                s["next_reminder"] = reminders.next_item(s, s["server_time"])
+                s["quiet_active"] = reminders.quiet_now(s, s["server_time"])
+                if s["quiet"]["meeting_until"] <= s["server_time"]:
+                    s["quiet"]["meeting_until"] = 0
                 playing = _playing_alerts.get(s["device"]["mac"])
                 if playing:
                     age = time.monotonic() - playing[0]
@@ -707,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
                 s["face"] = s.get("face", "flip")
                 s["faces"] = i18n.faces_payload(s["locale"])
                 s["backend_url"] = "http://%s:%d/api/v1" % (_lan_ip(), PORT)
-                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item"):
+                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item", "_quiet_active"):
                     s.pop(private, None)
                 self._json(s)
                 return
@@ -893,24 +926,53 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "rev": s["rev"], "todos": s["todos"]})
                 return
 
+            if path == "/api/v1/admin/quiet":
+                try:
+                    s["quiet"] = reminders.quiet_update(s["quiet"], body, store.now_ts())
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e)}, 400)
+                    return
+                store.bump("quiet")
+                self._json({"ok": True, "rev": s["rev"], "quiet": s["quiet"]})
+                return
+
             if path == "/api/v1/admin/alarm":
-                act = body.get("action", "save")
+                act = body.get("action")
                 if act == "add":
-                    s["alarms"].append({
-                        "id": int(time.time() * 1000) % 100000,
-                        "time": body.get("time", "07:00"),
-                        "days": body.get("days", []),
-                        "enabled": body.get("enabled", True),
-                        "label": body.get("label", ""),
-                    })
-                elif act == "delete":
-                    s["alarms"] = [a for a in s["alarms"] if a.get("id") != body.get("id")]
-                elif act == "toggle":
-                    for a in s["alarms"]:
-                        if a.get("id") == body.get("id"):
-                            a["enabled"] = bool(body.get("enabled"))
+                    if len(s["alarms"]) >= reminders.MAX_ALARMS:
+                        self._json({"ok": False, "error": "最多可添加 16 个闹钟"}, 400)
+                        return
+                    try:
+                        alarm = reminders.new_alarm(body, s["alarms"])
+                    except ValueError as e:
+                        self._json({"ok": False, "error": str(e)}, 400)
+                        return
+                    s["alarms"].append(alarm)
+                elif act in ("delete", "toggle"):
+                    alarm = next((a for a in s["alarms"] if a.get("id") == body.get("id")), None)
+                    if not alarm:
+                        self._json({"ok": False, "error": "找不到这个闹钟"}, 404)
+                        return
+                    if act == "delete":
+                        store.cancel_reminders("alarm", alarm["id"])
+                        s["alarms"].remove(alarm)
+                    else:
+                        enabled = body.get("enabled")
+                        if type(enabled) is not bool:
+                            self._json({"ok": False, "error": "需要指定是否启用"}, 400)
+                            return
+                        if enabled and not alarm.get("enabled") and sum(bool(a.get("enabled")) for a in s["alarms"]) >= reminders.MAX_ALARMS:
+                            self._json({"ok": False, "error": "最多可启用 16 个闹钟"}, 400)
+                            return
+                        if not enabled:
+                            store.cancel_reminders("alarm", alarm["id"])
+                        alarm["enabled"] = enabled
                 elif act == "stop":
+                    store.cancel_reminders("alarm")
                     s["alarm_active"] = None
+                else:
+                    self._json({"ok": False, "error": "未知的闹钟操作"}, 400)
+                    return
                 store.bump("alarm:" + act)
                 self._json({"ok": True, "rev": s["rev"], "alarms": s["alarms"],
                             "alarm": s.get("alarm_active")})
@@ -918,30 +980,49 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/admin/timer":
                 action = body.get("action", "start")
-                total = int(body.get("total_sec", 1500))
                 timers = s["timers"]
+                store.tick_timers()
+                active = sum(bool(t.get("running")) for t in timers)
                 if action == "start":
-                    timers.append({"id": int(time.time() * 1000) % 100000,
-                                   "label": body.get("label", "Focus"), "total_sec": total,
-                                   "remain_sec": total, "running": True,
-                                   "started_at": time.time()})
+                    total = body.get("total_sec", 1500)
+                    if (isinstance(total, bool) or not re.fullmatch(r"[0-9]{1,9}", str(total))
+                            or int(total) < 1 or not isinstance(body.get("label", ""), str)):
+                        self._json({"ok": False, "error": "请输入有效的倒计时秒数和名称"}, 400)
+                        return
+                    if active >= reminders.MAX_RUNNING:
+                        self._json({"ok": False, "error": "最多可同时运行 8 个倒计时"}, 400)
+                        return
+                    timers.append({"id": reminders.new_id(timers), "label": body.get("label", "Focus"),
+                                   "total_sec": int(total), "remain_sec": int(total), "running": True,
+                                   "started_at": store.now_ts()})
                 elif action in ("pause", "resume", "reset") and timers:
                     t = timers[-1]
-                    store.tick_timers()
+                    if action in ("reset", "pause"):
+                        store.cancel_reminders("timer", t["id"])
                     if action == "pause":
                         t["remain_sec"] = t.get("live_remain", t["remain_sec"])
                         t["running"] = False
                         t.pop("started_at", None)
+                        t.pop("completed_deadline", None)
                     elif action == "resume":
                         if not t["running"] and t["remain_sec"] > 0:
-                            t["started_at"] = time.time()
+                            if active >= reminders.MAX_RUNNING:
+                                self._json({"ok": False, "error": "最多可同时运行 8 个倒计时"}, 400)
+                                return
+                            t["started_at"] = store.now_ts()
                             t["running"] = True
+                            t.pop("completed_deadline", None)
                     else:
-                        t["remain_sec"] = t["total_sec"]
+                        t["remain_sec"] = t["live_remain"] = t["total_sec"]
                         t["running"] = False
                         t.pop("started_at", None)
+                        t.pop("completed_deadline", None)
                 elif action == "clear":
+                    store.cancel_reminders("timer")
                     s["timers"] = []
+                else:
+                    self._json({"ok": False, "error": "找不到倒计时或操作无效"}, 400)
+                    return
                 store.bump("timer:" + action)
                 self._json({"ok": True, "rev": s["rev"], "timers": s["timers"]})
                 return
@@ -949,7 +1030,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/v1/admin/timezone":
                 off = body.get("utc_offset")
                 if off is not None:
-                    s["location"]["utc_offset"] = int(off)
+                    try:
+                        s["location"]["utc_offset"] = reminders.utc_offset(off)
+                    except ValueError as e:
+                        self._json({"ok": False, "error": str(e)}, 400)
+                        return
                     s["location"]["source"] = "manual"
                     s["location"]["tz_id"] = ""
                     s["location"]["updated"] = store.now_ts()

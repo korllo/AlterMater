@@ -265,15 +265,47 @@ inline void pageAgent() {
   DT(fitText(app.detail, 208), 120, 194);
 }
 
+inline const char *reminderName(reminders::Kind kind) {
+  if (app.localeEn) return local_reminders::name(kind);
+  return kind==reminders::Kind::Focus ? "专注" : kind==reminders::Kind::Timer ? "倒计时" : "闹钟";
+}
+
+inline void drawNextReminder() {
+  int64_t utc=time(nullptr);
+  auto e=local_reminders::upcoming();
+  spr.drawFastHLine(14,174,212,C_SEAM2);
+  datum(ML_DATUM);
+  spr.setTextColor(C_DIM,C_BG);
+  DT(app.localeEn?"Up next":"下一项",15,186);
+  if (!local_reminders::allowed()) {
+    datum(MR_DATUM); DT(app.localeEn?"Quiet":"免打扰",225,186);
+  }
+  datum(ML_DATUM); spr.setTextColor(C_TXT,C_BG);
+  if (!reminders::clockReady(utc)) { DT(app.localeEn?"Waiting for clock":"等待校时",15,207); return; }
+  if (e.kind==reminders::Kind::None) { DT(app.localeEn?"No reminders":"暂无提醒",15,207); return; }
+  int minute=(e.due+app.tzOffset)%86400/60;
+  char stamp[12]; snprintf(stamp,sizeof stamp,"%02d:%02d",minute/60,minute%60);
+  const char *label=(!local_reminders::schedule.quiet.hideLabels && e.label && *e.label)
+                      ? e.label:reminderName(e.kind);
+  int minutes=(e.due-utc+59)/60;
+  char relative[30];
+  if (minutes>=1440) snprintf(relative,sizeof relative,app.localeEn?"in %dd %dh":"%d天%d小时后",minutes/1440,(minutes/60)%24);
+  else if (minutes>=60) snprintf(relative,sizeof relative,app.localeEn?"in %dh %dm":"%d小时%d分后",minutes/60,minutes%60);
+  else snprintf(relative,sizeof relative,app.localeEn?"in %dm":"%d分钟后",minutes);
+  int limit=max(58,204-spacedWidth(relative));
+  DT(fitText(String(stamp)+" "+label,limit),15,207);
+  datum(MR_DATUM);spr.setTextColor(C_ACC,C_BG);DT(relative,225,207);
+}
+
 // ---------------- 日历 ----------------
 inline void pageCalendar() {
   struct tm lt;
   localTm(lt);
 
-  int y = app.calYear ? app.calYear : (lt.tm_year + 1900);
-  int m = app.calMonth ? app.calMonth : (lt.tm_mon + 1);
-  int today = app.calToday ? app.calToday : lt.tm_mday;
-  if (!app.calRows) buildLocalCalendar(y, m, today);
+  if (!reminders::clockReady(time(nullptr))) { drawNextReminder(); return; }
+  int y=lt.tm_year+1900, m=lt.tm_mon+1, today=lt.tm_mday;
+  if (!app.calRows || app.calYear!=y || app.calMonth!=m || app.calToday!=today)
+    buildLocalCalendar(y,m,today);
 
   char head[32];
   if (app.localeEn) snprintf(head, sizeof(head), "%d %s", y, MON_NAME(m));
@@ -288,11 +320,11 @@ inline void pageCalendar() {
 
   spr.drawFastHLine(18, 40, 204, C_SEAM2);
 
-  const int x0 = 20, cw = 29, y0 = 68, ch = 23;
+  const int x0 = 20, cw = 29, y0 = 56, ch = 19;
   datum(MC_DATUM);
   for (int c = 0; c < 7; c++) {
     spr.setTextColor(C_FAINT, C_BG);
-    DT(WD_SHORT(c), x0 + c * cw + cw / 2, 56);
+    DT(WD_SHORT(c), x0 + c * cw + cw / 2, 48);
   }
 
   for (int r = 0; r < app.calRows && r < 6; r++) {
@@ -313,6 +345,7 @@ inline void pageCalendar() {
       }
     }
   }
+  drawNextReminder();
 }
 
 // ---------------- 天气 ----------------
@@ -398,20 +431,32 @@ inline void pageTodo() {
 
 // ---------------- 倒计时 ----------------
 inline void pageTimer() {
-  datum(MC_DATUM);
-  spr.setTextColor(C_DIM, C_BG);
-  DT(app.timerLabel.length() ? app.timerLabel : LL("focus", "FOCUS"), 120, 46);
-
-  char buf[8];
-  int sec = currentTimer();
-  snprintf(buf, sizeof(buf), "%02d:%02d", sec / 60, sec % 60);
-  drawBigTime(buf, 120, 70, 58, app.timerRunning ? C_DONE : C_OFF);
-
-  spr.setTextColor(app.timerRunning ? C_DONE : C_DIM, C_BG);
-  const char* st = app.timerRunning ? LL("running_timer", "RUNNING")
-                                    : (app.timerTotal ? LL("paused", "PAUSED")
-                                                      : LL("not_started", "NOT SET"));
-  DT(st, 120, 176);
+  using reminders::Phase;
+  const auto phase=local_reminders::focus.saved.phase;
+  bool active=phase==Phase::Running || phase==Phase::Paused;
+  bool showFocus=active || !app.timerTotal || (phase==Phase::Done && !app.timerRunning);
+  bool running=showFocus ? phase==Phase::Running : app.timerRunning;
+  datum(MC_DATUM); spr.setTextColor(C_DIM,C_BG);
+  String title=showFocus ? (app.localeEn?"25 min focus":"25分钟专注") :
+      ((!local_reminders::schedule.quiet.hideLabels && app.timerLabel.length()) ? app.timerLabel :
+       String(app.localeEn?"Timer":"倒计时"));
+  DT(fitText(title,210),120,37);
+  int sec=showFocus?local_reminders::focus.left(millis()):currentTimer();
+  char digits[16]; snprintf(digits,sizeof digits,"%02d:%02d",sec/60,sec%60);
+  if (!showFocus && local_reminders::remoteWaiting) {
+    datum(MC_DATUM);spr.setTextColor(C_DIM,C_BG);DT("--:--",120,96);
+  } else drawBigTime(digits,120,70,strlen(digits)>5?42:58,running?C_DONE:C_TXT);
+  spr.setTextColor(running?C_DONE:C_DIM,C_BG);
+  const char *status=running ? (app.localeEn?"Running":"运行中") :
+      (showFocus && phase==Phase::Done)?(app.localeEn?"Finished":"已完成"):
+      (active || (!showFocus && app.timerTotal))?(app.localeEn?"Paused":"已暂停"):(app.localeEn?"Ready":"就绪");
+  if ((showFocus && local_reminders::focus.waiting) || (!showFocus && local_reminders::remoteWaiting)) status=app.localeEn?"Waiting for clock":"等待校时";
+  DT(status,120,153);
+  const char *gesture=phase==Phase::Running ? (app.localeEn?"Hold 1s, release to pause":"按住1秒松开暂停") :
+      phase==Phase::Paused ? (app.localeEn?"Hold 1s, release to resume":"按住1秒松开继续"):
+      (app.localeEn?"Hold 1s, release for focus":"按住1秒松开启动专注");
+  spr.setTextColor(C_ACC,C_BG);DT(fitText(gesture,222),120,187);
+  if (!local_reminders::allowed()) {spr.setTextColor(C_DIM,C_BG);DT(app.localeEn?"Quiet":"免打扰",120,208);}
 }
 
 // ---------------- 行情页 ----------------
@@ -558,11 +603,17 @@ inline void drawAlarmOverlay() {
 
   datum(MC_DATUM);
   spr.setTextColor(C_RUN, C_BG);
-  DT(LL("alarm", "ALARM"), 120, 136);
+  DT(local_reminders::noticeKind!=reminders::Kind::None ? reminderName(local_reminders::noticeKind) :
+     LL("alarm","ALARM"),120,136);
   spr.setTextColor(C_TXT, C_BG);
   DT(app.alarmTime, 120, 164);
   spr.setTextColor(C_DIM, C_BG);
-  DT(app.alarmLabel, 120, 192);
+  if (!local_reminders::schedule.quiet.hideLabels) DT(fitText(app.alarmLabel,206),120,190);
+  if (local_reminders::noticeKind!=reminders::Kind::None) {
+    String hint=app.localeEn?"Tap to dismiss":"轻点关闭";
+    if(local_reminders::noticeQuiet) hint=String(app.localeEn?"Quiet | ":"免打扰 ")+hint;
+    DT(hint,120,211);
+  }
 }
 
 // ---------------- 页面指示点 ----------------
@@ -684,6 +735,12 @@ inline void drawClockFace() {
     snprintf(utility,sizeof utility,"%d",app.todoOpenCount);
   }
   const char *utilityLabel=timer ? (app.localeEn?"Timer":"计时") : (app.localeEn?"To-do":"待办");
+  char upcomingLabel[32];
+  if (app.face=="modular" && reminders::modularTile(local_reminders::upcoming(),time(nullptr),
+          app.tzOffset,app.localeEn,upcomingLabel,utility)) {
+    timer=true; // clock icon in the existing utility tile
+    utilityLabel=upcomingLabel;
+  }
   clock_faces::Data data{lt.tm_hour,lt.tm_min,lt.tm_sec,lt.tm_mon+1,lt.tm_mday,valid,
       app.timeFormat=="12h",timer,date,app.city.c_str(),weatherLabel,weather,unit,utilityLabel,utility};
   using clock_faces::Face;

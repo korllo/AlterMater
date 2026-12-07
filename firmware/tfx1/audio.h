@@ -72,7 +72,9 @@ inline void audioSelfTest() { aud::run(); }
 // A single worker owns playback. The queue copies POD values; no String objects
 // cross FreeRTOS queue boundaries. Remote commands report completion to sync.
 enum class AudioKind : uint8_t { Tone, Hour, Alarm, Timer, Preview, Alert, Dynamic };
+enum class AudioUse : uint8_t { Manual, Routine, Weather };
 struct AudioRequest {
+  AudioUse use;
   weather_playback::Card *alert; // owned by the worker after successful enqueue
   AudioKind kind;
   speech::Format format;
@@ -82,6 +84,7 @@ struct AudioRequest {
 static QueueHandle_t audioQueue = nullptr;
 static SemaphoreHandle_t audioHardware = nullptr;
 bool fetchSpeechClip(const char *digest, speech::Format format, uint8_t *&data, size_t &bytes);
+bool quietForPlayback(const AudioRequest &job);
 void finishAudioRequest(const AudioRequest &job, const char *result, bool ok);
 
 inline bool playSpeech(speech::Clip clip, int volume, const weather_playback::Card *alert) {
@@ -122,6 +125,11 @@ inline void audioTask(void *) {
   AudioRequest job;
   for (;;) {
     if (xQueueReceive(audioQueue, &job, portMAX_DELAY) != pdTRUE) continue;
+    if (quietForPlayback(job)) {
+      delete job.alert; job.alert=nullptr;
+      finishAudioRequest(job,"quiet",true);
+      continue;
+    }
     uint8_t *downloaded = nullptr;
     size_t bytes = 0;
     speech::Clip clip{};
@@ -147,12 +155,13 @@ inline void audioTask(void *) {
     }
     xSemaphoreTake(audioHardware, portMAX_DELAY);
     while (aud::g_holdActive) delay(40);
-    bool ok = job.kind == AudioKind::Tone ? chimePlayPreset(job.hour, job.preset, job.volume, job.alert)
-                                          : playSpeech(clip, job.volume, job.alert);
+    bool silenced = quietForPlayback(job);
+    bool ok = silenced || (job.kind == AudioKind::Tone ? chimePlayPreset(job.hour, job.preset, job.volume, job.alert)
+                                          : playSpeech(clip, job.volume, job.alert));
     if (job.alert) { weather_playback::finished(); delete job.alert; job.alert = nullptr; }
     xSemaphoreGive(audioHardware);
     free(downloaded);
-    finishAudioRequest(job, !ok ? "audio_error" : job.volume <= 0 ? "muted" : result, ok);
+    finishAudioRequest(job, !ok ? "audio_error" : silenced ? "quiet" : job.volume <= 0 ? "muted" : result, ok);
   }
 }
 
@@ -168,10 +177,12 @@ inline void startAudioWorker() {
 
 inline bool queueAudio(AudioKind kind, int hour, int volume, const String &preset = "",
                        const String &id = "", const String &digest = "",
-                       speech::Format format = speech::Format::Pcm8, const weather_playback::Card *alert = nullptr) {
+                       speech::Format format = speech::Format::Pcm8, const weather_playback::Card *alert = nullptr,
+                       AudioUse use = AudioUse::Manual) {
   if (!audioQueue || preset.length() >= sizeof(AudioRequest::preset)) return false;
   AudioRequest job{};
   job.kind = kind;
+  job.use = use;
   job.format = format;
   job.hour = hour;
   job.volume = volume;

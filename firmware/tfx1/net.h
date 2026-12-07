@@ -197,6 +197,13 @@ struct AppState {
 
 static DeviceConfig cfg;
 static AppState app;
+#include "reminder_runtime.h"
+inline bool quietForPlayback(const AudioRequest &job) {
+  if(job.use==AudioUse::Manual) return false;
+  AppGuard lk;
+  bool severe=job.alert && (!strcasecmp(job.alert->severity,"Severe") || !strcasecmp(job.alert->severity,"Extreme"));
+  return !local_reminders::allowed(job.alert && job.alert->preview,severe);
+}
 inline int currentTimer() {
   return device_policy::timerSeconds(app.timerRemain, app.timerRunning, app.timerAnchor, millis());
 }
@@ -328,21 +335,27 @@ inline const char* LL(const char* key, const char* fallback) {
 }
 
 inline const char* WD_SHORT(int i) {
-  if (i < 0 || i > 6 || !i18nReady) return "";
+  if (i < 0 || i > 6) return "";
+  static const char *const en[]={"Mo","Tu","We","Th","Fr","Sa","Su"};
+  static const char *const zh[]={"一","二","三","四","五","六","日"};
+  if (!i18nReady) return app.localeEn ? en[i] : zh[i];
   JsonArray a = I18N["weekdays"].as<JsonArray>();
   const char* v = a[i] | (const char*)nullptr;
   return v ? v : "";
 }
 
 inline const char* WD_FULL(int i) {
-  if (i < 0 || i > 6 || !i18nReady) return "";
+  if (i < 0 || i > 6) return "";
+  if (!i18nReady) return WD_SHORT(i);
   JsonArray a = I18N["weekdays_full"].as<JsonArray>();
   const char* v = a[i] | (const char*)nullptr;
   return v ? v : "";
 }
 
 inline const char* MON_NAME(int m) {
-  if (m < 1 || m > 12 || !i18nReady) return "";
+  if (m < 1 || m > 12) return "";
+  static const char *const en[]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+  if (!i18nReady) return en[m-1];
   JsonArray a = I18N["months"].as<JsonArray>();
   const char* v = a[m - 1] | (const char*)nullptr;
   return v ? v : "";
@@ -653,7 +666,7 @@ inline void servePortalLoop() {
       suppressAutoSetup = false;
     } else if (!lostSince) {
       lostSince = millis();
-    } else if (!suppressAutoSetup && millis() - lostSince >= 60000) {
+    } else if (!suppressAutoSetup && !local_reminders::offlineHome() && millis() - lostSince >= 60000) {
       startPortal(true);
       lostSince = millis();
     }
@@ -860,12 +873,17 @@ inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst m
     if (cmd == "ALERT:voice") kind = AudioKind::Alert;
     else if (app.voiceMode && cmd == "BEEP:once") kind = AudioKind::Alarm;
     else if (app.voiceMode && cmd == "TIMER:done") kind = AudioKind::Timer;
-    if (queueAudio(kind, 1, app.volume, "beep", id, "", speech::Format::Pcm8, &card)) g_busyId = id;
+    bool weather = cmd.startsWith("ALERT:");
+    if (!weather && local_reminders::schedule.local) {
+      // Previous-protocol deliveries can still be in flight while upgrading.
+      if (persistAck(id)) g_busyId="";
+    } else if (queueAudio(kind, 1, app.volume, "beep", id, "", speech::Format::Pcm8, &card,
+                          weather ? AudioUse::Weather : AudioUse::Routine)) g_busyId = id;
     return;
   } else if (cmd.startsWith("VOICE:") || cmd.startsWith("VOICE16:")) {
     bool wide = cmd.startsWith("VOICE16:");
     if (queueAudio(AudioKind::Dynamic, 1, app.volume, "", id, cmd.substring(wide ? 8 : 6),
-                   wide ? speech::Format::MuLaw16 : speech::Format::Pcm8, &card)) g_busyId = id;
+                   wide ? speech::Format::MuLaw16 : speech::Format::Pcm8, &card, AudioUse::Weather)) g_busyId = id;
     return;
   } else if (cmd.startsWith("OTA:")) {
     if (id.isEmpty() || g_updating || g_otaSpec.length()) return;
@@ -1000,11 +1018,13 @@ inline bool applySyncBody(String &body, bool &changed) {
     app.usColors = (strcmp(cs, "cn") != 0);
   }
   // 闹钟
-  JsonObject al = doc["alarm"];
-  app.alarmActive = !al.isNull();
-  if (app.alarmActive) {
-    app.alarmLabel = String((const char*)(al["label"] | ""));
-    app.alarmTime = String((const char*)(al["time"] | ""));
+  if (local_reminders::noticeKind == reminders::Kind::None) {
+    JsonObject al = doc["alarm"];
+    app.alarmActive = !(doc["local_reminders"]|false) && !al.isNull();
+    if (app.alarmActive) {
+      app.alarmLabel = (doc["quiet"]["hide_labels"]|true) ? "" : (al["label"] | "");
+      app.alarmTime = al["time"] | "";
+    }
   }
 
   // 灾害预警
@@ -1028,6 +1048,9 @@ inline bool applySyncBody(String &body, bool &changed) {
     app.chimeVol = chime["volume"] | 60;
     app.chimePreset = String((const char*)(chime["preset"] | "westminster"));
   }
+
+  local_reminders::snapshot(doc.as<JsonObjectConst>());
+  local_reminders::tick(true);
 
   JsonArray cmds = doc["cmd"];
   if (!cmds.isNull()) {
@@ -1171,7 +1194,9 @@ inline int kaGet(const String &url, String &out) {
 inline String syncUrl(const char *endpoint) {
   AppGuard lk;
   return cfg.backend + endpoint + "?mac=" + WiFi.macAddress() +
-         weather_playback::report() + "&cap=ack1&speech=1&voice16=1&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
+         weather_playback::report() + "&cap=ack1&speech=1&voice16=1&reminders=1&focus_state=" + local_reminders::stateName() +
+         "&focus_remain=" + String(local_reminders::focus.left(millis())) +
+         "&focus_due=" + String((long)local_reminders::focus.saved.due) + "&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
          "&speech_sha=" + app.speechSha + "&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +
          "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
          "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
@@ -1206,9 +1231,12 @@ inline bool syncOnce() {
 
 inline void netTask(void *) {
   unsigned long lastAssociation = 0, failedAt = 0, backoff = 0;
+  bool hadLink = false;
   for (;;) {
     if (g_portalActive || g_updating) { delay(100); continue; }
     bool connected = WiFi.status() == WL_CONNECTED;
+    if (connected && !hadLink) startNetworkClock();
+    hadLink = connected;
     if (!connected && millis() - lastAssociation >= 10000UL) {
       lastAssociation = millis();
       kaClose();

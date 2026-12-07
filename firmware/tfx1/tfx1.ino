@@ -293,6 +293,7 @@ void setup() {
   uiBegin();
 
   loadConfig();
+  local_reminders::restore();
   if (!g_bootUpgrade.startsWith(String(FW_VERSION) + "#")) g_bootUpgrade = "";
   applyBrightness(app.brightness);
   Serial.printf("后台: %s\n", cfg.backend.c_str());
@@ -306,7 +307,7 @@ void setup() {
     app.detail = LL("long_press_hint", "Hold touch to configure");
     app.page = "agent";
     render();
-    startPortal(true);
+    if (!local_reminders::offlineHome() || cfg.ssid.isEmpty()) startPortal(true);
   } else {
     postEvent("boot", app.page);
   }
@@ -319,6 +320,7 @@ void setup() {
 
 void loop() {
   g_beat++;
+  { AppGuard lk; local_reminders::tick(); }
   servePortalLoop();
 
   static bool showingPortal = false;
@@ -413,7 +415,9 @@ void loop() {
     time_t utc = time(nullptr);
     if (hourly.due(utc, app.tzOffset, app.chimeOn)) {
       int64_t hour = (utc + app.tzOffset) / 3600;
-      if (queueAudio(app.voiceMode ? AudioKind::Hour : AudioKind::Tone, hour % 24, app.chimeVol, app.chimePreset)) hourly.lastPlayed = hour;
+      if (!local_reminders::allowed() || queueAudio(app.voiceMode ? AudioKind::Hour : AudioKind::Tone,
+            hour % 24, app.chimeVol, app.chimePreset, "", "", speech::Format::Pcm8, nullptr, AudioUse::Routine))
+        hourly.lastPlayed = hour;
     }
 
     applyBrightness(app.brightness);
@@ -426,9 +430,9 @@ void loop() {
       if (g_busyId.length()) g_completedId = g_busyId;
     }
     if (selfTestAt && millis() - selfTestAt >= 8000) { selfTestAt = 0; g_needRender = true; }
-    int remaining = currentTimer();
+    int remaining = local_reminders::focus.saved.phase==reminders::Phase::Running ? local_reminders::focus.left(millis()) : currentTimer();
     bool alertFrame = !app.alarmActive && weather_playback::due(millis());
-    if (!selfTestAt && (g_needRender || alertFrame || (app.page == "clock" && millis() - lastClock >= 1000) ||
+    if (!selfTestAt && (g_needRender || alertFrame || ((app.page == "clock" || app.page == "calendar") && millis() - lastClock >= 1000) ||
                         (app.page == "timer" && lastTimer != remaining))) {
       g_needRender = false;
       lastTimer = remaining;
@@ -458,6 +462,12 @@ void loop() {
           awaitingSecond = false;
           Serial.println("长按 → 配网");
           startPortal();
+        } else if (local_reminders::noticeKind!=reminders::Kind::None && held>=40) {
+          awaitingSecond=false;
+          local_reminders::dismiss();
+        } else if (app.page=="timer" && held>=600) {
+          awaitingSecond=false;
+          local_reminders::touchFocus();
         } else if (held >= 40) {
           if (awaitingSecond && (millis() - lastTapAt) < 420) {
             awaitingSecond = false;
@@ -471,7 +481,7 @@ void loop() {
         touchBase += (v - touchBase) / 64;     // 基线慢速跟随，抵消温漂
       }
 
-      if (awaitingSecond && millis() - lastTapAt >= 420) {
+      if (!touchDown && awaitingSecond && millis() - lastTapAt >= 420) {
         awaitingSecond = false;
         nextPage();
       }

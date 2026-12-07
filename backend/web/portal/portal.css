@@ -35,6 +35,17 @@
 .pref-row .lbl { font-size: 13.5px; font-weight: 500; }
 .pref-row .sub { margin-top: 3px; font-size: 11.5px; color: var(--ink-3); }
 
+.alarm-fields { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.alarm-fields .field { flex: 1 1 115px; min-width: 0; }
+.alarm-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 10px; align-items: center; padding: 9px 0; }
+.alarm-row strong { margin-right: 6px; }
+.day-picker { border: 0; padding: 0; margin: 12px 0; display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.day-picker label, .choice-line { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.day-picker input, .choice-line input { accent-color: var(--blue); width: 16px; height: 16px; }
+.choice-line { margin: 12px 0; }
+.quiet-card { margin-top: 14px; }
+.quiet-card .pref-row, #alarmForm + .pref-row { margin-top: 14px; }
+
 .big-time { font-size: 40px; font-weight: 300; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 
 .plan-hero {

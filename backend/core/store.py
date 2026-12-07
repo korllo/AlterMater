@@ -12,6 +12,7 @@ import uuid
 import math
 from pathlib import Path
 from contextvars import ContextVar
+from . import reminders
 import threading
 import time
 
@@ -70,6 +71,7 @@ DEFAULT_STATE = {
     "todos": [],
     "timers": [],
     "alarms": [],
+    "quiet": reminders.DEFAULT_QUIET.copy(),
     "market_symbols": [
         {"id": "NVDA", "name": "NVIDIA", "kind": "equity"},
         {"id": "BTC-USD", "name": "Bitcoin", "kind": "cryptocurrency"},
@@ -96,6 +98,12 @@ def _merge(base, data):
             out[k].update(v)
         else:
             out[k] = v
+    for rows in (out["alarms"], out["timers"]):
+        reminders.repair_ids(rows)
+    try:
+        out["location"]["utc_offset"] = reminders.utc_offset(out["location"]["utc_offset"])
+    except ValueError:
+        out["location"]["utc_offset"] = 0
     return out
 
 
@@ -204,8 +212,10 @@ def save():
         os.replace(tmp, path)
 
 
-def enqueue(command, *, expires=0, alert_id=None, preview=False):
+def enqueue(command, *, expires=0, alert_id=None, preview=False, reminder=None):
     item = {"id": str(uuid.uuid4()), "command": command}
+    if reminder:
+        item["reminder"] = reminder
     if expires:
         item["expires"] = expires
     if alert_id:
@@ -216,6 +226,13 @@ def enqueue(command, *, expires=0, alert_id=None, preview=False):
             item["cmd_alert"]["preview"] = preview
     current()["cmd"].append(item)
     return item["id"]
+
+
+def cancel_reminders(kind, ident=None):
+    def keep(item):
+        reminder = item.get("reminder", {})
+        return reminder.get("kind") != kind or (ident is not None and reminder.get("id") != ident)
+    current()["cmd"][:] = [item for item in current()["cmd"] if keep(item)]
 
 
 def bump(reason=""):
@@ -257,15 +274,19 @@ def tick_timers():
     now = time.time()
     dirty = False
     for t in current()["timers"]:
-        if t.get("running") and t.get("started_at"):
-            deadline = t["started_at"] + t.get("remain_sec", 0)
+        if t.get("running") and t.get("started_at") is not None:
+            deadline = reminders.deadline(t)
             left = deadline - now
             if left <= 0:
                 t["remain_sec"] = t["live_remain"] = 0
                 t["running"] = False
                 t.pop("started_at", None)
-                if current()["device"].get("speech") and now - deadline < 120:
-                    enqueue("TIMER:done", expires=deadline + 120)
+                if current()["device"].get("local_reminders"):
+                    t["completed_deadline"] = deadline
+                elif (current()["device"].get("speech") and now - deadline < reminders.GRACE_SECONDS
+                      and not reminders.muted(current(), deadline)):
+                    enqueue("TIMER:done", expires=deadline + reminders.GRACE_SECONDS,
+                            reminder={"kind": "timer", "id": t.get("id"), "due": deadline})
                 dirty = True
                 log_event({"type": "timer_done", "id": t.get("id"), "label": t.get("label")})
             else:
@@ -279,30 +300,30 @@ def tick_timers():
 
 
 def check_alarms():
-    """每分钟检查一次。命中则置 alarm_active 并下发蜂鸣。"""
-    if current().get("alarm_active"):
-        return False
-    t = local_struct()
-    hhmm = "%02d:%02d" % (t.tm_hour, t.tm_min)
-    weekday = t.tm_wday          # 0 = 周一
-    today = local_stamp()
+    """Settle each daily occurrence once within the shared 120-second grace period."""
+    now = now_ts()
     fired = False
-    for a in current()["alarms"]:
-        if not a.get("enabled"):
-            continue
-        if a.get("time") != hhmm:
-            continue
-        days = a.get("days") or []
-        if days and weekday not in days:
-            continue
-        if a.get("last_fire") == today:
-            continue
-        a["last_fire"] = today
-        current()["alarm_active"] = {"label": a.get("label") or "", "time": hhmm, "ts": now_ts()}
-        enqueue("BEEP:once", expires=now_ts() + 120)
-        log_event({"type": "alarm", "time": hhmm, "label": a.get("label")})
-        fired = True
-        break
+    # Include the preceding minute(s), even across midnight or a weekday change.
+    offset = current()["location"]["utc_offset"]
+    minute = now - (now + offset) % 60
+    for due in reversed(range(minute, now - reminders.GRACE_SECONDS, -60)):
+        t = local_struct(due)
+        hhmm = "%02d:%02d" % (t.tm_hour, t.tm_min)
+        date = local_stamp(due)
+        for a in current()["alarms"]:
+            if not a.get("enabled") or a.get("time") != hhmm or a.get("last_fire") == date:
+                continue
+            if a.get("days") and t.tm_wday not in a["days"]:
+                continue
+            a["last_fire"] = date
+            if not current()["device"].get("local_reminders"):
+                a["legacy_fired_date"] = date
+                current()["alarm_active"] = {"label": a.get("label") or "", "time": hhmm, "ts": due}
+                if not reminders.muted(current(), due):
+                    enqueue("BEEP:once", expires=due + reminders.GRACE_SECONDS,
+                            reminder={"kind": "alarm", "id": a.get("id"), "date": date})
+            log_event({"type": "alarm", "time": hhmm, "label": a.get("label")})
+            fired = True
     if fired:
         current()["rev"] += 1
         save()
@@ -346,16 +367,72 @@ def bump_market():
     _notify()
 
 
+def negotiate_reminders(capable):
+    state = current()
+    device = state["device"]
+    local = capable and reminders.fits_device(state)
+    if bool(device.get("local_reminders")) == local and bool(device.get("reminders")) == capable:
+        return False
+    if device.get("local_reminders") and not local:
+        # The old owner could already have fired while disconnected.
+        tick_timers()
+        check_alarms()
+        for timer in state["timers"]:
+            timer.pop("completed_deadline", None)
+    if local:
+        state["alarm_active"] = None
+        for alarm in state["alarms"]:
+            if alarm.get("last_fire") and "legacy_fired_date" not in alarm and not device.get("reminders"):
+                alarm["legacy_fired_date"] = alarm["last_fire"]
+        # A scheduled command never offered to the old firmware is still due.
+        # Once offered, an absent acknowledgement cannot prove it did not play.
+        for queued in state["cmd"]:
+            receipt = queued.get("reminder")
+            if not receipt or queued.get("offered") or queued.get("expires", 0) <= now_ts():
+                continue
+            if receipt["kind"] == "alarm":
+                for alarm in state["alarms"]:
+                    if alarm.get("id") == receipt["id"] and alarm.get("legacy_fired_date") == receipt["date"]:
+                        alarm.pop("legacy_fired_date", None)
+            elif receipt["kind"] == "timer":
+                for timer in state["timers"]:
+                    if timer.get("id") == receipt["id"] and not timer.get("running") and timer.get("remain_sec") == 0:
+                        timer["completed_deadline"] = receipt["due"]
+    device.update(reminders=capable, local_reminders=local)
+    bump("reminders:local" if local else "reminders:server")
+    return True
+
+
+def deliverable(item, now):
+    state = current()
+    device = state["device"]
+    cmd = item["command"]
+    if item.get("expires") and item["expires"] <= now:
+        return False
+    if not device.get("speech") and cmd.startswith(("VOICE:", "VOICE16:", "ALERT:", "TIMER:")):
+        return False
+    if not device.get("voice16") and cmd.startswith("VOICE16:"):
+        return False
+    if cmd in ("BEEP:once", "TIMER:done"):
+        return not device.get("local_reminders") and not reminders.muted(state, now)
+    if item.get("alert_id"):
+        metadata = item.get("cmd_alert") or {}
+        return not reminders.muted(state, now, metadata.get("severity", ""),
+                                   bool(metadata.get("preview", item.get("preview", False))))
+    return True
+
+
 def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
     """设备同步载荷。rev 未变时只回 changed=false，省流量也省重绘。"""
     tick_timers()
     # 有排队命令就必须发整包：否则 rev 相同会被 early-return 掉，命令永远送不出去
     queue = current()["cmd"]
-    new_queue = [q for q in queue if not (
-        (q.get("expires") and q["expires"] <= now_ts()) or
-        (not current()["device"].get("speech") and
-         q["command"].startswith(("VOICE:", "VOICE16:", "ALERT:", "TIMER:"))) or
-        (not current()["device"].get("voice16") and q["command"].startswith("VOICE16:")))]
+    now = now_ts()
+    quiet = reminders.quiet_now(current(), now)
+    if current().get("_quiet_active", False) != quiet:
+        current()["_quiet_active"] = quiet
+        bump("quiet:transition")
+    new_queue = [q for q in queue if deliverable(q, now)]
     if acknowledged and new_queue and ack == new_queue[0]["id"]:
         new_queue.pop(0)
     if len(new_queue) != len(queue):
@@ -368,6 +445,14 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
     if rev is not None and str(rev) == str(current()["rev"]) and not pending:
         return {"rev": current()["rev"], "changed": False, "server_time": now_ts()}
 
+    state = current()
+    local_reminders = bool(state["device"].get("local_reminders"))
+    chime = dict(state["chime"])
+    if quiet and not state["device"].get("reminders"):
+        chime["enabled"] = False
+    next_reminder = reminders.next_item(state, now)
+    if next_reminder:
+        next_reminder["label"] = reminders.screen_label(next_reminder["label"])
     t = local_struct()
     payload = {
         "rev": current()["rev"],
@@ -389,12 +474,16 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
         "settings": current()["settings"],
         "weather": current()["weather"],
         "todos": current()["todos"],
-        "timers": current()["timers"],
+        "timers": reminders.timer_rows(state, now),
+        "local_reminders": local_reminders,
+        "alarms": reminders.alarm_rows(state),
+        "quiet": state["quiet"],
+        "next_reminder": next_reminder,
         "market_rev": current().get("market_rev", 0),
         "market_range": current().get("market_range", "1D"),
-        "alarm": current().get("alarm_active"),
+        "alarm": None if local_reminders else current().get("alarm_active"),
         "alert": current().get("alert"),
-        "chime": current().get("chime") or {"enabled": False, "volume": 60, "preset": "westminster"},
+        "chime": chime,
         "cmd": [item["command"] for item in pending],
     }
     if pending and pending[0].get("cmd_alert"):
@@ -409,6 +498,9 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
     if pending:
         if acknowledged:
             payload["cmd_id"] = pending[0]["id"]
+            if pending[0].get("reminder") and not pending[0].get("offered"):
+                pending[0]["offered"] = True
+                save()
         else:
             queue.pop(0)
             save()

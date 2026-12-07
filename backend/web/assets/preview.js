@@ -299,6 +299,11 @@
     }
   }
 
+  function reminderTime(st, due) {
+    const local = new Date((due + (st.location?.utc_offset || 0)) * 1000);
+    return two(local.getUTCHours()) + ":" + two(local.getUTCMinutes());
+  }
+
   function faceModular(ctx, st, t) {
     const p = clockParts(st), w = st.weather || {};
     const noObservation = w.updated === 0 && !w.obs_time && !w.text && !w.source;
@@ -316,6 +321,16 @@
        title:timer ? (zh ? "倒计时" : "TIMER") : (zh ? "待办" : "TO DO"),
        value:timer ? two(Math.floor(remaining / 60)) + ":" + two(remaining % 60) : count ?? "—"},
     ];
+    const next = st.device?.reminders ? st.next_reminder : null;
+    if (next && next.due > st.server_time) {
+      const minutes = Math.ceil((next.due - st.server_time) / 60);
+      const units = zh ? ["分", "时", "天"] : ["m", "h", "d"];
+      const scale = minutes >= 1440 ? 2 : minutes >= 60 ? 1 : 0;
+      const number = Math.floor(minutes / [1, 60, 1440][scale]);
+      const kind = (zh ? {alarm: "闹钟", timer: "计时", focus: "专注"} : {alarm: "Alm", timer: "Tmr", focus: "Foc"})[next.kind] || "";
+      Object.assign(tiles[1], {icon: "timer", title: kind + (zh ? "" : " ") + number + units[scale],
+        value: reminderTime(st, next.due)});
+    }
     tiles.forEach((tile, i) => {
       const x = 12 + 112 * i;
       panel(ctx, x, 133, 104, 78, 10, tile.bg);
@@ -427,10 +442,11 @@
     ctx.strokeStyle = "#1e2733"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(18, 40.5); ctx.lineTo(222, 40.5); ctx.stroke();
 
-    const x0 = 20, cw = 29, y0 = 68, ch = 23;
+    const desktop = !!st.device?.reminders;
+    const x0 = 20, cw = 29, y0 = desktop ? 56 : 68, ch = desktop ? 19 : 23;
     const wds = t.weekdays || ["M", "T", "W", "T", "F", "S", "S"];
     for (let c = 0; c < 7; c++) {
-      text(ctx, wds[c], x0 + c * cw + cw / 2, 56, 10, "#39424f", "center", 500);
+      text(ctx, wds[c], x0 + c * cw + cw / 2, desktop ? 48 : 56, 10, "#39424f", "center", 500);
     }
 
     (cal.rows || []).forEach((row, r) => {
@@ -448,6 +464,29 @@
         text(ctx, String(d), cx, cy, 13, dcol, "center", d === cal.today ? 600 : 400);
       }
     });
+
+    if (desktop) {
+      const next = st.next_reminder;
+      line(ctx, 16, 174, 224, 174, C.track);
+      text(ctx, isEn ? "Up next" : "下一项", 16, 186, 11, C.dim);
+      if (st.quiet_active) text(ctx, isEn ? "Quiet" : "免打扰", 224, 186, 11, C.dim, "right");
+      if (!next || !st.server_time) {
+        text(ctx, !st.server_time ? (isEn ? "Waiting for time" : "等待校时") : (isEn ? "No reminders" : "暂无提醒"), 16, 207, 12, C.dim);
+      } else {
+        const clock = reminderTime(st, next.due);
+        const kind = (isEn ? {focus:"Focus", timer:"Timer", alarm:"Alarm"} : {focus:"专注", timer:"倒计时", alarm:"闹钟"})[next.kind] || "";
+        const label = next.kind !== "focus" && st.quiet?.hide_labels === false && next.label ? next.label : kind;
+        const minutes = Math.max(0, Math.ceil((next.due - st.server_time) / 60));
+        const hours = Math.floor(minutes / 60);
+        let delta = minutes + (isEn ? "m" : "分钟");
+        if (minutes >= 1440) delta = Math.floor(hours / 24) + (isEn ? "d " : "天") + hours % 24 + (isEn ? "h" : "小时");
+        else if (minutes >= 60) delta = hours + (isEn ? "h " : "小时") + minutes % 60 + (isEn ? "m" : "分");
+        const relative = isEn ? "in " + delta : delta + "后";
+        ctx.font = "12px 'Segoe UI','Microsoft YaHei',sans-serif";
+        text(ctx, ellipsis(ctx, clock + " " + label, 198 - ctx.measureText(relative).width), 16, 207, 12, C.txt);
+        text(ctx, relative, 224, 207, 12, C.acc, "right");
+      }
+    }
   }
 
   function pageWeather(ctx, st, t) {
@@ -622,16 +661,35 @@
   function pageTimer(ctx, st, t) {
     const timers = st.timers || [];
     const tm = timers[timers.length - 1];
-    const lbl = tm && tm.label ? tm.label : ((t.labels && t.labels.focus) || "FOCUS");
-    text(ctx, lbl, 120, 46, 14, C.dim, "center");
-
-    const left = tm ? (tm.live_remain ?? tm.remain_sec) : 0;
-    const str = two(Math.floor(left / 60)) + ":" + two(left % 60);
-    bigTime(ctx, str, 120, 70, 58, tm && tm.running ? C.green : C.off);
-
-    let status = (t.labels && t.labels.not_started) || "—";
-    if (tm) status = tm.running ? (t.labels?.running_timer || "") : (t.labels?.paused || "");
-    text(ctx, status, 120, 176, 14, tm && tm.running ? C.green : C.dim, "center");
+    const desktop = !!st.device?.reminders;
+    const f = st.device?.focus;
+    const session = desktop && f && (f.state === "running" || f.state === "paused" || (f.state === "done" && !tm?.running));
+    const local = desktop && (session || !tm);
+    const en = t.locale === "en-US";
+    const running = local ? session && f.state === "running" : !!tm?.running;
+    let left = tm ? (tm.live_remain ?? tm.remain_sec) : 0;
+    if (local) {
+      left = session ? f.remain : 1500;
+      if (running && f.due && st.device_online) left = Math.max(0, f.due - st.server_time);
+    }
+    let title = tm?.label || t.labels?.focus || "FOCUS";
+    if (local) title = en ? "25 min focus" : "25分钟专注";
+    else if (desktop && (st.quiet?.hide_labels !== false || !tm?.label)) title = en ? "Timer" : "倒计时";
+    text(ctx, title, 120, desktop ? 37 : 46, 14, C.dim, "center");
+    const digits = two(Math.floor(left / 60)) + ":" + two(left % 60);
+    bigTime(ctx, digits, 120, 70, desktop && digits.length > 5 ? 42 : 58, running ? C.green : desktop ? C.txt : C.off);
+    let status = desktop ? (en ? "Ready" : "就绪") : t.labels?.not_started || "—";
+    if (running) status = desktop ? (en ? "Running" : "运行中") : t.labels?.running_timer || "RUNNING";
+    else if (session && f.state === "done") status = en ? "Finished" : "已完成";
+    else if (session || (!local && tm)) status = desktop ? (en ? "Paused" : "已暂停") : t.labels?.paused || "PAUSED";
+    text(ctx, status, 120, desktop ? 153 : 176, 14, running ? C.green : C.dim, "center");
+    if (desktop) {
+      const action = session && f.state === "running" ? (en ? "pause" : "暂停") :
+        session && f.state === "paused" ? (en ? "resume" : "继续") : (en ? "start focus" : "启动专注");
+      const hint = session && (f.state === "running" || f.state === "paused") ? "Hold 1s, release to " + action : "Hold 1s, release for focus";
+      text(ctx, en ? hint : "按住1秒松开" + action, 120, 187, 13, C.acc, "center");
+      if (st.quiet_active) text(ctx, en ? "Quiet" : "免打扰", 120, 208, 11, C.dim, "center");
+    }
   }
 
   function alarmOverlay(ctx, st, t) {
@@ -644,7 +702,7 @@
     ctx.beginPath(); ctx.moveTo(cx, 70); ctx.lineTo(cx, 86); ctx.lineTo(cx + 10, 92); ctx.stroke();
     text(ctx, (t.labels && t.labels.alarm) || "ALARM", cx, 136, 13, C.amber, "center", 500);
     text(ctx, st.alarm.time || "", cx, 164, 22, C.txt, "center", 500);
-    if (st.alarm.label) text(ctx, st.alarm.label, cx, 192, 11, C.dim, "center");
+    if (st.alarm.label && (!st.device?.reminders || st.quiet?.hide_labels === false)) text(ctx, st.alarm.label, cx, 192, 11, C.dim, "center");
   }
 
   const CLOCK_FACES = {

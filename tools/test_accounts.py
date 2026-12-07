@@ -185,6 +185,85 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(s["device"]["diag"]["speech_result"], "dynamic_ok")
         self.assertNotIn("alert_playback", self.request("GET", "admin/state?mac=" + mac, buyer)[0])
 
+    def test_reminder_settings_capacity_and_capability_protocol(self):
+        import time
+        _, buyer = self.account("customer", "clock-buyer")
+        _, owner = self.account("owner", "clock-admin")
+        _, viewer = self.account("viewer", "clock-reader")
+        mac = "02:00:00:00:06:01"
+        self.db.touch_device(mac, "fixture")
+        pair, _ = self.request("GET", "device/bindcode?mac=" + mac, owner)
+        self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+        params = "?mac=" + mac
+        quiet = {"start": "21:15", "end": "07:30", "enabled": True, "hide_labels": False}
+        self.request("POST", "admin/quiet" + params, body=quiet, status=401)
+        self.request("POST", "admin/quiet" + params, viewer, quiet, status=403)
+        self.request("POST", "admin/quiet?mac=02:00:00:00:06:02", buyer, quiet, status=403)
+        self.request("POST", "admin/quiet" + params, buyer, {"start": "25:00"}, status=400)
+        saved, _ = self.request("POST", "admin/quiet" + params, buyer, quiet)
+        self.assertEqual(saved["quiet"]["end"], "07:30")
+        self.request("POST", "admin/timezone" + params, buyer, {"utc_offset": 99999999}, status=400)
+        alarm = "admin/alarm" + params
+        timer = "admin/timer" + params
+        self.request("POST", alarm, buyer, {"action": "add", "days": [7]}, status=400)
+        later = time.strftime("%H:%M", time.gmtime(time.time() + 9*3600))
+        for i in range(16):
+            added, _ = self.request("POST", alarm, buyer, {"action": "add", "time": later, "label": str(i)})
+        self.assertEqual(len({a["id"] for a in added["alarms"]}), 16)
+        self.request("POST", alarm, buyer, {"action": "add"}, status=400)
+        for i in range(8):
+            self.request("POST", timer, buyer, {"action": "start", "total_sec": 180})
+        self.request("POST", timer, buyer, {"action": "start", "total_sec": 180}, status=400)
+        self.request("POST", timer, buyer, {"action": "pause"})
+        paused, _ = self.request("GET", "device/sync" + params + "&cap=ack1&reminders=1")
+        self.assertFalse(paused["timers"][-1]["running"])
+        self.assertNotIn("completed_deadline", paused["timers"][-1])
+        self.request("POST", timer, buyer, {"action": "resume"})
+        due = int(time.time()) + 20
+        sync = params + "&cap=ack1&reminders=1&focus_state=running&focus_remain=20&focus_due=" + str(due)
+        snap, _ = self.request("GET", "device/wait" + sync + "&t=1")
+        self.assertTrue(snap["local_reminders"])
+        self.assertEqual(len(snap["alarms"]), 16)
+        self.assertEqual(len({t["id"] for t in snap["timers"] if t["deadline"] > 0}), 8)
+        self.assertFalse(snap["quiet"]["hide_labels"])
+        state, _ = self.request("GET", "admin/state" + params, buyer)
+        self.assertTrue(state["device"]["reminders"])
+        self.assertEqual(state["device"]["focus"]["due"], due)
+        self.assertEqual(state["next_reminder"]["due"], due)
+        old, _ = self.request("GET", "device/wait" + params + "&t=1&rev=" + str(snap["rev"]))
+        self.assertFalse(old["local_reminders"])
+        state, _ = self.request("GET", "admin/state" + params, buyer)
+        self.assertNotIn("focus", state["device"])
+        self.assertFalse(state["device"]["reminders"])
+
+    def test_old_wait_cannot_reclaim_ownership_after_new_sync(self):
+        from unittest.mock import patch
+        from core import store
+        mac = "02:00:00:00:06:03"
+        self.db.touch_device(mac, "fixture")
+        params = "?mac=" + mac
+        old, _ = self.request("GET", "device/sync" + params)
+        entered, resume = threading.Event(), threading.Event()
+        reply = []
+
+        def hold(*args):
+            entered.set()
+            resume.wait(3)
+
+        with patch.object(store, "wait_change", side_effect=hold):
+            t = threading.Thread(target=lambda: reply.append(self.request("GET", "device/wait" + params +
+                                 "&rev=" + str(old["rev"]) + "&t=1")[0]))
+            t.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                new, _ = self.request("GET", "device/sync" + params + "&cap=ack1&reminders=1")
+                self.assertTrue(new["local_reminders"])
+            finally:
+                resume.set()
+                t.join(3)
+        self.assertFalse(reply[0]["changed"])
+        self.assertTrue(store.for_device(mac)["device"]["local_reminders"])
+
     def test_sessions_and_account_fields(self):
         _, owner = self.account("owner", "sessions-admin")
         aid, buyer = self.account("customer", "sessions-customer")

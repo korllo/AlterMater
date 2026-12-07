@@ -28,7 +28,7 @@
     const d0 = state.dev;
     if (!d0) return { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0, weekday: 0 };
     const off = (d0.location && d0.location.utc_offset) || 0;
-    const ms = (d0.server_time || 0) * 1000 + 300 + off * 1000;
+    const ms = (d0.server_time || 0) * 1000 + (performance.now() - state.devReceivedAt) + off * 1000;
     const d = new Date(ms);
     return {
       year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(),
@@ -218,17 +218,17 @@
       const r = Math.max(0, tm.live_remain != null ? tm.live_remain : tm.remain_sec);
       timerTxt = String(Math.floor(r / 60)).padStart(2, "0") + ":" + String(r % 60).padStart(2, "0");
     }
-    const next = (d.alarms || []).filter((a) => a.enabled).sort((a, b) => a.time.localeCompare(b.time))[0];
     $("#todayKv").innerHTML = `
       <div class="kv-row"><span class="k">未完成待办</span><span class="v">${todos} 项</span></div>
       <div class="kv-row"><span class="k">倒计时</span><span class="v">${timerTxt}</span></div>
-      <div class="kv-row"><span class="k">下一个闹钟</span><span class="v">${next ? esc(next.time) : "未设置"}</span></div>`;
+      <div class="kv-row"><span class="k">下一项提醒</span><span class="v" id="nextReminder">${esc(nextDescription(d))}</span></div>`;
   }
 
   function drawPreview() {
     const cv = $("#cv");
     if (!cv || !state.dev || !state.i18n) return;
-    const st = Object.assign({}, state.dev, { local: localParts() });
+    const elapsed = Math.floor((performance.now() - state.devReceivedAt) / 1000);
+    const st = Object.assign({}, state.dev, { local: localParts(), server_time: state.dev.server_time + elapsed });
     if (st.alert_playback) {
       const age = performance.now() - state.devReceivedAt;
       st.alert_playback = age < 6000 ? { ...st.alert_playback, elapsed_ms: st.alert_playback.elapsed_ms + age } : null;
@@ -307,6 +307,80 @@
   }
 
   /* ---------------- 内容 ---------------- */
+  const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+
+  function deviceTime(utc, d) {
+    const shifted = new Date((utc + (d.location?.utc_offset || 0)) * 1000);
+    return shifted.toISOString().slice(11, 16);
+  }
+
+  function nextDescription(d) {
+    const next = d.next_reminder;
+    if (!next || !Number.isFinite(next.due)) return "暂无即将到来的提醒";
+    const kind = {alarm: "闹钟", timer: "倒计时", focus: "专注"}[next.kind] || "提醒";
+    const minutes = Math.max(0, Math.ceil((next.due - d.server_time) / 60));
+    const hours = Math.floor(minutes / 60);
+    let relative = minutes ? minutes + " 分钟后" : "即将到点";
+    if (hours >= 24) relative = Math.floor(hours / 24) + " 天" + (hours % 24 ? " " + hours % 24 + " 小时" : "") + "后";
+    else if (hours) relative = hours + " 小时" + (minutes % 60 ? " " + minutes % 60 + " 分钟" : "") + "后";
+    return kind + " · " + deviceTime(next.due, d) + " · " + relative;
+  }
+
+  function alarmCard(d) {
+    const alarms = d.alarms || [];
+    return `<section class="card">
+      <div class="card-head"><div><h2>闹钟</h2><p>按小屏当地时间响铃</p></div></div>
+      <div class="kv">${alarms.map((a, i) => {
+        const days = WEEKDAYS.filter((_, n) => (a.days || []).includes(n));
+        return `<div class="alarm-row"><div><strong class="mono">${esc(a.time)}</strong> ${esc(a.label || "")}
+          <div class="fine">${days.length === 0 || days.length === 7 ? "每天" : "周" + days.join("、")}</div></div>
+          <button type="button" class="switch" data-alarm-toggle="${i}" role="switch" aria-label="${esc(a.time)} 闹钟" aria-checked="${!!a.enabled}"><span></span></button>
+          <button type="button" class="btn btn-quiet btn-sm" data-alarm-remove="${i}">删除</button></div>`;
+      }).join("")}</div>
+      <form id="alarmForm">
+        <div class="alarm-fields">
+          <label class="field"><span class="field-label">时间</span><input id="alarmTime" type="time" required></label>
+          <label class="field"><span class="field-label">提醒名称（可选）</span><input id="alarmLabel" maxlength="40" placeholder="例如 午休结束"></label>
+        </div>
+        <fieldset class="day-picker"><legend class="field-label">重复日期</legend>
+          ${WEEKDAYS.map((s, i) => `<label><input type="checkbox" name="day" value="${i}" checked>周${s}</label>`).join("")}
+        </fieldset>
+        <button class="btn btn-primary btn-sm" type="submit">添加闹钟</button>
+      </form>
+      ${d.device?.reminders ? `<div class="pref-row"><div><div class="lbl">在小屏隐藏提醒名称</div><div class="sub">日历页仍显示下一项提醒的类型和时间</div></div>
+        <button class="switch" id="hideLabels" role="switch" aria-label="在小屏隐藏提醒名称" aria-checked="${d.quiet?.hide_labels !== false}"><span></span></button></div>` : ""}
+    </section>`;
+  }
+
+  function bindAlarms(d) {
+    const form = $("#alarmForm");
+    async function change(button, path, body) {
+      button.disabled = true;
+      try {
+        await post("/api/v1/admin/" + path, body);
+        if (form.isConnected) renderContent();
+      } catch (err) { showError(err); }
+      finally { button.disabled = false; }
+    }
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const days = $$("input[name=day]:checked", form).map(el => +el.value);
+      if (!days.length) { toast("请选择至少一个重复日期", true); return; }
+      change(form.querySelector("button"), "alarm", {action: "add", time: $("#alarmTime").value,
+        days, label: $("#alarmLabel").value.trim(), enabled: true});
+    };
+    $$("[data-alarm-toggle]").forEach(button => button.onclick = () => {
+      const a = d.alarms[+button.dataset.alarmToggle];
+      change(button, "alarm", {action: "toggle", id: a.id, enabled: !a.enabled});
+    });
+    $$("[data-alarm-remove]").forEach(button => button.onclick = () => {
+      const a = d.alarms[+button.dataset.alarmRemove];
+      if (confirm("删除 " + a.time + " 的闹钟？")) change(button, "alarm", {action: "delete", id: a.id});
+    });
+    const privacy = $("#hideLabels");
+    if (privacy) privacy.onclick = () => change(privacy, "quiet", {hide_labels: privacy.getAttribute("aria-checked") !== "true"});
+  }
+
   function renderContent() {
     const d = state.dev || {};
     const todos = d.todos || [];
@@ -332,7 +406,7 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><div><h2>倒计时</h2><p>结束时屏幕会闪烁</p></div></div>
+        <div class="card-head"><div><h2>倒计时</h2><p>${d.device?.reminders ? (d.device.local_reminders ? "已同步到小屏的计时可在断网时提醒。" : "当前由后台发送到点提醒。") + " 在小屏计时页按住约 1 秒再松开，可启动或暂停 25 分钟专注。" : "按设备设置在结束时提醒。"}</p></div></div>
         <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px">
           <span class="big-time" id="tmVal">00:00</span>
           <span class="fine">${tm && tm.running ? "进行中" : tm ? "已暂停" : "未开始"}</span>
@@ -345,8 +419,10 @@
           <button class="btn btn-quiet btn-sm" id="tmResume">继续</button>
           <button class="btn btn-quiet btn-sm" id="tmReset">重置</button>
         </div>
-      </div>`;
+      </div>
+      ${alarmCard(d)}`;
 
+    bindAlarms(d);
     $$("#todos [data-t]").forEach((cb) => cb.addEventListener("change", () => {
       const next = todos.map((t, i) => (i === +cb.dataset.t ? Object.assign({}, t, { done: cb.checked }) : t));
       post("/api/v1/admin/todos", { todos: next }).then(renderContent).catch((err) => { cb.checked = !cb.checked; showError(err); });
@@ -521,6 +597,64 @@
     populate();
   }
 
+  function quietCard(d) {
+    const q = d.quiet;
+    if (!q) return "";
+    const available = !!d.device?.reminders;
+    return `<section class="card quiet-card">
+      <div class="card-head"><div><h2>免打扰</h2>
+        <p>${available ? "在设备当地时间段内静音。主动试听仍可播放。" : "小屏更新到 0.4.0 并重新连接后可设置。"}</p></div></div>
+      ${available ? `<form id="quietForm">
+        <label class="choice-line"><input type="checkbox" id="quietEnabled" ${q.enabled ? "checked" : ""}>每天定时静音</label>
+        <div class="alarm-fields">
+          <label class="field"><span class="field-label">开始</span><input id="quietStart" type="time" required value="${esc(q.start)}"></label>
+          <label class="field"><span class="field-label">结束</span><input id="quietEnd" type="time" required value="${esc(q.end)}"></label>
+        </div>
+        <label class="choice-line"><input type="checkbox" id="quietSevere" ${q.allow_severe ? "checked" : ""}>允许严重或极端天气预警出声</label>
+        <button type="submit" class="btn btn-primary btn-sm">保存免打扰</button>
+      </form>
+      <div class="pref-row"><div><div class="lbl">会议静音</div><div id="meetingStatus" class="sub" role="status"></div></div>
+        <button class="btn btn-quiet btn-sm" type="button" id="meetingToggle"></button></div>` : ""}
+    </section>`;
+  }
+
+  function updateMeeting() {
+    const button = $("#meetingToggle");
+    if (!button) return;
+    const d = state.dev;
+    const end = d.quiet?.meeting_until || 0;
+    const active = end > d.server_time;
+    $("#meetingStatus").textContent = active ? "静音至设备当地 " + deviceTime(end, d) : "临时静音 1 小时，到时自动结束";
+    button.textContent = active ? "提前结束" : "静音 1 小时";
+  }
+
+  function bindQuiet() {
+    const form = $("#quietForm");
+    if (!form) return;
+    const save = form.querySelector("button");
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const enabled = $("#quietEnabled").checked, start = $("#quietStart").value, end = $("#quietEnd").value;
+      if (enabled && start === end) { toast("开始和结束时间需要不同", true); return; }
+      save.disabled = true;
+      try {
+        await post("/api/v1/admin/quiet", {enabled, start, end, allow_severe: $("#quietSevere").checked});
+        toast("已保存免打扰设置");
+      } catch (err) { showError(err); }
+      finally { save.disabled = false; }
+    };
+    const meeting = $("#meetingToggle");
+    meeting.onclick = async () => {
+      meeting.disabled = true;
+      const now = state.dev.server_time + Math.floor((performance.now() - state.devReceivedAt) / 1000);
+      const until = state.dev.quiet.meeting_until > now ? 0 : now + 3600;
+      try { await post("/api/v1/admin/quiet", {meeting_until: until}); updateMeeting(); }
+      catch (err) { showError(err); }
+      finally { meeting.disabled = false; }
+    };
+    updateMeeting();
+  }
+
   function renderChime() {
     const d = state.dev || {};
     const ch = d.chime || { enabled: false, volume: 60, preset: "westminster" };
@@ -561,6 +695,7 @@
         </div>
       </div>
 
+      ${quietCard(d)}
       <div class="card" style="margin-top:14px">
         <div class="card-head">
           <div><h2>美国灾害预警</h2><p>选择这块屏幕关注的地区。预警来自美国国家气象局（NWS），设备时间和天气仍按设备城市显示。</p></div>
@@ -588,6 +723,7 @@
         <div class="kv" id="alertSummary"></div>
       </div>`;
 
+    bindQuiet();
     bindAlertRegion();
     updateAlertSummary();
     const playMode = $("#playMode");
@@ -975,9 +1111,11 @@
     setInterval(async () => {
       try {
         await loadDevice();
-        if (state.view === "chime") updateAlertSummary();
+        if (state.view === "chime") { updateAlertSummary(); updateMeeting(); }
         if (state.dev && state.view === "device") {
           drawPreview();
+          const next = $("#nextReminder");
+          if (next) next.textContent = nextDescription(state.dev);
           const cur = (state.dev.pages && state.dev.pages.current) || "clock";
           $$("#quick .chip").forEach((b) => b.classList.toggle("on", b.dataset.p === cur));
         }
