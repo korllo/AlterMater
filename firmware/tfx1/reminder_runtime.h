@@ -191,14 +191,14 @@ inline void snapshot(JsonObjectConst doc) {
   next.quiet.allowSevere=q["allow_severe"]|true;
   next.quiet.start=clockMinute(q["start"]|"22:00",1320);
   next.quiet.end=clockMinute(q["end"]|"07:00",420);
-  next.quiet.meetingUntil=q["meeting_until"]|0L;
+  next.quiet.meetingUntil=q["meeting_until"]|0UL;
   remoteWaiting=false;
   JsonArrayConst wireTimers=doc["timers"];
   if(wireTimers.size()) {
     JsonObjectConst display=wireTimers[wireTimers.size()-1];
     next.displayTotal=display["total_sec"]|0;
     if(display["running"]|false)
-      next.displayDue=display["deadline"]|0L;
+      next.displayDue=display["deadline"]|0UL;
     else next.displayPaused=display["live_remain"]|(display["remain_sec"]|0);
     if(!next.quiet.hideLabels) copy(next.displayLabel,display["label"]|"");
   }
@@ -220,7 +220,7 @@ inline void snapshot(JsonObjectConst doc) {
       for(JsonObjectConst item:doc["timers"].as<JsonArrayConst>()) {
         bool running=item["running"]|false;
         if(running!=(pass==0)) continue;
-        long due=running ? (item["deadline"]|0L):(item["completed_deadline"]|0L);
+        int64_t due=running ? (item["deadline"]|0UL):(item["completed_deadline"]|0UL);
         uint64_t id=identity(item["id"]);
         if(!id || !clockReady(due)) continue;
         if((running && next.timerCount>=8) || next.timerCount>=16) {if(running) next.local=false; break;}
@@ -233,7 +233,7 @@ inline void snapshot(JsonObjectConst doc) {
     JsonObjectConst r=doc["next_reminder"];const char *kind=r["kind"]|"";
     next.serverKind=!strcmp(kind,"alarm")?Kind::Alarm:!strcmp(kind,"timer")?Kind::Timer:Kind::None;
     if(next.serverKind!=Kind::None) {
-      next.serverNext.due=r["due"]|0L;next.serverNext.id=identity(r["id"]);
+      next.serverNext.due=r["due"]|0UL;next.serverNext.id=identity(r["id"]);
       if(!next.quiet.hideLabels) copy(next.serverNext.label,r["label"]|"");
     }
   }
@@ -244,7 +244,7 @@ inline void snapshot(JsonObjectConst doc) {
   int64_t utc=time(nullptr);
   if(next.local && clockReady(utc)) {
     for(JsonObjectConst t:wireTimers) {
-      long due=t["completed_deadline"]|0L;
+      int64_t due=t["completed_deadline"]|0UL;
       if(!clockReady(due) || utc<due || utc-due>=grace) continue;
       uint64_t id=identity(t["id"]);
       if(id) deliver({Kind::Timer,id,due,due,t["label"]|""},!allowed());

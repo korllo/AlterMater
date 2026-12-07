@@ -328,14 +328,15 @@
       const scale = minutes >= 1440 ? 2 : minutes >= 60 ? 1 : 0;
       const number = Math.floor(minutes / [1, 60, 1440][scale]);
       const kind = (zh ? {alarm: "闹钟", timer: "计时", focus: "专注"} : {alarm: "Alm", timer: "Tmr", focus: "Foc"})[next.kind] || "";
-      Object.assign(tiles[1], {icon: "timer", title: kind + (zh ? "" : " ") + number + units[scale],
+      const duration = minutes >= 144000 ? (zh ? "99天+" : "99d+") : number + units[scale];
+      Object.assign(tiles[1], {icon: "timer", wideTitle: minutes >= 144000, title: kind + (zh ? "" : " ") + duration,
         value: reminderTime(st, next.due)});
     }
     tiles.forEach((tile, i) => {
       const x = 12 + 112 * i;
       panel(ctx, x, 133, 104, 78, 10, tile.bg);
       miniIcon(ctx, tile.icon, x + 16, 149, tile.ink);
-      label(ctx, tile.title, x + 29, 150, 10, tile.ink, "left", 650, 68);
+      label(ctx, tile.title, x + (tile.wideTitle ? 23 : 29), 150, 10, tile.ink, "left", 650, tile.wideTitle ? 79 : 68);
       const val = String(tile.value), degree = val.endsWith("°");
       const body = degree ? val.slice(0, -1) : val;
       if (/^-?[0-9:]{1,5}$/.test(body)) {

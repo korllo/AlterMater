@@ -154,6 +154,10 @@ static void modularTileTexts() {
   e.kind=Kind::Focus;e.due=mon+86400;
   assert(modularTile(e,mon,0,true,label,value));
   assert(!strcmp(label,"Foc 1d") && !strcmp(value,"00:00"));
+  wire(R"({"local_reminders":true,"timers":[{"id":9,"running":true,"deadline":2701647999}]})");
+  auto far=reminders::next(schedule,mon,ledger,0);
+  assert(far.due==2701647999LL && modularTile(far,mon,0,true,label,value));
+  assert(!strcmp(label,"Tmr 99d+"));
   e.kind=Kind::None;assert(!modularTile(e,mon,0,true,label,value));
 }
 int main() {

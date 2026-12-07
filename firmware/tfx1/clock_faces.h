@@ -158,7 +158,8 @@ class Painter {
       c.line(135,151,138.4f,154.4f,1.8f,mint); c.line(138.4f,154.4f,145,147.5f,1.8f,mint);
     }
     c.text(v.weatherLabel,39,152,72,Align::Left,cool,tileA);
-    c.text(v.utilityLabel,153,152,69,Align::Left,mint,tileB);
+    bool capped=strchr(v.utilityLabel,'+')!=nullptr;
+    c.text(v.utilityLabel,capped?147:153,152,capped?79:69,Align::Left,mint,tileB);
     int tw=width(v.weatherValue,clock_numerals::metric);
     int cx=64-(v.unit[0]?8:0);
     number(v.weatherValue,clock_numerals::metric,cx,171,0xe7f2f1);

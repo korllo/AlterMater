@@ -28,7 +28,7 @@ struct Schedule {
 };
 struct Event { Kind kind; uint64_t id; int64_t stamp, due; const char *label; };
 
-// Short labels fit the 69-pixel header on the modular face, including two digits.
+// Use a capped day count to keep distant deadlines legible in the modular tile.
 inline bool modularTile(const Event &event,int64_t now,int offset,bool english,
                         char (&label)[32],char (&value)[12]) {
   if(!clockReady(now) || event.kind==Kind::None || event.due<=now) return false;
@@ -36,10 +36,11 @@ inline bool modularTile(const Event &event,int64_t now,int offset,bool english,
   int count=(int)(minutes>=1440 ? minutes/1440 : minutes>=60 ? minutes/60 : minutes);
   const char *unit=english ? (minutes>=1440?"d":minutes>=60?"h":"m")
                            : (minutes>=1440?"天":minutes>=60?"时":"分");
+  bool capped=minutes>=100*1440;
   const char *kind;
   if(english) kind=event.kind==Kind::Alarm?"Alm":event.kind==Kind::Timer?"Tmr":"Foc";
   else kind=event.kind==Kind::Alarm?"闹钟":event.kind==Kind::Timer?"计时":"专注";
-  snprintf(label,sizeof label,"%s%s%d%s",kind,english?" ":"",count,unit);
+  snprintf(label,sizeof label,"%s%s%d%s%s",kind,english?" ":"",capped?99:count,unit,capped?"+":"");
   int minute=(event.due+offset)%86400/60;
   snprintf(value,sizeof value,"%02d:%02d",minute/60,minute%60);
   return true;
