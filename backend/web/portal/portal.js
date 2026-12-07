@@ -422,14 +422,92 @@
     ["marimba", "Marimba", "木琴琶音，适合卧室"],
   ];
 
+  function updateAlertSummary() {
+    const el = $("#alertSummary");
+    if (!el || !state.dev) return;
+    const { alert_region: region, alert_status: status, location: loc, alert } = state.dev;
+    if (!region || !status) return;
+    const where = region.mode === "manual" ? [region.name, region.state].filter(Boolean).join(" · ") : [loc.city, loc.cc].filter(Boolean).join(" · ");
+    const messages = { outside: "设备城市不在 NWS 覆盖范围，可手动选择美国地区", pending: "等待查询 NWS", error: "NWS 暂时不可用，稍后自动重试", ready: alert ? "有生效预警" : "暂无生效预警" };
+    const rows = [["当前关注", where || "尚未定位"], ["状态", messages[status.state] || "等待查询 NWS"]];
+    if (status.checked) rows.push(["上次成功查询", dt(status.checked)]);
+    if (alert) rows.push([status.state === "error" ? "上次获取的预警" : "最高级别预警", alert.event + " · " + alert.severity + "（共 " + alert.count + " 条）"],
+      ["影响地区", alert.area], ["摘要", alert.headline], ["预计结束", alert.ends]);
+    const html = rows.filter(([, v]) => v).map(([k, v]) => `<div class="kv-row"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join("");
+    if (html !== el.innerHTML) el.innerHTML = html;
+  }
+
+  let alertStates;
+  function bindAlertRegion() {
+    const pref = state.dev.alert_region || { mode: "auto" };
+    const form = $("#alertForm"), mode = $("#alertMode"), area = $("#alertState"), scope = $("#alertScope"), county = $("#alertCounty");
+    const note = $("#catalogNote"), retry = $("#retryCatalog"), save = $("#saveAlert"), refresh = $("#refreshAlert");
+    const url = "/api/v1/admin/alert/counties?mac=" + encodeURIComponent(state.mac);
+    let request = 0;
+    mode.value = pref.mode;
+    scope.value = pref.county ? "county" : "area";
+    async function populate() {
+      const seq = ++request;
+      const manual = mode.value === "manual", byCounty = manual && scope.value === "county";
+      $("#alertManual").hidden = !manual;
+      $("#countyField").hidden = !byCounty;
+      area.disabled = !manual;
+      county.disabled = !byCounty;
+      retry.hidden = true;
+      note.textContent = "";
+      save.disabled = manual;
+      if (!manual) return;
+      try {
+        if (!area.options.length) {
+          if (!alertStates) alertStates = (await api(url)).states;
+          if (seq !== request || !form.isConnected) return;
+          area.replaceChildren(new Option("选择州或特区", ""), ...Object.entries(alertStates).map(([k,v]) => new Option(v + " · " + k, k)));
+          area.value = pref.state || "";
+        }
+        if (byCounty && area.value) {
+          const selected = county.dataset.state === area.value ? county.value : area.value === pref.state ? pref.county : "";
+          county.replaceChildren();
+          note.textContent = "正在读取县目录…";
+          const { counties } = await api(url + "&state=" + encodeURIComponent(area.value));
+          if (seq !== request || !form.isConnected) return;
+          county.dataset.state = area.value;
+          county.replaceChildren(new Option("选择县或同级地区", ""), ...Object.entries(counties).map(([k,v]) => new Option(v + " · " + k, k)));
+          county.value = selected || "";
+          note.textContent = Object.keys(counties).length ? "" : "NWS 暂无该州的县目录，可选择全州。";
+        }
+        save.disabled = !area.value || (byCounty && !county.value);
+      } catch (err) {
+        if (seq !== request || !form.isConnected) return;
+        note.textContent = err.message;
+        retry.hidden = false;
+      }
+    }
+    for (const input of [mode, area, scope]) input.onchange = populate;
+    county.onchange = () => { save.disabled = !county.value; };
+    retry.onclick = populate;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const prefs = mode.value === "auto" ? { mode: "auto" } : { mode: "manual", state: area.value, county: scope.value === "county" ? county.value : "" };
+      save.disabled = true;
+      try {
+        await post("/api/v1/admin/alert/region", prefs);
+        if (form.isConnected) { updateAlertSummary(); toast("预警地区已保存"); }
+      } catch (err) { showError(err); }
+      finally { if (form.isConnected) save.disabled = false; }
+    };
+    refresh.onclick = async () => {
+      refresh.disabled = true;
+      try { await post("/api/v1/admin/alert/refresh", {}); updateAlertSummary(); }
+      catch (err) { showError(err); }
+      finally { refresh.disabled = false; }
+    };
+    populate();
+  }
+
   function renderChime() {
     const d = state.dev || {};
     const ch = d.chime || { enabled: false, volume: 60, preset: "westminster" };
-    const loc = d.location || {};
-    const a = d.alert || null;
-    const lat = +loc.lat || 0, lon = +loc.lon || 0;
-    const inUs = (lat >= 24 && lat <= 71.5 && lon >= -170 && lon <= -66) ||
-                 (lat >= 18 && lat <= 23 && lon >= -161 && lon <= -154);
+
 
     $("#view").innerHTML = `
       <div class="card">
@@ -460,20 +538,31 @@
 
       <div class="card" style="margin-top:14px">
         <div class="card-head">
-          <div><h2>美国灾害预警</h2><p>来自美国气象局（NWS），按你所在城市自动推送；有严重预警时屏幕底部会出现红带</p></div>
+          <div><h2>美国灾害预警</h2><p>选择这块屏幕关注的地区。预警来自美国国家气象局（NWS），设备时间和天气仍按设备城市显示。</p></div>
         </div>
-        <div class="kv">
-          <div class="kv-row"><span class="k">所在城市</span><span class="v">${esc(loc.city || "—")}${loc.cc ? " · " + esc(loc.cc) : ""}</span></div>
-          <div class="kv-row"><span class="k">状态</span><span class="v">${inUs
-            ? (a ? `<span class="badge warn">${esc(a.event || "有预警")}</span>` : `<span class="badge muted">暂无预警</span>`)
-            : `<span class="badge muted">不在美国，不推送</span>`}</span></div>
-          ${a ? `<div class="kv-row"><span class="k">级别</span><span class="v">${esc(a.severity || "—")}${(a.count || 1) > 1 ? " · 共 " + a.count + " 条" : ""}</span></div>
-          <div class="kv-row"><span class="k">结束</span><span class="v">${esc(a.ends || "—")}</span></div>
-          <div class="kv-row"><span class="k">摘要</span><span class="v" style="line-height:1.5">${esc(a.headline || "—")}</span></div>` : ""}
-        </div>
-        <p class="fine" style="margin-top:10px">预警跟着城市走：换成美国城市后约 15 秒内出现，离开美国自动清空。</p>
+        <form id="alertForm">
+          <label class="field"><span class="field-label">预警地区</span>
+            <select id="alertMode"><option value="auto">跟随设备城市</option><option value="manual">手动选择美国地区</option></select>
+          </label>
+          <div id="alertManual" hidden>
+            <div class="inline" style="flex-wrap:wrap;margin:10px 0">
+              <label class="field"><span class="field-label">州或特区</span><select id="alertState" required></select></label>
+              <label class="field"><span class="field-label">接收范围</span><select id="alertScope"><option value="area">全州</option><option value="county">指定县</option></select></label>
+              <div id="countyField" hidden><label class="field"><span class="field-label">县或同级地区</span><select id="alertCounty" required></select></label></div>
+            </div>
+            <span class="fine" id="catalogNote" role="status"></span>
+            <button type="button" class="btn btn-quiet btn-sm" id="retryCatalog" hidden>重试目录</button>
+          </div>
+          <div class="actions-row" style="margin:12px 0">
+            <button class="btn btn-primary" id="saveAlert">保存地区</button>
+            <button type="button" class="btn btn-quiet" id="refreshAlert">刷新当前预警</button>
+          </div>
+        </form>
+        <div class="kv" id="alertSummary"></div>
       </div>`;
 
+    bindAlertRegion();
+    updateAlertSummary();
     $("#chimeOn").addEventListener("click", () => {
       const on = $("#chimeOn").getAttribute("aria-checked") === "true";
       post("/api/v1/admin/chime", { enabled: !on })
@@ -830,6 +919,7 @@
     setInterval(async () => {
       try {
         await loadDevice();
+        if (state.view === "chime") updateAlertSummary();
         if (state.dev && state.view === "device") {
           drawPreview();
           const cur = (state.dev.pages && state.dev.pages.current) || "clock";

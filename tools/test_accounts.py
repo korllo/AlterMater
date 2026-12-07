@@ -97,6 +97,45 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(state["chime"]["volume"], volume)
             self.assertNotIn("cmd", state)
 
+    def test_alert_regions_for_bound_devices(self):
+        from core import alerts, store
+        from unittest.mock import patch
+        _, buyer = self.account("customer", "alert-regions")
+        _, owner = self.account("owner", "alerts-admin")
+        _, viewer = self.account("viewer", "alerts-viewer")
+        mac, other = "02:00:00:00:00:31", "02:00:00:00:00:32"
+        for target in (mac, other):
+            self.db.touch_device(target, "fixture")
+            pair, _ = self.request("GET", "device/bindcode?mac=" + target, owner)
+            self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+        store.select_device(mac)
+        store.current()["location"].update(city="上海", cc="CN", lat=31.23, lon=121.47, utc_offset=28800)
+        ep = "admin/alert/region?mac=" + mac
+        manual = {"mode": "manual", "state": "CA", "county": "CAC075"}
+        self.request("POST", ep, viewer, manual, status=403)
+        self.request("POST", ep, body=manual, status=401)
+        self.request("POST", "admin/alert/region?mac=02:00:00:00:00:99", buyer, manual, status=403)
+        self.request("POST", ep, buyer, {**manual, "county": "NYC001"}, status=400)
+        states, _ = self.request("GET", "admin/alert/counties?mac=" + mac, buyer)
+        self.assertEqual(len(states["states"]), 51)
+        with patch.object(alerts, "counties", return_value={"CAC075": "San Francisco"}):
+            self.request("POST", ep, buyer, {**manual, "county": "CAC999"}, status=400)
+            self.request("POST", ep, buyer, manual)
+        feature = {"id": "fixture", "properties": {"severity": "Severe", "event": "Test warning"}}
+        with patch.object(alerts, "_features", return_value=[feature]) as nws:
+            self.request("POST", "admin/alert/refresh?mac=" + mac, buyer)
+            self.assertIn("zone=CAC075", nws.call_args.args[0])
+        wire = store.snapshot()
+        self.assertEqual((wire["location"]["city"], wire["location"]["utc_offset"]), ("上海", 28800))
+        self.assertEqual(wire["alert"]["event"], "Test warning")
+        self.assertEqual(self.request("GET", "admin/state?mac=" + other, buyer)[0]["alert_region"]["mode"], "auto")
+        self.request("POST", ep, buyer, {"mode": "manual", "state": "TX"})
+        self.assertIsNone(store.current()["alert"])
+        self.assertEqual(alerts.target(store.current()), ("area", "TX"))
+        self.request("POST", ep, buyer, {"mode": "auto"})
+        self.assertIsNone(alerts.target(store.current()))
+        self.assertEqual(store.current()["alert_status"]["state"], "outside")
+
     def test_sessions_and_account_fields(self):
         _, owner = self.account("owner", "sessions-admin")
         aid, buyer = self.account("customer", "sessions-customer")

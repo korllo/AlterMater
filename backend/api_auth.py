@@ -35,7 +35,7 @@ MERCHANT_READ = {
 }
 CUSTOMER_CONTROLS = {
     "page", "face", "patch", "todos", "timer", "alarm", "locale", "timezone",
-    "location", "geo/detect", "weather/refresh", "chime", "alert/refresh",
+    "location", "geo/detect", "weather/refresh", "chime", "alert/refresh", "alert/region",
     "market/watchlist", "market/range", "command",
 }
 
@@ -54,7 +54,7 @@ def device_allowed(role, method, endpoint, body):
     if role == "owner":
         return True
     if method == "GET":
-        return role in ("customer", "support", "viewer") and endpoint == "state"
+        return role in ("customer", "support", "viewer") and endpoint in ("state", "alert/counties")
     if role != "customer" or endpoint not in CUSTOMER_CONTROLS:
         return False
     if endpoint == "command":

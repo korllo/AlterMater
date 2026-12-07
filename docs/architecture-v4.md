@@ -3,6 +3,36 @@
 > 目标：把现在「一个控制台干所有事」拆成 **商家后台 / 买家后台 / 本地开发** 三个独立系统，
 > 共用一套设计令牌与数据层；菜单按「父级 → 子级」两级组织，后续加功能只往对应父级下面挂。
 
+## 当前运行架构（2026-12-07）
+
+| 层 | 负责的状态与行为 | 入口 |
+|---|---|---|
+| 买家网页 | 选择已绑定设备，编辑报时与预警偏好，读取服务端确认后的结果 | `/portal/#chime` |
+| 控制 API | 校验会话、角色与设备归属，用请求的 MAC 选择当前设备；返回该设备的配置、同步状态和最近查询结果 | `backend/api_auth.py`、`backend/server.py` |
+| 持久化 | 账号、绑定及会话在线上 PostgreSQL 中；设备的页面、报时、预警地区和待执行命令分别写入逐设备 JSON。主设备复用历史 `state.json` | `backend/app_db.py`、`backend/core/store.py` |
+| 地区与预警 | 程序把地区偏好解析成一个 NWS 查询；目录、分页、去重、到期过滤和按严重度排序在数据模块处理 | `backend/core/alerts.py` |
+| 调度与小屏 | 后台在设备状态锁外请求 NWS，地区仍匹配才提交结果；固件 0.3.6 继续从同步包的 `alert` 读取最高级别和总数，渲染底部提示 | `backend/server.py`、`firmware/tfx1/net.h`、`firmware/tfx1/ui.h` |
+
+### 美国灾害预警的地区选择
+
+每块小屏有独立的 `alert_region`。历史设备首次加载时采用 `auto`。设备的 `location` 继续驱动天气、时钟、闹钟与日历。手动地区保存在同一设备的预警偏好中，重启后沿用。买家可以选择 50 州及华盛顿特区，县或同级地区以 NWS 当前可查询的目录为准。
+
+| 界面选择 | NWS 数据来源 |
+|---|---|
+| 跟随设备城市 | 根据设备国家或地区代码判断覆盖范围，按 `/alerts/active?point=纬度,经度` 查询 |
+| 手动选择全州 | `/alerts/active?area=CA`，例如加州全州 |
+| 手动选择县 | `/zones/county?area=CA` 提供县名和代码，`/alerts/active?zone=CAC075` 查询旧金山县。县代码也覆盖与该县相交的预报区预警 |
+
+数据来自美国国家气象局的免费开放接口。服务端统一发送应用标识，按日缓存县目录，短期复用相同地区的实时查询。详见 [NWS 官方 API](https://www.weather.gov/documentation/services-web-api) 和 [NWS 地理查询指南](https://www.weather.gov/media/documentation/docs/NWS_Geolocation.pdf)。
+
+客户端读取 `GET /api/v1/admin/alert/counties` 获取州选项，带 `state` 获取县目录。保存使用 `POST /api/v1/admin/alert/region`，刷新已保存地区使用 `POST /api/v1/admin/alert/refresh`。三个入口均使用当前设备的 `mac` 参数。地区切换立即清空旧摘要，后台每轮约 15 秒发现地区变化，成功后每 5 分钟重新查询，失败后约 1 分钟重试。网页分别显示等待、无覆盖、查询失败和成功；失败时标注仍在有效期的上次结果。查询成功且确无活动预警时才显示“暂无生效预警”。
+
+### 本轮上线验证
+
+本机和正式服务器隔离环境共用 11 项回归，覆盖设备绑定与权限、按设备下发命令、会话、计时器、地区保存、过期处理和换区期间的旧响应。Chrome 验证州县选择、刷新、页面重载、切回跟随模式和报时音量。使用正式服务器已安装的代码及隔离测试账号，真实读取加州和旧金山县预警，并检查小屏同步响应保留上海城市、UTC+8。线上另查买家页面、设备心跳和固件清单。实机继续采用跟随上海模式。
+
+此次上线的代码回退包和数据备份位于 `5pines-dev:/home/lenovo/altermater-releases/alerts-20261207-SCgpaW/`。其中 `previous-code.tgz` 保存更新前的五份文件，`backup/altermater-20261207T071114061722Z-4110f1f8.tgz` 含 PostgreSQL 转储及设备状态。
+
 ## 一、三端边界
 
 | 系统 | 路径 | 使用者 | 回答的问题 | 不该做的事 |

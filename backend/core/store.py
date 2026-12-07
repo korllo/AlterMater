@@ -79,6 +79,8 @@ DEFAULT_STATE = {
     "market": {"symbols": [], "updated": 0, "range": "1D"},
     "alarm_active": None,
     "device": {"mac": "", "fw": "", "last_seen": 0, "rssi": 0},
+    "alert_region": {"mode": "auto"},
+    "alert_status": {"state": "pending", "checked": 0},
     "alert": None,          # 当前最严重的灾害预警（NWS）
     "chime": {"enabled": False, "volume": 60, "preset": "westminster"},   # 整点报时，默认关闭
     "cmd": [],

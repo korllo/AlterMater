@@ -127,7 +127,10 @@ def _geo_refresh(silent=True, force=False, ip=None):
     with LOCK:
         if store.current()["location"] != original:
             return False, "location changed"
+        old_target = alerts.target(store.current())
         store.current()["location"].update(info)
+        if alerts.target(store.current()) != old_target:
+            _reset_alert(store.current())
         store.bump("geo")
     try:
         weather.refresh()
@@ -150,23 +153,40 @@ def _refresh_market():
         return state["market"]
 
 
+def _reset_alert(state):
+    state["alert"] = None
+    state["alert_status"] = {"state": "pending" if alerts.target(state) else "outside", "checked": 0}
+
+
 def _fetch_alert():
     with LOCK:
-        loc = store.current()["location"]
-        coords = (float(loc.get("lat") or 0), float(loc.get("lon") or 0))
-    lat, lon = coords
-    in_us = (24 <= lat <= 71.5 and -170 <= lon <= -66) or (18 <= lat <= 23 and -161 <= lon <= -154)
-    res = alerts.fetch(lat, lon) if in_us else {"ok": True, "items": [], "top": None}
-    if not res.get("ok"):
-        raise RuntimeError("NWS 暂时不可用")
+        state = store.current()
+        region = alerts.target(state)
+        status = state["alert_status"]
+        if region is None and status["state"] == "outside" and state["alert"] is None:
+            return {"items": [], "top": None}
+    try:
+        res = alerts.fetch(region)
+    except Exception:
+        with LOCK:
+            if region == alerts.target(state) and status is state["alert_status"]:
+                brief = state["alert"] or {}
+                if any(alerts.expired(brief.get(k), time.time()) for k in ("ends", "expires")):
+                    state["alert"] = None
+                    store.bump("alert:expired")
+                state["alert_status"] = {**status, "state": "error"}
+                store.save()
+        raise
     brief = alerts.summarize(res)
     with LOCK:
-        loc = store.current()["location"]
-        if coords != (float(loc.get("lat") or 0), float(loc.get("lon") or 0)):
+        if region != alerts.target(state) or status is not state["alert_status"]:
             return None
-        if brief != store.current()["alert"]:
-            store.current()["alert"] = brief
+        state["alert_status"] = {"state": "ready" if region else "outside", "checked": res["updated"] if region else 0}
+        if brief != state["alert"]:
+            state["alert"] = brief
             store.bump("alert")
+        else:
+            store.save()
     return res
 
 
@@ -534,6 +554,19 @@ class Handler(BaseHTTPRequestHandler):
             self._json(payload)
             return
 
+        if path == "/api/v1/admin/alert/counties":
+            try:
+                state_code = (qs.get("state") or [""])[0]
+                result = {"counties": alerts.counties(state_code)} if state_code else {"states": alerts.STATES}
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+                return
+            except Exception:
+                self._json({"ok": False, "error": "NWS 县目录暂时不可用"}, 502)
+                return
+            self._json({"ok": True, **result})
+            return
+
         if path == "/api/v1/admin/market/probe":
             self._json({"ok": True, "probe": market.probe()})
             return
@@ -865,13 +898,33 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "queued": True, "id": ident})
                 return
 
+        if path == "/api/v1/admin/alert/region":
+            try:
+                pref = alerts.preference(body)
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+                return
+            except Exception:
+                self._json({"ok": False, "error": "无法核验 NWS 县目录，请稍后重试"}, 502)
+                return
+            with LOCK:
+                if pref != s["alert_region"]:
+                    s["alert_region"] = pref
+                    _reset_alert(s)
+                    store.bump("alert:region")
+            self._json({"ok": True, "alert_region": pref})
+            return
+
         if path == "/api/v1/admin/alert/refresh":
             try:
                 res = _fetch_alert()
             except Exception:
                 self._json({"ok": False, "error": "取不到 NWS 数据"}, 502)
                 return
-            self._json({"ok": True, "alert": store.current()["alert"], "count": len((res or {}).get("items", []))})
+            if res is None:
+                self._json({"ok": False, "error": "地区或预警数据已更新，请查看当前状态"}, 409)
+                return
+            self._json({"ok": True, "alert": alerts.summarize(res), "count": len(res["items"])})
             return
 
         if path in ("/api/v1/admin/market/range", "/api/v1/admin/market/watchlist"):
@@ -898,7 +951,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "not found"}, 404)
                 return
             with LOCK:
+                old_target = alerts.target(store.current())
                 store.current()["location"].update(info)
+                if alerts.target(store.current()) != old_target:
+                    _reset_alert(store.current())
                 store.bump("location:manual")
             try:
                 weather.refresh()
@@ -955,10 +1011,10 @@ def main():
             for mac in store.device_ids() or [None]:
                 store.select_device(mac)
                 with LOCK:
-                    loc = store.current()["location"]
-                    pos = (loc.get("lat"), loc.get("lon"))
+                    pos = alerts.target(store.current())
+                    pending = store.current()["alert_status"]["state"] == "pending"
                 old_pos, next_check, seen = previous.get(mac, (None, 0, set()))
-                if pos == old_pos and time.monotonic() < next_check:
+                if not pending and pos == old_pos and time.monotonic() < next_check:
                     continue
                 if pos != old_pos:
                     seen = set()
