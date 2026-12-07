@@ -138,6 +138,16 @@ void handleCommand(String cmd) {
   // ---------- 音频（重构后只留这几条，其余归 selftest 里） ----------
   if (cmd == "AUDTEST") { audioSelfTest(); return; }
   if (cmd == "ADSCAN") { if (audioBegin()) aud::powerScan(); return; }
+  if (cmd.startsWith("HOLD")) {      // HOLD 或 HOLD:300 秒 —— 持续 700Hz
+    if (!audioBegin()) { Serial.printf("HOLD 失败: %s\n", audioError); return; }
+    int secs = 120;
+    if (cmd.indexOf(':') > 0) secs = cmd.substring(cmd.indexOf(':') + 1).toInt();
+    if (secs <= 0) secs = 120;
+    aud::holdStart(secs, 700.0f);
+    Serial.printf("HOLD: 700Hz 持续 %ds，可量 CN1 / 拍照\n", secs);
+    return;
+  }
+  if (cmd == "STOP") { aud::holdStop(); Serial.println("STOP"); return; }
   if (cmd == "AUDDBG") {
     audioBegin();
     Serial.printf("AUDDBG: ready=%d err=%s\n", audioReady ? 1 : 0, audioError);

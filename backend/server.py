@@ -300,6 +300,12 @@ class Handler(BaseHTTPRequestHandler):
         diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap") if g(k)}
         store.check_alarms()
         payload = store.snapshot(rev, i18n.device_payload(store.STATE["locale"]))
+        # 命令是一次性的：交出去必须清空。
+        # 之前只塞不清，设备每次同步都会收到同一条，"试听"变成无限重播；
+        # 而且 payload 里永远有 cmd，changed 永远是 True，整包一直重发。
+        if payload.get("cmd"):
+            store.log_event({"type": "cmd_sent", "cmd": payload["cmd"][:4]})
+            store.STATE["cmd"] = []
         if dev_page:
             store.STATE["device"]["page"] = dev_page
         if diag:

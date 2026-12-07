@@ -82,6 +82,36 @@ inline void powerScan() {
   Serial.println("-- 扫描结束 --\n");
 }
 
+
+// 持续放音（拍照/量电压用）。在独立任务里跑，串口和界面不受影响。
+inline volatile bool g_holdRun = false;
+inline volatile unsigned long g_holdUntil = 0;
+
+inline void holdTask(void *) {
+  es8311::volume(100);
+  es8311::mute(false);
+  digitalWrite(PIN_PA_EN, HIGH);
+  while (g_holdRun && millis() < g_holdUntil) tone(700.0f, 400, 0.95f);
+  digitalWrite(PIN_PA_EN, LOW);
+  g_holdRun = false;
+  Serial.println("HOLD: 结束");
+  vTaskDelete(nullptr);
+}
+
+inline void holdStart(int seconds, float freq_hz) {
+  if (!i2s_bus::g_ready) return;
+  if (g_holdRun) { g_holdUntil = millis() + (unsigned long)seconds * 1000UL; return; }
+  (void)freq_hz;
+  g_holdRun = true;
+  g_holdUntil = millis() + (unsigned long)seconds * 1000UL;
+  xTaskCreatePinnedToCore(holdTask, "hold", 4096, nullptr, 1, nullptr, 0);
+}
+
+inline void holdStop() {
+  g_holdRun = false;
+  digitalWrite(PIN_PA_EN, LOW);
+}
+
 inline void run() {
   g_pass = 0;
   g_total = 0;
