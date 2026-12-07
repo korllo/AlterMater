@@ -163,6 +163,11 @@ class AccountTests(unittest.TestCase):
         sync, _ = self.request("GET", poll)
         self.assertEqual(sync["cmd"], ["VOICE16:" + digest])
         self.assertEqual(sync["cmd_id"], queued["id"])
+        self.assertEqual(sync["cmd_alert"], {"event": "Flood Warning", "severity": "", "area": "Jackson, AR", "ends": "", "preview": True})
+        self.request("GET", poll + "&alert_playing=" + queued["id"] + "&alert_elapsed=1250")
+        now_playing = self.request("GET", "admin/state?mac=" + mac, buyer)[0]["alert_playback"]
+        self.assertEqual(now_playing["event"], "Flood Warning")
+        self.assertGreaterEqual(now_playing["elapsed_ms"], 1250)
         data = bytearray()
         while len(data) < len(payload):
             conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
@@ -178,6 +183,7 @@ class AccountTests(unittest.TestCase):
         self.request("GET", poll + "&ack=" + queued["id"] + "&speech_result=dynamic_ok&speech_id=" + queued["id"])
         self.assertFalse(s["cmd"])
         self.assertEqual(s["device"]["diag"]["speech_result"], "dynamic_ok")
+        self.assertNotIn("alert_playback", self.request("GET", "admin/state?mac=" + mac, buyer)[0])
 
     def test_sessions_and_account_fields(self):
         _, owner = self.account("owner", "sessions-admin")

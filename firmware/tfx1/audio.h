@@ -14,6 +14,7 @@
  *   audioSelfTest()                  跑分层自检
  *
  */
+#include <new>
 #include "audio/audio_config.h"
 #include "audio/es8311.h"
 #include "audio/i2s_bus.h"
@@ -49,9 +50,10 @@ inline bool audioBegin() {
 }
 
 // 播放报时预设。volume_pct 由后台下发（app.chimeVol）。
-inline bool chimePlayPreset(int hour24, const String &id, int volume_pct = 80) {
+inline bool chimePlayPreset(int hour24, const String &id, int volume_pct = 80,
+                            const weather_playback::Card *alert = nullptr) {
   if (!audioBegin()) return false;
-  if (chime::play(hour24, id, volume_pct)) return true;
+  if (chime::play(hour24, id, volume_pct, alert)) return true;
   audioError = "i2s: PCM 写入不完整";
   i2s_bus::stop();
   audioReady = false;
@@ -71,6 +73,7 @@ inline void audioSelfTest() { aud::run(); }
 // cross FreeRTOS queue boundaries. Remote commands report completion to sync.
 enum class AudioKind : uint8_t { Tone, Hour, Alarm, Timer, Preview, Alert, Dynamic };
 struct AudioRequest {
+  weather_playback::Card *alert; // owned by the worker after successful enqueue
   AudioKind kind;
   speech::Format format;
   int hour, volume;
@@ -81,7 +84,7 @@ static SemaphoreHandle_t audioHardware = nullptr;
 bool fetchSpeechClip(const char *digest, speech::Format format, uint8_t *&data, size_t &bytes);
 void finishAudioRequest(const AudioRequest &job, const char *result, bool ok);
 
-inline bool playSpeech(speech::Clip clip, int volume) {
+inline bool playSpeech(speech::Clip clip, int volume, const weather_playback::Card *alert) {
   if (!clip.data || !clip.bytes || !audioBegin()) return false;
   es8311::volume(volume);
   es8311::mute(volume <= 0);
@@ -103,6 +106,7 @@ inline bool playSpeech(speech::Clip clip, int volume) {
     }
     i += count;
     ok = i2s_bus::writeMono(samples, frames);
+    if (ok && i == count && alert) weather_playback::firstOutput(alert);
   }
   delay(55); // drain outstanding DMA frames before disabling the amplifier
   digitalWrite(PIN_PA_EN, LOW);
@@ -143,8 +147,9 @@ inline void audioTask(void *) {
     }
     xSemaphoreTake(audioHardware, portMAX_DELAY);
     while (aud::g_holdActive) delay(40);
-    bool ok = job.kind == AudioKind::Tone ? chimePlayPreset(job.hour, job.preset, job.volume)
-                                          : playSpeech(clip, job.volume);
+    bool ok = job.kind == AudioKind::Tone ? chimePlayPreset(job.hour, job.preset, job.volume, job.alert)
+                                          : playSpeech(clip, job.volume, job.alert);
+    if (job.alert) { weather_playback::finished(); delete job.alert; job.alert = nullptr; }
     xSemaphoreGive(audioHardware);
     free(downloaded);
     finishAudioRequest(job, !ok ? "audio_error" : job.volume <= 0 ? "muted" : result, ok);
@@ -163,7 +168,7 @@ inline void startAudioWorker() {
 
 inline bool queueAudio(AudioKind kind, int hour, int volume, const String &preset = "",
                        const String &id = "", const String &digest = "",
-                       speech::Format format = speech::Format::Pcm8) {
+                       speech::Format format = speech::Format::Pcm8, const weather_playback::Card *alert = nullptr) {
   if (!audioQueue || preset.length() >= sizeof(AudioRequest::preset)) return false;
   AudioRequest job{};
   job.kind = kind;
@@ -174,5 +179,11 @@ inline bool queueAudio(AudioKind kind, int hour, int volume, const String &prese
   id.toCharArray(job.commandId, sizeof(job.commandId));
   if (kind == AudioKind::Dynamic && speech::digestId(digest.c_str()))
     digest.toCharArray(job.digest, sizeof(job.digest));
-  return xQueueSend(audioQueue, &job, 0) == pdTRUE;
+  if (alert && alert->event[0]) {
+    job.alert = new (std::nothrow) weather_playback::Card(*alert);
+    if (!job.alert) return false;
+  }
+  if (xQueueSend(audioQueue, &job, 0) == pdTRUE) return true;
+  delete job.alert;
+  return false;
 }

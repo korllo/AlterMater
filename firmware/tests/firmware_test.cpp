@@ -32,6 +32,13 @@ static void clockAndSync() {
   assert(!newer("tfx1-0.4.1junk", "tfx1-0.3.6"));
   assert(uuid("ca5edf05-75d3-42c3-aa8a-f02b1b76faf1") && !uuid("xyz"));
 
+  StaticJsonDocument<1024> todoDoc;
+  assert(openTodoCount(todoDoc.as<JsonArrayConst>()) == -1);
+  JsonArray todos = todoDoc.to<JsonArray>();
+  assert(openTodoCount(todos) == 0);
+  for (int i = 0; i < 8; ++i) todos.createNestedObject()["done"] = i < 2;
+  assert(openTodoCount(todos) == 6);  // includes items beyond the four label slots
+
   const char *face = "flip", *format = "24h";
   StaticJsonDocument<512> snapshot, heartbeat;
   snapshot["rev"] = 8; snapshot["changed"] = true; snapshot["server_time"] = 1800000000;

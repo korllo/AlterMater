@@ -427,7 +427,8 @@ void loop() {
     }
     if (selfTestAt && millis() - selfTestAt >= 8000) { selfTestAt = 0; g_needRender = true; }
     int remaining = currentTimer();
-    if (!selfTestAt && (g_needRender || (app.page == "clock" && millis() - lastClock >= 1000) ||
+    bool alertFrame = !app.alarmActive && weather_playback::due(millis());
+    if (!selfTestAt && (g_needRender || alertFrame || (app.page == "clock" && millis() - lastClock >= 1000) ||
                         (app.page == "timer" && lastTimer != remaining))) {
       g_needRender = false;
       lastTimer = remaining;

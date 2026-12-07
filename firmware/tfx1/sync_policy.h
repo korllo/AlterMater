@@ -3,6 +3,15 @@
 
 namespace device_policy {
 
+// Snapshots carry the complete array. Only the first four labels need RAM.
+inline int openTodoCount(JsonArrayConst todos) {
+  if (todos.isNull()) return -1;
+  int open = 0;
+  for (JsonObjectConst item : todos)
+    if (!item.isNull() && !(item["done"] | false)) ++open;
+  return open;
+}
+
 inline bool validSnapshot(JsonObjectConst doc) {
   return !doc.isNull() && doc["rev"].is<int>() && doc["changed"].is<bool>() &&
          doc["server_time"].is<long>() && doc["server_time"].as<long>() > 1600000000 &&

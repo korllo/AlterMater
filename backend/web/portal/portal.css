@@ -23,9 +23,9 @@
 .quick .chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
 
 .faces-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; }
-.face-tile { border: 1px solid transparent; border-radius: 13px; padding: 8px; background: transparent; text-align: center; }
+.face-tile { min-width: 0; border: 1px solid transparent; border-radius: 13px; padding: 8px; background: transparent; text-align: center; }
 .face-tile:hover { background: var(--fill); }
-.face-tile canvas { width: 100%; max-width: 104px; margin: 0 auto; aspect-ratio: 1; border-radius: 11px; background: #0b0f14; display: block; }
+.face-tile canvas { width: 100%; height: auto; max-width: 104px; margin: 0 auto; aspect-ratio: 1; border-radius: 11px; background: #0b0f14; display: block; }
 .face-tile span { display: block; margin-top: 7px; font-size: 11.5px; color: var(--ink-2); }
 .face-tile.on { border-color: rgba(0,113,227,.45); background: var(--blue-soft); }
 .face-tile.on span { color: var(--blue); font-weight: 500; }

@@ -37,7 +37,7 @@
     nm.textContent = f.name;
     wrap.appendChild(nm);
     grid.appendChild(wrap);
-    const s = Object.assign({}, st, { face: f.id, device_online: true,
+    const s = Object.assign({}, st, { face: f.id, device_online: true, alert_playback: null, alarm: null, alert: null,
       pages: Object.assign({}, st.pages, { current: "clock" }) });
     Preview.draw(cv, s, i18n.device);
   });

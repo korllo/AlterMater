@@ -284,11 +284,11 @@ COMMON_ZONES = [
 # 表盘注册表（id, 中文名, 英文名）
 FACES = [
     ("flip",    "翻页钟", "Flip"),
-    ("analog",  "指针表", "Analog"),
-    ("rings",   "三环",   "Rings"),
+    ("analog",  "仪表",   "Instrument"),
+    ("rings",   "轨道",   "Orbit"),
     ("minimal", "极简",   "Minimal"),
     ("modular", "模块",   "Modular"),
-    ("pixel",   "像素",   "Pixel"),
+    ("pixel",   "琥珀",   "Amber"),
 ]
 
 

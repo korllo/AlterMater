@@ -34,6 +34,9 @@ STARTED = time.time()
 _last_touch = {}
 _peer_devices = {}
 _last_touch_err = 0.0
+# Ephemeral playback follows the device audio task, never the persisted active alert.
+_delivered_alerts = {}
+_playing_alerts = {}
 _last_min = {}
 
 
@@ -197,7 +200,7 @@ def _queue_alert(item, *, preview=False):
             if item["id"] in state["alert_announced"] or mode != state["chime"].get("mode", "voice"):
                 return None
             state["alert_announced"] = (state["alert_announced"] + [item["id"]])[-128:]
-        ident = store.enqueue(command, expires=deadline, alert_id=item["id"])
+        ident = store.enqueue(command, expires=deadline, alert_id=item["id"], preview=preview)
         store.bump("alert:preview" if preview else "alert:announce")
         return ident
 
@@ -458,6 +461,17 @@ class Handler(BaseHTTPRequestHandler):
         store.current()["device"]["voice16"] = store.current()["device"]["speech"] and g("voice16") == "1"
         payload = store.snapshot(rev, i18n.device_payload(store.current()["locale"]),
                                  acknowledged=acknowledged, ack=g("ack"))
+        device_key = store.current()["device"]["mac"]
+        if payload.get("cmd_alert") and payload.get("cmd_id"):
+            recent = _delivered_alerts.setdefault(device_key, {})
+            recent[payload["cmd_id"]] = payload["cmd_alert"]
+            if len(recent) > 4:
+                del recent[next(iter(recent))]
+        report = _delivered_alerts.get(device_key, {}).get(g("alert_playing"))
+        if report and g("alert_elapsed").isascii() and g("alert_elapsed").isdigit() and len(g("alert_elapsed")) <= 5:
+            _playing_alerts[device_key] = (time.monotonic(), int(g("alert_elapsed")), report)
+        else:
+            _playing_alerts.pop(device_key, None)
         if payload.get("cmd") and not acknowledged:
             store.log_event({"type": "cmd_sent", "cmd": payload["cmd"]})
         if dev_page:
@@ -677,6 +691,11 @@ class Handler(BaseHTTPRequestHandler):
                               "weekday": t.tm_wday}
                 s["calendar"] = store.calendar_grid(t)
                 s["server_time"] = store.now_ts()
+                playing = _playing_alerts.get(s["device"]["mac"])
+                if playing:
+                    age = time.monotonic() - playing[0]
+                    if age < 6:
+                        s["alert_playback"] = {**playing[2], "elapsed_ms": playing[1] + int(age*1000)}
                 # 设备实际 2.5 秒一次同步；跨洋链路偶有 15-30 秒空档，
                 # 阈值放到 45 秒（约 18 次漏报）再判离线，避免抖动被误报
                 # 跨洋隧道偶有 30-60 秒抖动，45 秒判离线会让后台红一下又绿。

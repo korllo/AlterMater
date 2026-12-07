@@ -204,12 +204,16 @@ def save():
         os.replace(tmp, path)
 
 
-def enqueue(command, *, expires=0, alert_id=None):
+def enqueue(command, *, expires=0, alert_id=None, preview=False):
     item = {"id": str(uuid.uuid4()), "command": command}
     if expires:
         item["expires"] = expires
     if alert_id:
         item["alert_id"] = alert_id
+        alert = current().get("alert_item")
+        if alert and alert.get("id") == alert_id:
+            item["cmd_alert"] = {key: alert.get(key, "") for key in ("event", "severity", "area", "ends")}
+            item["cmd_alert"]["preview"] = preview
     current()["cmd"].append(item)
     return item["id"]
 
@@ -393,6 +397,8 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
         "chime": current().get("chime") or {"enabled": False, "volume": 60, "preset": "westminster"},
         "cmd": [item["command"] for item in pending],
     }
+    if pending and pending[0].get("cmd_alert"):
+        payload["cmd_alert"] = dict(pending[0]["cmd_alert"])
     if locale_payload is not None:
         payload["i18n"] = locale_payload
 

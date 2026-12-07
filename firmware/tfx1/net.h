@@ -150,7 +150,7 @@ struct AppState {
   int humidity = 0, aqi = 0;
   String obsTime;
   TodoItem todos[4];
-  int todoCount = 0;
+  int todoCount = 0, todoOpenCount = -1;
   int timerRemain = 0, timerTotal = 0;
   bool timerRunning = false;
   uint32_t timerAnchor = 0;
@@ -816,11 +816,32 @@ inline bool syncMarket() {
   return true;
 }
 
-inline void acceptCommand(const String &cmd, const String &id) {
+// Keep truncated strings valid UTF-8, including place names.
+template<size_t N> inline void copyAlertField(char (&dest)[N], const char *src) {
+  size_t len = strnlen(src, N);
+  if (len == N) {
+    len = N - 1;
+    while (len && (static_cast<unsigned char>(src[len]) & 0xc0) == 0x80) --len;
+  }
+  memcpy(dest, src, len);
+  dest[len] = 0;
+}
+
+inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst metadata) {
   if (g_bootUpgrade.startsWith(String(FW_VERSION) + "#") && !g_bootUpgrade.endsWith("#")) return;
   if (id.length() && (id == g_ack || g_busyId.length() ||
       (g_retryCommandAt && (int32_t)(millis() - g_retryCommandAt) < 0))) return;
   g_retryCommandAt = 0;
+  weather_playback::Card card{};
+  if (!metadata.isNull() && (cmd.startsWith("VOICE:") || cmd.startsWith("VOICE16:") ||
+                             cmd == "ALERT:beep" || cmd == "ALERT:voice")) {
+    copyAlertField(card.event, metadata["event"] | "");
+    copyAlertField(card.severity, metadata["severity"] | "");
+    copyAlertField(card.area, metadata["area"] | "");
+    copyAlertField(card.ends, metadata["ends"] | "");
+    copyAlertField(card.id, id.c_str());
+    card.preview = metadata["preview"] | false;
+  }
   if (cmd.startsWith("PAGE:")) app.page = cmd.substring(5);
   else if (cmd == "SELFTEST") {
     app.wantSelfTest = true;
@@ -839,12 +860,12 @@ inline void acceptCommand(const String &cmd, const String &id) {
     if (cmd == "ALERT:voice") kind = AudioKind::Alert;
     else if (app.voiceMode && cmd == "BEEP:once") kind = AudioKind::Alarm;
     else if (app.voiceMode && cmd == "TIMER:done") kind = AudioKind::Timer;
-    if (queueAudio(kind, 1, app.volume, "beep", id)) g_busyId = id;
+    if (queueAudio(kind, 1, app.volume, "beep", id, "", speech::Format::Pcm8, &card)) g_busyId = id;
     return;
   } else if (cmd.startsWith("VOICE:") || cmd.startsWith("VOICE16:")) {
     bool wide = cmd.startsWith("VOICE16:");
     if (queueAudio(AudioKind::Dynamic, 1, app.volume, "", id, cmd.substring(wide ? 8 : 6),
-                   wide ? speech::Format::MuLaw16 : speech::Format::Pcm8)) g_busyId = id;
+                   wide ? speech::Format::MuLaw16 : speech::Format::Pcm8, &card)) g_busyId = id;
     return;
   } else if (cmd.startsWith("OTA:")) {
     if (id.isEmpty() || g_updating || g_otaSpec.length()) return;
@@ -928,6 +949,7 @@ inline bool applySyncBody(String &body, bool &changed) {
   }
 
   JsonArray todos = doc["todos"];
+  app.todoOpenCount = device_policy::openTodoCount(todos);
   app.todoCount = 0;
   if (!todos.isNull()) {
     for (JsonObject t : todos) {
@@ -1012,7 +1034,8 @@ inline bool applySyncBody(String &body, bool &changed) {
     const char *id = doc["cmd_id"] | "";
     if (!doc.containsKey("cmd_id") || (device_policy::uuid(id) && cmds.size() == 1)) {
       for (JsonVariant item : cmds) {
-        if (item.is<const char*>()) acceptCommand(item.as<String>(), id);
+        if (item.is<const char*>()) acceptCommand(item.as<String>(), id,
+            cmds.size() == 1 ? doc["cmd_alert"].as<JsonObjectConst>() : JsonObjectConst());
       }
     }
   }
@@ -1148,7 +1171,7 @@ inline int kaGet(const String &url, String &out) {
 inline String syncUrl(const char *endpoint) {
   AppGuard lk;
   return cfg.backend + endpoint + "?mac=" + WiFi.macAddress() +
-         "&cap=ack1&speech=1&voice16=1&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
+         weather_playback::report() + "&cap=ack1&speech=1&voice16=1&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
          "&speech_sha=" + app.speechSha + "&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +
          "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
          "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +

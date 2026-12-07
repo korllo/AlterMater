@@ -10,6 +10,7 @@
 #include "audio_config.h"
 #include "i2s_bus.h"
 #include "es8311.h"
+#include "../weather_playback.h"
 
 namespace chime {
 
@@ -18,7 +19,7 @@ constexpr float B3  = 246.94f, E4  = 329.63f, Fs4 = 369.99f, Gs4 = 415.30f;
 constexpr float C5  = 523.25f, E5  = 659.25f, G5  = 783.99f, C6  = 1046.50f;
 
 // 合成一个音：f 基频，ms 时长，amp 幅度，decay 衰减系数（越大越"短促"）
-inline bool note(float f, uint16_t ms, float amp, float decay) {
+inline bool note(float f, uint16_t ms, float amp, float decay, const weather_playback::Card *alert = nullptr) {
   if (!i2s_bus::g_ready) return false;
   const int total = AUDIO_RATE * ms / 1000;
   int16_t buf[256];
@@ -33,6 +34,7 @@ inline bool note(float f, uint16_t ms, float amp, float decay) {
       buf[k] = (int16_t)(v * env * amp * 30000);
     }
     if (!i2s_bus::writeMono(buf, n)) return false;
+    if (i == 0 && alert) weather_playback::firstOutput(alert);
   }
   return true;
 }
@@ -103,7 +105,7 @@ inline bool marimba(int hour24) {
  * 播放入口。volume 由调用方给（后台"音量"），PA 在这里统一开关。
  * 返回 false 表示音频没起来（I2S 或 codec 未就绪）。
  */
-inline bool play(int hour24, const String &id, int volume_pct) {
+inline bool play(int hour24, const String &id, int volume_pct, const weather_playback::Card *alert = nullptr) {
   if (!i2s_bus::g_ready) return false;
   es8311::volume(volume_pct);
   es8311::mute(volume_pct <= 0);
@@ -116,7 +118,7 @@ inline bool play(int hour24, const String &id, int volume_pct) {
   else if (id == "school")   ok = school(hour24);
   else if (id == "digital")  ok = digital(hour24);
   else if (id == "marimba")  ok = marimba(hour24);
-  else if (id == "beep")     ok = note(C6, 220, 0.48f, 4.0f);
+  else if (id == "beep")     ok = note(C6, 220, 0.48f, 4.0f, alert);
   else                       ok = westminster(hour24);
 
   delay(40);

@@ -366,6 +366,7 @@ input:focus, select:focus {
 /* ---------------- 表盘库 ---------------- */
 .faces { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .face {
+  min-width: 0;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   padding: 10px 8px 9px;
   border-radius: 14px;
@@ -375,7 +376,7 @@ input:focus, select:focus {
 }
 .face:hover { background: var(--fill); }
 .face canvas {
-  width: 100%; max-width: 92px; aspect-ratio: 1;
+  width: 100%; height: auto; max-width: 92px; aspect-ratio: 1;
   border-radius: 12px;
   background: #0b0f14;
   display: block;

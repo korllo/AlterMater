@@ -65,6 +65,7 @@
     }
     const previousLocale = state.dev && state.dev.locale;
     state.dev = await api("/api/v1/admin/state?mac=" + encodeURIComponent(state.mac));
+    state.devReceivedAt = performance.now();
     if (!state.i18n || previousLocale !== state.dev.locale) {
       state.i18n = await api("/api/v1/i18n?locale=" + (state.dev.locale || "zh-CN"));
     }
@@ -228,6 +229,10 @@
     const cv = $("#cv");
     if (!cv || !state.dev || !state.i18n) return;
     const st = Object.assign({}, state.dev, { local: localParts() });
+    if (st.alert_playback) {
+      const age = performance.now() - state.devReceivedAt;
+      st.alert_playback = age < 6000 ? { ...st.alert_playback, elapsed_ms: st.alert_playback.elapsed_ms + age } : null;
+    }
     try { window.Preview.draw(cv, st, state.i18n.device); } catch (e) { /* ignore */ }
   }
 
@@ -272,7 +277,7 @@
       post("/api/v1/admin/page", { page: b.dataset.p }).then(renderDisplay).catch(showError)));
 
     // 表盘缩略图
-    const base = Object.assign({}, d, { local: localParts(), pages: Object.assign({}, d.pages, { current: "clock" }) });
+    const base = Object.assign({}, d, { alert_playback: null, alarm: null, alert: null, local: localParts(), pages: Object.assign({}, d.pages, { current: "clock" }) });
     $$("#faces .face-tile").forEach((el) => {
       const cv = el.querySelector("canvas");
       try { window.Preview.draw(cv, Object.assign({}, base, { face: el.dataset.f }), state.i18n.device); } catch (e) { /* ignore */ }
@@ -957,9 +962,16 @@
     await route();
 
     // 秒针走动：设备页/表盘缩略图每秒重画
+    let lastPreviewAt = 0;
     setInterval(() => {
-      if (state.view === "device") drawPreview();
-    }, 1000);
+      if (state.view !== "device" || document.hidden) return;
+      const now = performance.now();
+      const playing = state.dev?.alert_playback && now - state.devReceivedAt < 6000;
+      if (playing || now - lastPreviewAt >= 1000) {
+        drawPreview();
+        lastPreviewAt = now;
+      }
+    }, 100);
     setInterval(async () => {
       try {
         await loadDevice();

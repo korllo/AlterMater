@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TF-X1 · 表盘与预警预览</title>
+<style>
+:root{font-family:Inter,"Microsoft YaHei UI","PingFang SC",sans-serif;color:#232921;background:#f5f4ed;font-synthesis:none}*{box-sizing:border-box}
+body{margin:0}button,select{font:inherit;color:inherit}button{cursor:pointer}button:focus-visible,select:focus-visible{outline:3px solid #307b61;outline-offset:3px}
+header{height:72px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #d9dcd1;padding:0 max(5vw,20px)}
+.brand{display:flex;align-items:center;gap:10px;font-size:18px;letter-spacing:.07em;font-weight:750}.mark{width:19px;height:19px;border:2px solid #292e27;border-radius:6px;position:relative}.mark:before{content:"";position:absolute;inset:3px;border:1.5px solid #292e27;border-top-color:transparent;border-radius:50%}
+nav{display:flex;gap:3px;background:#e9eae1;padding:4px;border-radius:20px}nav button{border:0;background:none;border-radius:18px;padding:6px 17px;font-size:13px}nav button[aria-pressed=true]{background:#fffef7;box-shadow:0 1px 4px #23301d19}
+main{max-width:1110px;margin:auto;padding:34px 28px 42px}h1{font-size:clamp(27px,3.4vw,43px);font-weight:630;letter-spacing:-.06em;margin:0 0 22px}
+.layout{display:grid;grid-template-columns:minmax(340px,1fr) minmax(340px,1fr);gap:clamp(24px,4vw,60px);align-items:start}
+.stage{display:flex;align-items:center;justify-content:center;min-height:365px;background:radial-gradient(ellipse at 52% 34%,#e9e9dd 0%,#d7dacb 67%,#cdd1bf 100%);border:1px solid #cbd0bf;border-radius:24px;position:relative}
+.device{padding:12px;background:linear-gradient(135deg,#343933,#171a18 55%,#31342f);border:1px solid #43453f;border-radius:21px;box-shadow:inset 0 1px 1px #ffffff4d,0 20px 18px -13px #17201184,0 6px 9px #25302037}
+canvas{display:block}#screen{width:240px;height:240px;border-radius:5px;background:#101716}
+.meta{display:flex;align-items:center;justify-content:space-between;margin:13px 3px;font-size:13px;color:#56614f}.mono{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;letter-spacing:.08em}
+h2{font-size:17px;font-weight:620;margin:0 0 14px}.faces{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:7px;padding:10px 4px 8px;border:1px solid #d7dacd;border-radius:13px;background:#fbfaf5;color:#4c5349;font-size:12px}.tile canvas{width:min(76px,100%);height:auto;border-radius:5px;aspect-ratio:1}.tile[aria-pressed=true]{border-color:#596e51;box-shadow:0 0 0 1px #596e51;background:#f3f6e9;color:#283b22;font-weight:650}.tile[aria-pressed=true]:after{content:"✓";display:grid;place-items:center;position:absolute;top:4px;right:4px;width:15px;height:15px;border-radius:50%;background:#455c40;color:white;font-size:10px}
+.controls{border-top:1px solid #d9dcd1;margin-top:18px;padding-top:15px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:13px}select,.small{padding:6px 10px;border:1px solid #c9cec0;border-radius:8px;background:#fcfbf7}
+[hidden]{display:none!important}.choices{display:flex;gap:7px;flex-wrap:wrap}.choices button{border:1px solid #cbd0c3;padding:8px 14px;border-radius:30px;background:transparent}.choices button[aria-pressed=true]{background:#29352b;color:white;border-color:#29352b}
+.play{background:#26392e;color:#fff;border:0;border-radius:8px;padding:9px 15px}.note{color:#57614f;line-height:1.7;font-size:13px;margin:12px 0}.sl{accent-color:#4b6955;width:min(180px,50vw)}
+@media(max-width:760px){header{height:56px}.layout{grid-template-columns:1fr;gap:10px}.stage{min-height:290px}main{max-width:550px;padding:20px 16px}.faces{grid-template-columns:repeat(3,1fr)}.tile canvas{width:64px}h1{margin-bottom:12px}.meta{margin:8px 1px 13px}}
+</style>
+<header><div class="brand"><i class="mark" aria-hidden="true"></i>TF-X1</div><nav aria-label="预览内容"><button id="faceTab" aria-pressed="true">表盘</button><button id="alertTab" aria-pressed="false">预警动效</button></nav></header>
+<main><h1 id="title">桌面表盘</h1><div class="layout"><div><div class="stage"><div class="device"><canvas id="screen" width="240" height="240" aria-label="当前小屏画面"></canvas></div></div><div class="meta"><strong id="caption">仪表</strong><span class="mono">240 × 240</span></div></div>
+<section id="facePanel"><h2>表盘库</h2><div class="faces" id="faces"></div><div class="controls"><label>时间制 <select id="format"><option value="24h">24 小时</option><option value="12h">12 小时</option></select></label></div></section>
+<section id="alertPanel" hidden><h2>预警示例</h2><div id="hazards" class="choices"></div><p class="note">本机模拟播报画面。示例播放完毕后返回所选表盘。</p>
+<div class="controls"><button id="play" class="play">播放动效</button><button id="restart" class="small">从头播放</button><label><input id="asPreview" type="checkbox" checked> 显示试听标识</label></div>
+<div class="controls"><label for="seek">播放进度</label><input id="seek" class="sl" type="range" min="0" max="12000" step="100" value="0"><output id="elapsed">0 / 12 秒</output></div></section>
+</div></main><script src="../backend/web/assets/preview.js"></script>
+<script>
+const get=id=>document.getElementById(id);
+const cards={flip:"翻页",analog:"仪表",rings:"轨道",minimal:"极简",modular:"模块",pixel:"琥珀"};
+const cases=[
+ {name:"洪水",event:"Flood Warning",severity:"Severe",area:"Jackson, AR; Woodruff, AR",ends:"2026-12-10T08:00:00-06:00"},
+ {name:"大风",event:"High Wind Warning",severity:"Severe",area:"Boulder County, CO",ends:"2026-12-09T18:00:00-07:00"},
+ {name:"高温",event:"Heat Advisory",severity:"Moderate",area:"Maricopa County, AZ",ends:"2026-12-09T20:00:00-07:00"}];
+const t={pages:{clock:"CLOCK"},labels:{},weekdays:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],months:["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]};
+let face="analog",tab="face",caseIndex=0,progress=0,playing=false,returned=false,last=performance.now(),lastSecond=-1;
+const started=Date.now(), startTime=Date.UTC(2026,11,7,10,8,36);
+const duration=12000, reduced=matchMedia("(prefers-reduced-motion: reduce)").matches;
+function deviceState(id,wall){
+ const time=new Date(startTime + wall);
+ return {pages:{current:"clock"},face:id,local:{year:time.getUTCFullYear(),month:time.getUTCMonth()+1,day:time.getUTCDate(),hour:time.getUTCHours(),minute:time.getUTCMinutes(),second:time.getUTCSeconds(),weekday:(time.getUTCDay()+6)%7},time_format:get("format").value,device_online:true,location:{city:"Shanghai",utc_offset:28800},weather:{temp:18,text:"Cloudy",updated:1796600000},timers:[{running:true,live_remain:24*60+12,remain_sec:25*60,total_sec:25*60}],todos:[{text:"Send notes",done:false},{text:"Review design",done:false}],agent:{state:"idle"},locale:"en-US"};
+}
+function draw(){
+ const st=deviceState(face,Date.now()-started);
+ if(tab==="alert"&&!returned)st.alert_playback={...cases[caseIndex],preview:get("asPreview").checked,elapsed_ms:progress};
+ window.Preview.draw(get("screen"),st,t);
+ get("caption").textContent=tab==="alert"&&!returned?cases[caseIndex].event:cards[face];
+ get("elapsed").textContent=Math.floor(progress/1000)+" / 12 秒";get("seek").value=progress;
+ get("play").textContent=playing?"暂停":returned?"再次播放":"播放动效";
+}
+function thumbs(){for(const btn of get("faces").children){btn.setAttribute("aria-pressed",btn.dataset.face===face);window.Preview.draw(btn.querySelector("canvas"),deviceState(btn.dataset.face,0),t);}}
+for(const [id,name] of Object.entries(cards)){const btn=document.createElement("button");btn.className="tile";btn.dataset.face=id;btn.innerHTML='<canvas width="240" height="240" aria-hidden="true"></canvas><span>'+name+'</span>';btn.onclick=()=>{face=id;thumbs();draw()};get("faces").append(btn);}
+function selectCase(index){caseIndex=index;progress=0;returned=false;playing=!reduced;last=performance.now();[...get("hazards").children].forEach((b,i)=>b.setAttribute("aria-pressed",i===index));draw();}
+cases.forEach((c,i)=>{const btn=document.createElement("button");btn.textContent=c.name;btn.setAttribute("aria-pressed",i===0);btn.onclick=()=>selectCase(i);get("hazards").append(btn);});
+function switchTab(which){tab=which;get("facePanel").hidden=tab!=="face";get("alertPanel").hidden=tab!=="alert";get("faceTab").setAttribute("aria-pressed",tab==="face");get("alertTab").setAttribute("aria-pressed",tab==="alert");get("title").textContent=tab==="face"?"桌面表盘":"预警播报画面";if(tab==="alert")selectCase(caseIndex);else{playing=false;draw();}}
+get("faceTab").onclick=()=>switchTab("face");get("alertTab").onclick=()=>switchTab("alert");
+get("format").onchange=()=>{thumbs();draw()};get("asPreview").onchange=draw;
+get("play").onclick=()=>{if(returned){progress=0;returned=false}playing=!playing;last=performance.now();draw()};
+get("restart").onclick=()=>{selectCase(caseIndex);playing=true;last=performance.now();draw()};
+get("seek").oninput=e=>{progress=Number(e.target.value);playing=false;returned=progress>=duration;draw()};
+setInterval(()=>{const now=performance.now();if(playing){progress=Math.min(duration,progress+now-last);if(progress>=duration){playing=false;returned=true}draw();}else{const s=Math.floor(Date.now()/1000);if(s!==lastSecond){lastSecond=s;draw();}}last=now;},100);
+thumbs();switchTab(location.hash==="#alert"?"alert":"face");
+</script></html>

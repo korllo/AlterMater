@@ -8,6 +8,7 @@
 #include "config.h"
 #include "net.h"
 #include "font/font_main.h"
+#include "clock_faces.h"
 
 static TFT_eSprite spr(&tft);
 static bool uiReady = false;
@@ -111,16 +112,6 @@ inline void thickLine(int x0, int y0, int x1, int y1, int w, uint16_t col) {
   }
 }
 
-// 0 弧度指向 12 点，顺时针
-inline void arcThick(int cx, int cy, int r, int th, float a0, float a1, uint16_t col) {
-  int rr = max(1, th / 2);
-  float step = 3.0f / (float)r;
-  if (a1 < a0) return;
-  for (float a = a0; a <= a1; a += step) {
-    spr.fillCircle(cx + (int)(sin(a) * r), cy - (int)(cos(a) * r), rr, col);
-  }
-}
-
 // ---------------- 七段 ----------------
 static const uint8_t SEG_MAP[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
 
@@ -160,27 +151,6 @@ inline int drawBigTime(const String& text, int cx, int y, int h, uint16_t col, b
   return total;
 }
 
-// ---------------- 3x5 点阵 ----------------
-static const uint8_t PIX5[11][5] = {
-  {0b111, 0b101, 0b101, 0b101, 0b111},
-  {0b010, 0b110, 0b010, 0b010, 0b111},
-  {0b111, 0b001, 0b111, 0b100, 0b111},
-  {0b111, 0b001, 0b111, 0b001, 0b111},
-  {0b101, 0b101, 0b111, 0b001, 0b001},
-  {0b111, 0b100, 0b111, 0b001, 0b111},
-  {0b111, 0b100, 0b111, 0b101, 0b111},
-  {0b111, 0b001, 0b001, 0b001, 0b001},
-  {0b111, 0b101, 0b111, 0b101, 0b111},
-  {0b111, 0b101, 0b111, 0b001, 0b111},
-  {0b000, 0b010, 0b000, 0b010, 0b000},
-};
-
-inline int pixIndex(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c == ':') return 10;
-  return -1;
-}
-
 // ---------------- 时间与日期 ----------------
 inline void localTm(struct tm& lt) {
   time_t t = localEpoch();
@@ -189,270 +159,65 @@ inline void localTm(struct tm& lt) {
 
 inline int wdMon(struct tm& lt) { return (lt.tm_wday + 6) % 7; }
 
-inline void fmtDate(char* buf, size_t n, struct tm& lt) {
-  int wd = wdMon(lt);
-  if (app.localeEn)
-    snprintf(buf, n, "%s, %s %d", WD_FULL(wd), MON_NAME(lt.tm_mon + 1), lt.tm_mday);
-  else
-    snprintf(buf, n, "%d月%d日 %s", lt.tm_mon + 1, lt.tm_mday, WD_FULL(wd));
-}
-
-inline int hour12(struct tm& lt) {
-  int h = lt.tm_hour;
-  if (app.timeFormat == "12h") { h = h % 12; if (h == 0) h = 12; }
-  return h;
-}
-
 // ---------------- 顶栏 ----------------
 inline void drawTopBar() {
   spr.fillCircle(232, 6, 3, app.online ? C_DONE : C_ERR);
 }
 
-// ---------------- 表盘：翻页 ----------------
-inline void faceFlip(struct tm& lt) {
-  const int cardY = 36, cardW = 100, cardH = 112, gap = 12;
-  int x = (240 - (cardW * 2 + gap)) / 2;
-  char pair[3];
-
-  for (int k = 0; k < 2; k++) {
-    snprintf(pair, sizeof(pair), "%02d", (k == 0) ? hour12(lt) : lt.tm_min);
-    spr.fillRoundRect(x, cardY, cardW, cardH, 10, C_CARD);
-    spr.drawRoundRect(x, cardY, cardW, cardH, 10, C_EDGE);
-    spr.fillRect(x + 1, cardY + 56, cardW - 2, 2, C_SEAM);
-
-    const int digitH = 62, digitW = 31, dgap = 8;
-    int dx = x + (cardW - (digitW * 2 + dgap)) / 2;
-    segDigit(dx, cardY + 25, digitW, digitH, SEG_MAP[pair[0] - '0'], C_TXT);
-    segDigit(dx + digitW + dgap, cardY + 25, digitW, digitH, SEG_MAP[pair[1] - '0'], C_TXT);
-    x += cardW + gap;
+// Adapter for the 16-bit sprite. Thin masks, circles and round-ended strokes
+// blend against the already composed pixel, including the flip card's two tones.
+struct ClockCanvas {
+  static uint16_t rgb(uint32_t c) {
+    return ((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x001f);
   }
-
-  spr.fillRect(14, 160, 212, 3, C_SEAM2);
-  int w = (212 * lt.tm_sec) / 60;
-  if (w > 0) spr.fillRect(14, 160, w, 3, C_ACC);
-
-  char d[48];
-  fmtDate(d, sizeof(d), lt);
-  datum(MC_DATUM);
-  spr.setTextColor(C_TXT, C_BG);
-  DT(d, 120, 184);
-
-  if (app.city.length()) {
-    spr.setTextColor(C_FAINT, C_BG);
-    DT(app.city, 120, 208);
+  void fill(uint32_t color) { spr.fillSprite(rgb(color)); }
+  void rect(int x,int y,int w,int h,uint32_t color) { spr.fillRect(x,y,w,h,rgb(color)); }
+  void round(int x,int y,int w,int h,int radius,uint32_t color) {
+    spr.fillSmoothRoundRect(x,y,w,h,radius,rgb(color));
   }
-}
-
-// ---------------- 表盘：指针 ----------------
-inline void faceAnalog(struct tm& lt) {
-  const int cx = 120, cy = 120, R = 100;
-
-  spr.drawCircle(cx, cy, R, C_EDGE);
-
-  for (int i = 0; i < 60; i++) {
-    float a = (i * 6) * PI_F / 180.0f;
-    bool hourTick = (i % 5 == 0);
-    int r1 = R - (hourTick ? 12 : 6);
-    int r2 = R - 3;
-    spr.drawLine(cx + (int)(sin(a) * r1), cy - (int)(cos(a) * r1),
-                 cx + (int)(sin(a) * r2), cy - (int)(cos(a) * r2),
-                 hourTick ? C_DIM : 0x18C3);
+  void dot(float x,float y,float r,uint32_t color) { spr.drawSpot(x,y,r,rgb(color)); }
+  void line(float x,float y,float ex,float ey,float w,uint32_t color) {
+    spr.drawWideLine(x,y,ex,ey,w,rgb(color));
   }
-
-  const int nums[3] = {12, 6, 9};
-  const float angs[3] = {0.0f, PI_F, PI_F * 1.5f};
-  datum(MC_DATUM);
-  spr.setTextColor(C_TXT, C_BG);
-  for (int i = 0; i < 3; i++) {
-    char b[4];
-    snprintf(b, sizeof(b), "%d", nums[i]);
-    DT(b, cx + (int)(sin(angs[i]) * (R - 28)),
-                   cy - (int)(cos(angs[i]) * (R - 28)));
-  }
-
-  spr.fillRoundRect(cx + 58, cy - 10, 32, 20, 4, 0x08A2);
-  spr.drawRoundRect(cx + 58, cy - 10, 32, 20, 4, C_EDGE);
-  char day[4];
-  snprintf(day, sizeof(day), "%d", lt.tm_mday);
-  datum(MC_DATUM);
-  spr.setTextColor(C_TXT, C_BG);
-  DT(day, cx + 74, cy);
-
-  float hourA = (((lt.tm_hour % 12) + lt.tm_min / 60.0f) * 30.0f) * PI_F / 180.0f;
-  float minA  = ((lt.tm_min + lt.tm_sec / 60.0f) * 6.0f) * PI_F / 180.0f;
-  float secA  = (lt.tm_sec * 6.0f) * PI_F / 180.0f;
-
-  thickLine(cx - (int)(sin(hourA) * 10), cy + (int)(cos(hourA) * 10),
-            cx + (int)(sin(hourA) * 52), cy - (int)(cos(hourA) * 52), 6, C_TXT);
-  thickLine(cx - (int)(sin(minA) * 12), cy + (int)(cos(minA) * 12),
-            cx + (int)(sin(minA) * 76), cy - (int)(cos(minA) * 76), 4, C_TXT);
-  thickLine(cx - (int)(sin(secA) * 16), cy + (int)(cos(secA) * 16),
-            cx + (int)(sin(secA) * 84), cy - (int)(cos(secA) * 84), 2, C_ERR);
-
-  spr.fillCircle(cx, cy, 5, C_ERR);
-  spr.fillCircle(cx, cy, 2, C_BG);
-}
-
-// ---------------- 表盘：三环 ----------------
-inline void faceRings(struct tm& lt) {
-  const int cx = 120, cy = 118;
-  int hh = lt.tm_hour % 12;
-  if (hh == 0) hh = 12;
-
-  float pHour = ((float)hh + lt.tm_min / 60.0f) / 12.0f;
-  float pMin  = ((float)lt.tm_min + lt.tm_sec / 60.0f) / 60.0f;
-  float pSec  = lt.tm_sec / 60.0f;
-
-  int radii[3] = {86, 71, 56};
-  float prog[3] = {pSec, pMin, pHour};
-  uint16_t cols[3] = {C_IDLE, C_DONE, C_ERR};
-
-  for (int i = 0; i < 3; i++) {
-    arcThick(cx, cy, radii[i], 10, 0, PI_F * 2, C_SEAM2);
-    if (prog[i] > 0.005f) arcThick(cx, cy, radii[i], 10, 0, PI_F * 2 * prog[i], cols[i]);
-  }
-
-  datum(MC_DATUM);
-  char t[8];
-  snprintf(t, sizeof(t), "%02d:%02d", hour12(lt), lt.tm_min);
-  spr.setTextColor(C_TXT, C_BG);
-  DT(t, cx, cy - 4);
-
-  char d[48];
-  fmtDate(d, sizeof(d), lt);
-  spr.setTextColor(C_DIM, C_BG);
-  DT(d, cx, cy + 22);
-}
-
-// ---------------- 表盘：极简 ----------------
-inline void faceMinimal(struct tm& lt) {
-  char t[8];
-  snprintf(t, sizeof(t), "%02d:%02d", hour12(lt), lt.tm_min);
-  drawBigTime(t, 120, 74, 80, C_TXT, false);
-
-  char d[48];
-  fmtDate(d, sizeof(d), lt);
-  datum(MC_DATUM);
-  spr.setTextColor(C_DIM, C_BG);
-  DT(d, 120, 186);
-
-  spr.fillRect(14, 206, 212, 2, C_SEAM2);
-  int w = (212 * lt.tm_sec) / 60;
-  if (w > 0) spr.fillRect(14, 206, w, 2, C_ACC);
-}
-
-// ---------------- 表盘：模块 ----------------
-inline void miniIcon(int kind, int x, int y, uint16_t col) {
-  if (kind == 0) {
-    spr.drawLine(x - 5, y, x - 1, y + 4, col);
-    spr.drawLine(x - 1, y + 4, x + 6, y - 4, col);
-  } else if (kind == 1) {
-    spr.drawCircle(x, y, 5, col);
-    spr.drawLine(x, y - 2, x, y, col);
-    spr.drawLine(x, y, x + 3, y + 1, col);
-  } else {
-    spr.drawCircle(x, y, 3, col);
-    for (int a = 0; a < 360; a += 90) {
-      float r = a * PI_F / 180.0f;
-      spr.drawLine(x + (int)(cos(r) * 5), y + (int)(sin(r) * 5),
-                   x + (int)(cos(r) * 7), y + (int)(sin(r) * 7), col);
+  void arc(int cx,int cy,int radius,int width,int sweep,uint32_t color,uint32_t bg) {
+    uint16_t ink=rgb(color);
+    int outer=radius+width/2, inner=outer-width+1;
+    if (sweep>=360) {
+      spr.drawArc(cx,cy,outer,inner,0,360,ink,rgb(bg));
+      return;
     }
+    // TFT_eSPI's zero is six o'clock. A start angle larger than the end wraps.
+    spr.drawArc(cx,cy,outer,inner,180,(180+sweep)%360,ink,rgb(bg));
+    float a=sweep*PI_F/180;
+    dot(cx,cy-radius,(width-1)*.5f,color);
+    dot(cx+radius*sinf(a),cy-radius*cosf(a),(width-1)*.5f,color);
   }
-}
-
-inline void faceModular(struct tm& lt) {
-  char d[48];
-  fmtDate(d, sizeof(d), lt);
-  datum(TL_DATUM);
-  spr.setTextColor(C_DIM, C_BG);
-  DT(fitText(d, 168), 16, 20);
-
-  char wt[8];
-  snprintf(wt, sizeof(wt), "%d°", app.temp);
-  datum(TR_DATUM);
-  spr.setTextColor(C_RUN, C_BG);
-  DT(wt, 224, 20);
-
-  char t[8];
-  snprintf(t, sizeof(t), "%02d:%02d", hour12(lt), lt.tm_min);
-  drawBigTime(t, 120, 66, 62, C_TXT);
-
-  const int y = 168, cw = 68, gap = 10, x0 = (240 - cw * 3 - gap * 2) / 2;
-  int open = 0;
-  for (int i = 0; i < app.todoCount; i++) if (!app.todos[i].done) open++;
-  int sec = currentTimer();
-
-  char ov[8], tv[8], hv[8];
-  snprintf(ov, sizeof(ov), "%d", open);
-  snprintf(tv, sizeof(tv), "%02d:%02d", sec / 60, sec % 60);
-  snprintf(hv, sizeof(hv), "%d°", app.whigh);
-
-  const char* vals[3] = {ov, tv, hv};
-
-  for (int i = 0; i < 3; i++) {
-    int x = x0 + i * (cw + gap);
-    spr.fillRoundRect(x, y, cw, 46, 10, C_CARD);
-    spr.drawRoundRect(x, y, cw, 46, 10, C_EDGE);
-    miniIcon(i, x + 13, y + 15, C_DIM);
-    datum(MC_DATUM);
-    spr.setTextColor(C_TXT, C_BG);
-    DT(vals[i], x + cw / 2 + 6, y + 26);
+  void text(const char *value,int x,int y,int maxWidth,clock_faces::Align align,
+            uint32_t color,uint32_t bg) {
+    if (!value || !*value) return;
+    datum(align==clock_faces::Align::Left ? ML_DATUM :
+          align==clock_faces::Align::Right ? MR_DATUM : MC_DATUM);
+    spr.setTextColor(rgb(color),rgb(bg));
+    DT(fitText(value,maxWidth),x,y);
   }
-}
-
-// ---------------- 表盘：像素 ----------------
-static const uint8_t PIX57[11][7] = {
-  {0b01110,0b10001,0b10011,0b10101,0b11001,0b10001,0b01110},
-  {0b00100,0b01100,0b00100,0b00100,0b00100,0b00100,0b01110},
-  {0b01110,0b10001,0b00001,0b00010,0b00100,0b01000,0b11111},
-  {0b11111,0b00010,0b00100,0b00010,0b00001,0b10001,0b01110},
-  {0b00010,0b00110,0b01010,0b10010,0b11111,0b00010,0b00010},
-  {0b11111,0b10000,0b11110,0b00001,0b00001,0b10001,0b01110},
-  {0b00110,0b01000,0b10000,0b11110,0b10001,0b10001,0b01110},
-  {0b11111,0b00001,0b00010,0b00100,0b01000,0b01000,0b01000},
-  {0b01110,0b10001,0b10001,0b01110,0b10001,0b10001,0b01110},
-  {0b01110,0b10001,0b10001,0b01111,0b00001,0b00010,0b01100},
-  {0b00000,0b00100,0b00100,0b00000,0b00100,0b00100,0b00000},
-};
-
-inline void facePixel(struct tm& lt) {
-  char str[8];
-  snprintf(str, sizeof(str), "%02d:%02d", hour12(lt), lt.tm_min);
-
-  const int dot = 6, pitch = 8, cols = 29, y0 = 74;
-  int cx = (240 - cols * pitch) / 2;
-  int len = strlen(str);
-
-  for (int i = 0; i < len; i++) {
-    int gi = pixIndex(str[i]);
-    if (gi < 0) continue;
-    int wide = (str[i] == ':') ? 1 : 5;
-    for (int r = 0; r < 7; r++) {
-      for (int c = 0; c < wide; c++) {
-        bool on = (str[i] == ':') ? (PIX57[gi][r] & 0b00100)
-                                  : (PIX57[gi][r] & (1 << (4 - c)));
-        if (!on) continue;
-        spr.fillRoundRect(cx + c * pitch, y0 + r * pitch, dot, dot, 2, C_ACC);
+  void digit(int x,int y,const clock_numerals::FaceFont &font,int index,uint32_t color) {
+    uint16_t ink=rgb(color);
+    const uint8_t *run=font.runs+font.offsets[index];
+    for (int row=0;row<font.h;++row) {
+      for (int col=0;col<font.w;) {
+        unsigned byte=*run++, n=(byte>>4)+1, alpha=byte&15;
+        if (alpha==15) spr.drawFastHLine(x+col,y+row,n,ink);
+        else if (alpha) {
+          for (unsigned i=0;i<n;++i) {
+            int px=x+col+i, py=y+row;
+            spr.drawPixel(px,py,spr.alphaBlend(alpha*17,ink,spr.readPixel(px,py)));
+          }
+        }
+        col+=n;
       }
     }
-    cx += (wide + 2) * pitch;
   }
-
-  // 秒：12 颗指示灯，每颗 5 秒
-  int lit = lt.tm_sec / 5;
-  int gap = 18, startX = 120 - (11 * gap) / 2;
-  for (int i = 0; i < 12; i++) {
-    int r = (i == lit) ? 3 : 2;
-    uint16_t col = (i < lit) ? C_ACC : (i == lit ? C_TXT : C_SEAM2);
-    spr.fillCircle(startX + i * gap, 166, r, col);
-  }
-
-  char d[48];
-  fmtDate(d, sizeof(d), lt);
-  datum(MC_DATUM);
-  spr.setTextColor(C_DIM, C_BG);
-  DT(d, 120, 196);
-}
+};
 
 // ---------------- 状态页 ----------------
 inline void drawStateIcon(int cx, int cy, int r, const String& st, uint16_t col) {
@@ -896,19 +661,63 @@ inline void drawWifiSetup() {
 inline void drawClockFace() {
   struct tm lt;
   localTm(lt);
-  const String& f = app.face;
-  if (f == "analog")       faceAnalog(lt);
-  else if (f == "rings")   faceRings(lt);
-  else if (f == "minimal") faceMinimal(lt);
-  else if (f == "modular") faceModular(lt);
-  else if (f == "pixel")   facePixel(lt);
-  else                     faceFlip(lt);
+  bool valid=time(nullptr)>1600000000;
+  static const char *const days[]={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+  static const char *const months[]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+  static const char *const weekdays[]={"周日","周一","周二","周三","周四","周五","周六"};
+  char date[48]="";
+  if (valid && app.localeEn)
+    snprintf(date,sizeof date,"%s, %s %d",days[lt.tm_wday],months[lt.tm_mon],lt.tm_mday);
+  else if (valid)
+    snprintf(date,sizeof date,"%d月%d日 %s",lt.tm_mon+1,lt.tm_mday,weekdays[lt.tm_wday]);
+
+  char weather[10]="--", utility[12]="--";
+  bool hasWeather=app.obsTime.length() || app.wtext.length();
+  if (hasWeather) snprintf(weather,sizeof weather,"%d",app.temp);
+  const char *unit=hasWeather ? (app.wunit=="F" ? "°F" : "°C") : "";
+  const char *weatherLabel=app.city.length() ? app.city.c_str() : (app.localeEn ? "Weather":"天气");
+  bool timer=app.timerRunning && currentTimer()>0;
+  if (timer) {
+    int sec=currentTimer();
+    snprintf(utility,sizeof utility,"%d:%02d",sec/60,sec%60);
+  } else if (app.todoOpenCount>=0) {
+    snprintf(utility,sizeof utility,"%d",app.todoOpenCount);
+  }
+  const char *utilityLabel=timer ? (app.localeEn?"Timer":"计时") : (app.localeEn?"To-do":"待办");
+  clock_faces::Data data{lt.tm_hour,lt.tm_min,lt.tm_sec,lt.tm_mon+1,lt.tm_mday,valid,
+      app.timeFormat=="12h",timer,date,app.city.c_str(),weatherLabel,weather,unit,utilityLabel,utility};
+  using clock_faces::Face;
+  Face id=Face::Flip;
+  if (app.face=="analog") id=Face::Analog;
+  else if (app.face=="rings") id=Face::Rings;
+  else if (app.face=="minimal") id=Face::Minimal;
+  else if (app.face=="modular") id=Face::Modular;
+  else if (app.face=="pixel") id=Face::Amber;
+  ClockCanvas canvas;
+  clock_faces::Painter<ClockCanvas>(canvas,data).draw(id);
 }
+
+#include "weather_card.h"
 
 inline void render(bool animate = true) {
   AppGuard lk;   // 与网络任务共享 app 状态
-  if (g_portalActive || !uiReady) return;
+  if (g_portalActive || g_updating || !uiReady) return;
   unsigned long _rt0 = millis();
+  if (!app.alarmActive) {
+    weather_playback::Card card;
+    uint32_t elapsed = 0;
+    bool newCard = false;
+    auto frame = weather_playback::frame(card, elapsed, newCard);
+    if (frame == weather_playback::Frame::Hold) return;
+    if (frame == weather_playback::Frame::Draw) {
+      weather_card::draw(card, elapsed, newCard);
+      app.renderMs = millis() - _rt0;
+      app.lastRenderMs = millis();
+      app.renderPage = "weather_alert";
+      ++app.renderCount;
+      return;
+    }
+  }
 
   static String lastKey;
   static unsigned long lastRenderAt = 0;
