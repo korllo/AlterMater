@@ -716,12 +716,24 @@
 
   const ORDER = ["agent", "clock", "calendar", "weather", "market", "todo", "timer"];
 
+  function displayOrder(pages) {
+    const selected = pages?.display_order;
+    if (Array.isArray(selected) && selected.length >= 1 && selected.length <= ORDER.length &&
+        selected.every(page => ORDER.includes(page)) && new Set(selected).size === selected.length) {
+      return selected.slice();
+    }
+    return ORDER.slice();
+  }
+
   function pageDots(ctx, st) {
     const page = st.pages?.current || "clock";
-    const cur = ORDER.indexOf(page);
+    const order = displayOrder(st.pages);
+    const cur = order.indexOf(page);
+    if (cur < 0) return;
     const ink = page === "clock" && st.face === "minimal" ? ["#4E554C", "#C3C4B8"] :
                 page === "clock" && st.face === "pixel" ? ["#DDAA6E", "#61472E"] : [C.acc, "#354044"];
-    ORDER.forEach((_, i) => dot(ctx, 120 + (i - 3) * 11, 228, i === cur ? 2.6 : 1.6, ink[i === cur ? 0 : 1]));
+    const firstX = 120 - (order.length - 1) * 11 / 2;
+    order.forEach((_, i) => dot(ctx, firstX + i * 11, 228, i === cur ? 2.6 : 1.6, ink[i === cur ? 0 : 1]));
   }
 
   function alertSummary(ctx, alert) {
@@ -829,5 +841,5 @@
     }
   }
 
-  global.Preview = { draw, PAGES, CLOCK_FACES, C, STATE_COLOR };
+  global.Preview = { draw, displayOrder, PAGES, CLOCK_FACES, C, STATE_COLOR };
 })(window);

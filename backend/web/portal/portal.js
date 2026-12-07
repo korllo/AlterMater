@@ -4,7 +4,7 @@
 
   const TITLES = {
     device: ["设备概览", "屏幕现在显示什么，一目了然。"],
-    display: ["显示与表盘", "换页面、换表盘、调亮度，改完立刻生效。"],
+    display: ["显示与表盘", "安排小屏的展示顺序，选择时钟表盘和亮度。"],
     content: ["内容", "待办、闹钟与倒计时。"],
     prefs: ["偏好设置", "语言、时间制、时区与涨跌配色。"],
     chime: ["报时与提醒", "整点报时音色可挑，美国灾害预警在这里看。"],
@@ -38,7 +38,39 @@
   }
 
   const pageName = (k) => ((state.i18n && state.i18n.web && state.i18n.web["page_" + k]) || k);
-  const PAGES = ["agent", "clock", "calendar", "weather", "market", "todo", "timer"];
+  const PAGE_GROUPS = [
+    ["日常", ["clock", "weather", "calendar"]],
+    ["效率", ["todo", "timer"]],
+    ["专业", ["agent", "market"]],
+  ];
+  const savedPages = (d) => window.Preview.displayOrder(d?.pages);
+  function visiblePage(d) {
+    const order = savedPages(d);
+    return order.includes(d?.pages?.current) ? d.pages.current : order[0];
+  }
+
+  function reportedPage(d) {
+    const page = d?.device?.page;
+    if (d?.device_online && d.device?.page_layout && savedPages(d).includes(page)) return page;
+    return visiblePage(d);
+  }
+
+  function updatePageButtons(box, d) {
+    if (!box) return;
+    const order = savedPages(d);
+    const signature = order.map(p => p + ":" + pageName(p)).join(",");
+    if (box.dataset.order !== signature) {
+      box.dataset.order = signature;
+      box.innerHTML = order.map(p => `<button type="button" class="chip" data-p="${p}">${esc(pageName(p))}</button>`).join("");
+    }
+    const current = visiblePage(d);
+    box.querySelectorAll("[data-p]").forEach(b => {
+      const active = b.dataset.p === current;
+      b.classList.toggle("on", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
+  }
+
 
   /* ---------------- 数据 ---------------- */
   async function loadAccount() {
@@ -47,7 +79,12 @@
     const devices = me.devices || [];
     const requested = new URLSearchParams(location.search).get("mac");
     const selected = devices.find((d) => d.mac === (state.mac || requested)) || devices[0];
-    state.mac = selected ? selected.mac : null;
+    const nextMac = selected ? selected.mac : null;
+    if (nextMac !== state.mac) {
+      layoutDraft = layoutBase = null;
+      layoutNotice = "";
+    }
+    state.mac = nextMac;
     const picker = $("#targetDevice");
     picker.replaceChildren(...devices.map((d) => new Option(d.name + " · " + d.mac, d.mac)));
     picker.value = state.mac || "";
@@ -56,19 +93,24 @@
     if (me.name) document.title = me.name + " 的屏幕 · 小屏";
   }
 
+  let nextRead = 0, appliedRead = 0;
   async function loadDevice() {
-    if (!state.mac) {
+    const read = ++nextRead, mac = state.mac;
+    if (!mac) {
       state.dev = null;
       $("#devDot").className = "dot off";
       $("#devText").textContent = "尚未绑定";
       return;
     }
-    const previousLocale = state.dev && state.dev.locale;
-    state.dev = await api("/api/v1/admin/state?mac=" + encodeURIComponent(state.mac));
-    state.devReceivedAt = performance.now();
-    if (!state.i18n || previousLocale !== state.dev.locale) {
-      state.i18n = await api("/api/v1/i18n?locale=" + (state.dev.locale || "zh-CN"));
-    }
+    const device = await api("/api/v1/admin/state?mac=" + encodeURIComponent(mac));
+    const receivedAt = performance.now();
+    const translations = state.i18n && state.dev?.locale === device.locale ? state.i18n :
+      await api("/api/v1/i18n?locale=" + encodeURIComponent(device.locale || "zh-CN"));
+    if (mac !== state.mac || read < appliedRead) return;
+    appliedRead = read;
+    state.dev = device;
+    state.devReceivedAt = receivedAt;
+    state.i18n = translations;
     const on = !!state.dev.device_online;
     $("#devDot").className = "dot " + (on ? "on" : "off");
     $("#devText").textContent = on ? "设备在线" : "设备离线";
@@ -137,7 +179,7 @@
     const mac = dev.mac || bound.mac || "—";
     const fw = dev.fw || bound.fw || "—";
     const rssi = dev.rssi || bound.rssi || 0;
-    const cur = (d.pages && d.pages.current) || "clock";
+    const cur = reportedPage(d);
     const face = (d.faces || []).find((f) => f.id === d.face);
 
     $("#view").innerHTML = `
@@ -148,9 +190,8 @@
             <span class="pg">${esc(pageName(cur))}</span>
             <span class="st"><span class="dot ${d.device_online ? "on" : "off"}"></span>${d.device_online ? "在线" : "离线"} · ${esc((dev.fw || "—").replace("tfx1-", "v"))}</span>
           </div>
-          <div class="quick" id="quick">
-            ${PAGES.map((p) => `<button class="chip ${p === cur ? "on" : ""}" data-p="${p}">${esc(pageName(p))}</button>`).join("")}
-          </div>
+          <div class="quick" id="quick" role="group" aria-label="快捷切页"></div>
+          <a class="btn btn-quiet btn-sm" href="#display">管理展示页</a>
         </div>
 
         <div>
@@ -193,6 +234,7 @@
       </div>`;
 
     drawPreview();
+    updatePageButtons($("#quick"), d);
     $("#quick").addEventListener("click", (e) => {
       const b = e.target.closest("[data-p]");
       if (!b) return;
@@ -229,6 +271,7 @@
     if (!cv || !state.dev || !state.i18n) return;
     const elapsed = Math.floor((performance.now() - state.devReceivedAt) / 1000);
     const st = Object.assign({}, state.dev, { local: localParts(), server_time: state.dev.server_time + elapsed });
+    st.pages = { ...st.pages, current: reportedPage(st) };
     if (st.alert_playback) {
       const age = performance.now() - state.devReceivedAt;
       st.alert_playback = age < 6000 ? { ...st.alert_playback, elapsed_ms: st.alert_playback.elapsed_ms + age } : null;
@@ -237,25 +280,134 @@
   }
 
   /* ---------------- 显示与表盘 ---------------- */
+  let layoutDraft = null;
+  let layoutBase = null;
+  let savingLayout = false;
+  let layoutNotice = "";
+
+  function paintPageEditor() {
+    const editor = $("#pageLayoutEditor");
+    if (!editor) return;
+    const saved = savedPages(state.dev);
+    const order = layoutDraft || saved;
+    const dirty = order.join() !== saved.join();
+    const supported = state.dev.device?.page_layout === true;
+    const signature = [order, saved, savingLayout, supported, layoutNotice].join("|");
+    if (editor.dataset.signature === signature) return;
+    editor.dataset.signature = signature;
+    const focused = editor.contains(document.activeElement) ? document.activeElement.dataset : {};
+    const controls = (id, action, name, disabled) =>
+      `<button type="button" class="layout-action" data-layout-action="${action}" data-page="${id}"
+        aria-label="${esc(name + " " + pageName(id))}" ${disabled || savingLayout ? "disabled" : ""}>${name}</button>`;
+    $("#pageOrder").innerHTML = order.map((id, i) => `<li>
+      <span class="layout-rank" aria-hidden="true">${i + 1}</span>
+      <span class="layout-name">${esc(pageName(id))}${i === 0 ? ' <span class="layout-home">首页</span>' : ""}</span>
+      <span class="layout-actions">${controls(id, "up", "上移", i === 0)}${controls(id, "down", "下移", i === order.length - 1)}${controls(id, "remove", "移除", order.length === 1)}</span>
+    </li>`).join("");
+    $("#pageCatalog").innerHTML = PAGE_GROUPS.map(([name, pages]) => `<fieldset><legend>${name}</legend>
+      <div class="layout-options">${pages.map(id => `<label><input type="checkbox" data-layout-action="toggle" data-page="${id}"
+        ${order.includes(id) ? "checked" : ""} ${savingLayout || (order.length === 1 && id === order[0]) ? "disabled" : ""}>
+        ${esc(pageName(id))}</label>`).join("")}</div></fieldset>`).join("");
+    $("#savePages").disabled = !dirty || savingLayout;
+    $("#savePages").textContent = savingLayout ? "正在保存…" : "保存展示页";
+    $("#reloadPages").hidden = !layoutDraft;
+    $("#reloadPages").disabled = savingLayout;
+    $("#layoutCapability").hidden = supported;
+    const stale = layoutBase && saved.join() !== layoutBase.join();
+    $("#layoutStatus").textContent = layoutNotice || (stale ? "其他设备已更新展示页。放弃草稿并重载后可继续编辑。" : dirty ? "有未保存的更改" : "");
+    if (focused.layoutAction) {
+      editor.querySelector(`[data-layout-action="${focused.layoutAction}"][data-page="${focused.page}"]:enabled`)?.focus();
+    }
+  }
+
+  function editPageLayout(action, id) {
+    if (savingLayout) return;
+    const order = [...(layoutDraft || savedPages(state.dev))];
+    const index = order.indexOf(id);
+    let focusPage = id;
+    if (action === "toggle" && index < 0) order.push(id);
+    else if (action === "toggle" || action === "remove") {
+      if (index < 0 || order.length < 2) return;
+      order.splice(index, 1);
+      if (action === "remove") focusPage = order[Math.min(index, order.length - 1)];
+    } else {
+      const target = index + (action === "up" ? -1 : 1);
+      if (index < 0 || target < 0 || target >= order.length) return;
+      [order[index], order[target]] = [order[target], order[index]];
+    }
+    const saved = savedPages(state.dev);
+    if (!layoutBase) layoutBase = [...saved];
+    if (order.join() === layoutBase.join() || order.join() === saved.join()) {
+      layoutDraft = layoutBase = null;
+    } else {
+      layoutDraft = order;
+    }
+    layoutNotice = "";
+    paintPageEditor();
+    const editor = $("#pageLayoutEditor");
+    const next = editor.querySelector(`[data-page="${focusPage}"][data-layout-action="${action}"]:enabled`) ||
+      editor.querySelector(`[data-page="${focusPage}"]:enabled`) || editor.querySelector("#savePages:enabled");
+    next?.focus();
+  }
+
+  async function savePageLayout() {
+    if (!layoutDraft || savingLayout) return;
+    const order = [...layoutDraft];
+    const mac = state.mac;
+    savingLayout = true;
+    layoutNotice = "";
+    paintPageEditor();
+    try {
+      const result = await api("/api/v1/admin/pages?mac=" + encodeURIComponent(mac),
+        { method: "POST", body: { display_order: order, expected_order: layoutBase } });
+      if (state.mac !== mac) return;
+      // A poll sent before the save must not overwrite the confirmed configuration.
+      appliedRead = ++nextRead;
+      state.dev.pages = { ...state.dev.pages, ...result.pages, display_order: result.pages?.display_order || order };
+      state.dev.pages.current = visiblePage(state.dev);
+      layoutDraft = layoutBase = null;
+      layoutNotice = "展示页已保存";
+      try { await loadDevice(); }
+      catch (_) { layoutNotice = "展示页已保存，等待刷新设备状态"; }
+    } catch (e) {
+      layoutNotice = "保存失败，草稿已保留 · " + e.message;
+    } finally {
+      savingLayout = false;
+      if (state.view === "display" && state.mac === mac) {
+        paintPageEditor();
+        updatePageButtons($("#pg"), state.dev);
+        $("#clockFaces").hidden = !savedPages(state.dev).includes("clock");
+      }
+    }
+  }
+
   function renderDisplay() {
     const d = state.dev || {};
     const s = d.settings || {};
-    const cur = (d.pages && d.pages.current) || "clock";
     const faces = d.faces || [];
 
     $("#view").innerHTML = `
-      <div class="card">
-        <div class="card-head"><div><h2>页面</h2><p>屏幕底部的圆点对应这些页面</p></div></div>
-        <div class="quick" id="pg">
-          ${PAGES.map((p) => `<button class="chip ${p === cur ? "on" : ""}" data-p="${p}">${esc(pageName(p))}</button>`).join("")}
+      <section class="card" id="pageLayoutEditor" aria-labelledby="layoutTitle">
+        <div class="card-head"><div><h2 id="layoutTitle">我的展示页</h2><p>第一页是首页，轻触小屏按顺序翻页。至少保留一页。</p></div></div>
+        <div class="layout-editor">
+          <div><h3 class="layout-heading" id="pageOrderTitle">展示顺序</h3>
+            <ol class="layout-order" id="pageOrder" aria-labelledby="pageOrderTitle"></ol></div>
+          <div><h3 class="layout-heading">选择页面</h3><div id="pageCatalog"></div></div>
         </div>
-      </div>
-
+        <div class="layout-footer"><button id="savePages" type="button" class="btn btn-primary">保存展示页</button>
+          <button id="reloadPages" type="button" class="btn btn-quiet" hidden>放弃草稿并重载</button>
+          <span id="layoutStatus" role="status" aria-live="polite"></span></div>
+        <p id="layoutCapability" class="fine">当前设备尚未报告自定义展示页能力。可以先保存，固件升级并连接后会同步到小屏。</p>
+      </section>
       <div class="card">
-        <div class="card-head"><div><h2>表盘</h2><p>点一下换，屏幕半秒内跟上</p></div></div>
+        <div class="card-head"><div><h2>切换页面</h2><p>立即跳到已保存的展示页</p></div></div>
+        <div class="quick" id="pg" role="group" aria-label="切换页面"></div>
+      </div>
+      <div class="card" id="clockFaces">
+        <div class="card-head"><div><h2>时钟表盘</h2><p>选择时钟页的外观</p></div></div>
         <div class="faces-grid" id="faces">
-          ${faces.map((f) => `<button class="face-tile ${f.id === d.face ? "on" : ""}" data-f="${f.id}">
-            <canvas width="240" height="240"></canvas><span>${esc(f.name)}</span></button>`).join("")}
+          ${faces.map((f) => `<button class="face-tile ${f.id === d.face ? "on" : ""}" data-f="${f.id}" aria-pressed="${f.id === d.face}">
+            <canvas aria-hidden="true" width="240" height="240"></canvas><span>${esc(f.name)}</span></button>`).join("")}
         </div>
       </div>
 
@@ -273,8 +425,41 @@
         </div>
       </div>`;
 
-    $$("#pg .chip").forEach((b) => b.addEventListener("click", () =>
-      post("/api/v1/admin/page", { page: b.dataset.p }).then(renderDisplay).catch(showError)));
+    paintPageEditor();
+    $("#pageLayoutEditor").addEventListener("click", e => {
+      const b = e.target.closest("button[data-layout-action]");
+      if (b && !b.disabled) editPageLayout(b.dataset.layoutAction, b.dataset.page);
+    });
+    $("#pageCatalog").addEventListener("change", e => {
+      if (e.target.matches("input[data-page]")) editPageLayout("toggle", e.target.dataset.page);
+    });
+    $("#savePages").addEventListener("click", savePageLayout);
+    $("#reloadPages").addEventListener("click", async () => {
+      if (savingLayout) return;
+      savingLayout = true;
+      layoutNotice = "正在读取最新展示页…";
+      paintPageEditor();
+      try {
+        await loadDevice();
+        layoutDraft = layoutBase = null;
+        layoutNotice = "已载入最新展示页";
+      } catch (e) {
+        layoutNotice = "重载失败，草稿已保留 · " + e.message;
+      } finally {
+        savingLayout = false;
+        if (state.view === "display" && $("#pageLayoutEditor")) {
+          paintPageEditor();
+          updatePageButtons($("#pg"), state.dev);
+          $("#clockFaces").hidden = !savedPages(state.dev).includes("clock");
+        }
+      }
+    });
+    updatePageButtons($("#pg"), d);
+    $("#pg").addEventListener("click", e => {
+      const b = e.target.closest("[data-p]");
+      if (b) post("/api/v1/admin/page", { page: b.dataset.p }).then(() => updatePageButtons($("#pg"), state.dev)).catch(showError);
+    });
+    $("#clockFaces").hidden = !savedPages(d).includes("clock");
 
     // 表盘缩略图
     const base = Object.assign({}, d, { alert_playback: null, alarm: null, alert: null, local: localParts(), pages: Object.assign({}, d.pages, { current: "clock" }) });
@@ -1112,12 +1297,18 @@
       try {
         await loadDevice();
         if (state.view === "chime") { updateAlertSummary(); updateMeeting(); }
+        if (state.view === "display" && $("#pageLayoutEditor") && state.dev) {
+          paintPageEditor();
+          updatePageButtons($("#pg"), state.dev);
+          $("#clockFaces").hidden = !savedPages(state.dev).includes("clock");
+        }
         if (state.dev && state.view === "device") {
           drawPreview();
           const next = $("#nextReminder");
           if (next) next.textContent = nextDescription(state.dev);
-          const cur = (state.dev.pages && state.dev.pages.current) || "clock";
-          $$("#quick .chip").forEach((b) => b.classList.toggle("on", b.dataset.p === cur));
+          updatePageButtons($("#quick"), state.dev);
+          const title = $(".stage-meta .pg");
+          if (title) title.textContent = pageName(reportedPage(state.dev));
         }
       } catch (e) { /* ignore */ }
     }, 3000);

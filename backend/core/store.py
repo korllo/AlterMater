@@ -12,7 +12,7 @@ import uuid
 import math
 from pathlib import Path
 from contextvars import ContextVar
-from . import reminders
+from . import page_layout, reminders
 import threading
 import time
 
@@ -60,7 +60,7 @@ DEFAULT_STATE = {
         "ip": "", "provider": "", "updated": 0,
     },
     "agent": {"state": "idle", "title": "", "detail": "", "slot": "", "elapsed_sec": 0},
-    "pages": {"current": "clock",
+    "pages": {"current": "clock", "display_order": list(page_layout.DEFAULT),
               "rotation": ["agent", "clock", "calendar", "weather", "todo"],
               "auto_rotate": False, "interval_sec": 20},
     "settings": {"brightness": 60, "volume": 50, "night_mode": False,
@@ -80,7 +80,7 @@ DEFAULT_STATE = {
     "market_rev": 0,
     "market": {"symbols": [], "updated": 0, "range": "1D"},
     "alarm_active": None,
-    "device": {"mac": "", "fw": "", "last_seen": 0, "rssi": 0},
+    "device": {"mac": "", "fw": "", "last_seen": 0, "rssi": 0, "page_layout": False},
     "alert_announced": [],
     "alert_item": None,
     "alert_region": {"mode": "auto"},
@@ -98,6 +98,9 @@ def _merge(base, data):
             out[k].update(v)
         else:
             out[k] = v
+    if not isinstance(out["pages"], dict):
+        out["pages"] = dict(base["pages"])
+    page_layout.restore(out["pages"], data.get("pages"))
     for rows in (out["alarms"], out["timers"]):
         reminders.repair_ids(rows)
     try:
@@ -181,7 +184,7 @@ def select_device(mac=None):
                 _primary = mac
                 state = STATE
             else:
-                state = _merge(DEFAULT_STATE, {})
+                state = json.loads(json.dumps(DEFAULT_STATE))
             state["device"]["mac"] = mac
             _states[mac] = state
             _selected.set(mac)
@@ -226,6 +229,33 @@ def enqueue(command, *, expires=0, alert_id=None, preview=False, reminder=None):
             item["cmd_alert"]["preview"] = preview
     current()["cmd"].append(item)
     return item["id"]
+
+
+def set_pages(patch):
+    state = current()
+    before = state["pages"]
+    after = page_layout.updated(before, patch)
+    explicit = "current" in patch
+    if before == after and not explicit:
+        return False
+    state["pages"] = after
+    if explicit or before["current"] != after["current"]:
+        # A newer navigation request supersedes any pending one, including one
+        # that has been offered but still awaits its acknowledgement.
+        state["cmd"][:] = [q for q in state["cmd"] if not q["command"].startswith("PAGE:")]
+        enqueue("PAGE:" + after["current"])
+    if explicit or before["display_order"] != after["display_order"]:
+        state["_page_revision"] = state["rev"] + 1
+    return True
+
+
+def negotiate_page_layout(capable):
+    device = current()["device"]
+    if bool(device.get("page_layout")) == capable:
+        return False
+    device["page_layout"] = capable
+    bump("pages:capability")
+    return True
 
 
 def cancel_reminders(kind, ident=None):
@@ -413,6 +443,8 @@ def deliverable(item, now):
         return False
     if not device.get("voice16") and cmd.startswith("VOICE16:"):
         return False
+    if cmd.startswith("PAGE:"):
+        return cmd[5:] == state["pages"]["current"] and cmd[5:] in state["pages"]["display_order"]
     if cmd in ("BEEP:once", "TIMER:done"):
         return not device.get("local_reminders") and not reminders.muted(state, now)
     if item.get("alert_id"):

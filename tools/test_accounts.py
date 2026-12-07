@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
@@ -18,13 +19,23 @@ class AccountTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        os.environ.update(ALTERMATER_DATA=cls.tmp.name, ALTERMATER_DB="sqlite")
+        env = patch.dict(os.environ, ALTERMATER_DATA=cls.tmp.name, ALTERMATER_DB="sqlite")
+        env.start()
+        cls.addClassCleanup(env.stop)
         import api_auth
         import app_db
         import auth
         import server
         from core import store
 
+        # Discovery may have imported server/app_db via other test modules before
+        # this class started. The SQLite paths are evaluated at import time.
+        root = Path(cls.tmp.name)
+        isolated = patch.multiple(app_db, DATA_DIR=str(root), DB_APP=str(root / "app.db"),
+                                  DB_DEMO=str(root / "demo.db"), DB_PATH=str(root / "app.db"),
+                                  BACKEND="sqlite", IS_PG=False, DEMO=False, _LOCAL=None)
+        isolated.start()
+        cls.addClassCleanup(isolated.stop)
         cls.db, cls.auth, cls.policy = app_db, auth, api_auth
         store.configure(Path(cls.tmp.name) / "runtime")
         # The HTTP fixtures use loopback, including the LAN address in /admin/state.
@@ -235,6 +246,99 @@ class AccountTests(unittest.TestCase):
         state, _ = self.request("GET", "admin/state" + params, buyer)
         self.assertNotIn("focus", state["device"])
         self.assertFalse(state["device"]["reminders"])
+
+    def test_page_layout_management_and_device_compatibility(self):
+        from core import page_layout
+        _, buyer = self.account("customer", "page-order-buyer")
+        _, owner = self.account("owner", "page-order-admin")
+        _, viewer = self.account("viewer", "page-order-viewer")
+        mac, second = "02:00:00:00:07:01", "02:00:00:00:07:02"
+        for target in (mac, second):
+            self.db.touch_device(target, "fixture")
+            pair, _ = self.request("GET", "device/bindcode?mac=" + target, owner)
+            self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+        q = "?mac=" + mac
+        ep = "admin/pages" + q
+        get = lambda: self.request("GET", "admin/state" + q, buyer)[0]
+        order = ["timer", "weather"]
+        default = list(page_layout.DEFAULT)
+        self.assertEqual(get()["pages"]["display_order"], default)
+        self.assertFalse(get()["device"]["page_layout"])
+        self.request("POST", ep, body={"display_order": order}, status=401)
+        self.request("POST", ep, viewer, {"display_order": order}, status=403)
+        self.request("POST", "admin/pages?mac=02:00:00:00:07:03", buyer, {"display_order": order}, status=403)
+        for body in ({}, [], {"display_order": []}, {"display_order": ["clock", "clock"]},
+                     {"display_order": ["clock", {}]}, {"display_order": ["missing"]},
+                     {"display_order": order, "expected_order": "clock"}):
+            with self.subTest(body=body):
+                self.request("POST", ep, buyer, body, status=400)
+        saved, _ = self.request("POST", ep, buyer, {"display_order": order, "expected_order": default})
+        stale, _ = self.request("POST", ep, buyer, {"display_order": ["agent"], "expected_order": default}, status=409)
+        self.assertEqual(stale["pages"], saved["pages"])
+        replay, _ = self.request("POST", ep, buyer, {"display_order": order, "expected_order": default})
+        self.assertEqual(replay["rev"], saved["rev"])
+        self.assertEqual(replay["pages"]["current"], "timer")
+        self.assertEqual(self.request("GET", "admin/state?mac=" + second, buyer)[0]["pages"]["display_order"], default)
+        self.request("POST", "admin/page" + q, buyer, {"page": "clock", "force": True}, status=400)
+        self.request("POST", "admin/patch" + q, buyer,
+                     {"pages": {"current": "clock"}, "settings": {"brightness": 99}}, status=400)
+        self.assertNotEqual(get()["settings"]["brightness"], 99)
+        new, _ = self.request("GET", "device/wait" + q + "&page_layout=1&cap=ack1&t=1")
+        self.assertTrue(get()["device"]["page_layout"])
+        self.assertEqual(new["cmd"], ["PAGE:timer"])
+        self.assertEqual(new["pages"]["display_order"], order)
+        self.request("GET", "device/sync" + q + "&cap=ack1&page_layout=1&ack=" + new["cmd_id"])
+        event = lambda **kw: self.request("POST", "device/event", body={"mac": mac, **kw})
+        event(type="page_change", page="weather", rev=new["rev"])
+        self.assertEqual(get()["pages"]["current"], "weather")
+        self.request("POST", "admin/page" + q, buyer, {"page": "weather"})
+        nav, _ = self.request("GET", "device/sync" + q + "&page_layout=1&cap=ack1")
+        self.assertEqual(nav["cmd"], ["PAGE:weather"])
+        self.request("GET", "device/sync" + q + "&cap=ack1&page_layout=1&ack=" + nav["cmd_id"])
+        event(type="page_change", page="timer", rev=new["rev"])
+        self.assertEqual(get()["pages"]["current"], "weather")
+        self.request("GET", "device/wait" + q + "&t=1&page=clock")
+        self.assertFalse(get()["device"]["page_layout"])
+        event(type="face_change", page="clock", face="rings")
+        event(type="page_change", page="clock")
+        state = get()
+        self.assertEqual(state["pages"]["current"], "weather")
+        self.assertEqual(state["pages"]["display_order"], order)
+        self.request("POST", "admin/patch" + q, buyer,
+                     {"pages": {"display_order": ["weather", "clock"], "current": "clock"}})
+        back, _ = self.request("GET", "device/sync" + q)
+        self.assertEqual(back["cmd"], ["PAGE:clock"])
+        event(type="face_change", page="clock", face="analog")
+        self.assertEqual(get()["face"], "analog")
+
+    def test_two_page_editors_race_with_the_same_expected_order(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from core import page_layout
+        _, buyer = self.account("customer", "page-race-buyer")
+        _, owner = self.account("owner", "page-race-admin")
+        mac = "02:00:00:00:07:04"
+        self.db.touch_device(mac, "fixture")
+        pair, _ = self.request("GET", "device/bindcode?mac=" + mac, owner)
+        self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+        ready = threading.Barrier(2)
+        def save(order):
+            conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
+            try:
+                ready.wait(3)
+                conn.request("POST", "/api/v1/admin/pages?mac=" + mac,
+                             json.dumps({"expected_order": list(page_layout.DEFAULT), "display_order": order}),
+                             {"Cookie": self.auth.COOKIE + "=" + buyer, "Content-Type": "application/json"})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())["pages"]["display_order"]
+            finally:
+                conn.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            writes = list(pool.map(save, (["market", "clock"], ["timer", "clock"])))
+        self.assertEqual(sorted(code for code, _ in writes), [200, 409])
+        self.assertEqual(writes[0][1], writes[1][1])
+        final, _ = self.request("GET", "admin/state?mac=" + mac, buyer)
+        self.assertEqual(final["pages"]["display_order"], writes[0][1])
+        self.assertEqual(final["pages"]["current"], "clock")
 
     def test_old_wait_cannot_reclaim_ownership_after_new_sync(self):
         from unittest.mock import patch

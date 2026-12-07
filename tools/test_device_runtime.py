@@ -21,6 +21,47 @@ class DeviceRuntimeTests(unittest.TestCase):
         store.configure(self.temp.name)
         store.select_device(self.a)
 
+    def test_display_order_migration_and_new_devices(self):
+        from core import page_layout
+
+        self.assertEqual(store.snapshot()["pages"]["display_order"], list(page_layout.DEFAULT))
+        old = store.current()
+        old["pages"] = {"rotation": ["clock", "todo"], "current": "timer"}
+        store.save()
+        store.configure(self.temp.name)
+        store.select_device(self.a)
+        self.assertEqual(store.snapshot()["pages"]["display_order"], list(page_layout.ALL))
+        self.assertEqual(store.snapshot()["pages"]["current"], "timer")
+        store.select_device(self.b)
+        self.assertEqual(store.snapshot()["pages"]["display_order"], list(page_layout.DEFAULT))
+        store.set_pages({"display_order": ["weather", "timer"]})
+        store.bump()
+        store.configure(self.temp.name)
+        store.select_device(self.b)
+        self.assertEqual(store.snapshot()["pages"]["display_order"], ["weather", "timer"])
+        self.assertEqual(store.snapshot()["pages"]["current"], "weather")
+        store.select_device(self.a)
+        self.assertEqual(store.snapshot()["pages"]["current"], "timer")
+
+    def test_unselected_queued_page_never_overrides_clock_or_reminders(self):
+        store.current()["face"] = "analog"
+        store.enqueue("PAGE:market")
+        store.enqueue("BEEP:once")
+        snap = store.snapshot(acknowledged=True)
+        self.assertEqual(snap["pages"]["current"], "clock")
+        self.assertEqual(snap["face"], "analog")
+        self.assertEqual(snap["cmd"], ["BEEP:once"])
+        state = store.current()
+        state["device"]["speech"] = True
+        state["alert_item"] = {"id": "fixture", "event": "Wind", "severity": "Severe"}
+        store.enqueue("ALERT:beep", alert_id="fixture")
+        store.set_pages({"display_order": ["timer"]})
+        store.bump()
+        alert = store.snapshot(acknowledged=True, ack=snap["cmd_id"])
+        self.assertEqual(alert["cmd_alert"]["event"], "Wind")
+        self.assertEqual(alert["cmd"], ["ALERT:beep"])
+        self.assertEqual(alert["pages"]["current"], "timer")
+
     def test_queue_retries_and_ack_survive_restart(self):
         first = store.enqueue("CHIME:school")
         second = store.enqueue("BEEP:once")

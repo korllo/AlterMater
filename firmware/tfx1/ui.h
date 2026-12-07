@@ -617,14 +617,11 @@ inline void drawAlarmOverlay() {
 }
 
 // ---------------- 页面指示点 ----------------
-static const char* PAGE_ORDER[] = {"agent", "clock", "calendar", "weather", "market", "todo", "timer"};
-static const int PAGE_N = 7;
-
 inline void pageDots() {
-  int cur = 0;
-  for (int i = 0; i < PAGE_N; i++) if (app.page == PAGE_ORDER[i]) cur = i;
-  int gap = 11, base = 120 - (PAGE_N - 1) * gap / 2;
-  for (int i = 0; i < PAGE_N; i++) {
+  int cur=navigation.order.position(navigation.current);
+  int count=navigation.order.count;
+  int gap=11, base=120-(count-1)*gap/2;
+  for (int i=0;i<count;i++) {
     int r = (i == cur) ? 3 : 2;
     spr.fillCircle(base + i * gap, 230, r, (i == cur) ? C_ACC : C_SEAM2);
   }

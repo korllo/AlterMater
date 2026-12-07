@@ -22,6 +22,33 @@
 }
 .quick .chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
 
+/* 展示顺序用原生按钮操作，触屏和键盘共用同一套交互。 */
+.layout-editor { display: grid; grid-template-columns: minmax(0, 3fr) minmax(176px, 2fr); gap: 16px 28px; }
+.layout-heading { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+.layout-order { list-style: none; padding: 0; margin: 0; }
+.layout-order li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; padding: 4px 0; border-top: 1px solid var(--line); }
+.layout-rank { min-width: 1.2em; color: var(--ink-2); text-align: center; font-size: 13px; font-variant-numeric: tabular-nums; }
+.layout-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1; font-size: 14px; }
+.layout-home { font-size: 11px; color: var(--blue); white-space: nowrap; }
+.layout-actions { display: inline-flex; gap: 2px; }
+.layout-action { min-width: 40px; min-height: 40px; border: none; border-radius: 7px; padding: 3px 6px; background: transparent; color: var(--ink); font-size: 12px; }
+.layout-action:hover:enabled { background: var(--fill); }
+.layout-action:disabled { opacity: .38; cursor: default; }
+#pageCatalog fieldset { border: 0; min-width: 0; padding: 0; margin: 0 0 10px; }
+#pageCatalog legend { color: var(--ink-2); font-size: 12px; }
+.layout-options { display: flex; gap: 0 12px; flex-wrap: wrap; }
+.layout-options label { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; font-size: 13px; cursor: pointer; }
+.layout-options input { width: 16px; height: 16px; margin: 0; accent-color: var(--blue); }
+.layout-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+#layoutStatus { color: var(--ink-2); font-size: 13px; }
+#layoutCapability { margin: 10px 0 0; }
+#pageLayoutEditor [hidden], #clockFaces[hidden] { display: none; }
+#pageLayoutEditor :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .layout-editor { grid-template-columns: minmax(0,1fr); }
+  .layout-action, .layout-options label, .layout-footer button { min-height: 44px; }
+}
+
 .faces-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 8px; }
 .face-tile { min-width: 0; border: 1px solid transparent; border-radius: 13px; padding: 8px; background: transparent; text-align: center; }
 .face-tile:hover { background: var(--fill); }

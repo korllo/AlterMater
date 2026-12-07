@@ -70,24 +70,21 @@ void applyBrightness(int percent) {
 }
 
 // ---------------- 翻页 / 换表盘 ----------------
-static const char* PAGES[] = {"agent", "clock", "calendar", "weather", "market", "todo", "timer"};
-static const int PAGE_COUNT = 7;
 static const char* FACES[] = {"flip", "analog", "rings", "minimal", "modular", "pixel"};
 static const int FACE_COUNT = 6;
 
 void nextPage() {
-  int cur = 0;
-  for (int i = 0; i < PAGE_COUNT; i++) if (app.page == PAGES[i]) cur = i;
-  app.page = PAGES[(cur + 1) % PAGE_COUNT];
+  if (!navigation.advance()) return;
+  app.page=navigation.name();
   render();
   postEvent("page_change", app.page);
 }
 
 void nextFace() {
+  if (!selectPage("clock")) return;
   int cur = 0;
   for (int i = 0; i < FACE_COUNT; i++) if (app.face == FACES[i]) cur = i;
   app.face = FACES[(cur + 1) % FACE_COUNT];
-  app.page = "clock";
   render();
   postEvent("face_change", app.page);
   Serial.printf("表盘: %s\n", app.face.c_str());
@@ -141,9 +138,10 @@ void handleCommand(String cmd) {
     return;
   }
   if (cmd.startsWith("PAGE:")) {
-    app.page = cmd.substring(5);
-    app.page.toLowerCase();
-    render();
+    String requested=cmd.substring(5);
+    requested.toLowerCase();
+    if (selectPage(requested.c_str())) render();
+    else Serial.println("PAGE:UNAVAILABLE");
     return;
   }
   if (cmd.startsWith("BRIGHTNESS:")) {
@@ -241,8 +239,7 @@ void handleCommand(String cmd) {
     app.agent = cmd;
     app.agent.toLowerCase();
     if (app.agent == "need_confirm") app.agent = "confirm";
-    app.page = "agent";
-    render();
+    if (selectPage("agent")) render();
     Serial.printf("状态: %s\n", app.agent.c_str());
     return;
   }
@@ -305,22 +302,20 @@ void setup() {
     app.agent = "error";
     app.title = LL("no_wifi", "No WiFi");
     app.detail = LL("long_press_hint", "Hold touch to configure");
-    app.page = "agent";
     render();
-    if (!local_reminders::offlineHome() || cfg.ssid.isEmpty()) startPortal(true);
+    if (!hasOfflineHome() || cfg.ssid.isEmpty()) startPortal(true);
   } else {
     postEvent("boot", app.page);
   }
 
   calibrateTouch();
-  app.page = "agent";
   render();
   xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 2, nullptr, 0);
 }
 
 void loop() {
   g_beat++;
-  { AppGuard lk; local_reminders::tick(); }
+  { AppGuard lk; local_reminders::tick(); savePageLayout(); }
   servePortalLoop();
 
   static bool showingPortal = false;

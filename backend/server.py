@@ -27,7 +27,7 @@ import mailer
 import re
 import hashlib
 from datetime import datetime
-from core import alerts, geo, i18n, market, reminders, store, voice, weather
+from core import alerts, geo, i18n, market, page_layout, reminders, store, voice, weather
 
 PORT = 8080
 STARTED = time.time()
@@ -462,7 +462,8 @@ class Handler(BaseHTTPRequestHandler):
         g = lambda k: (qs.get(k) or [""])[0]
         diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap", "speech_result", "speech_id", "speech_sha") if g(k)}
         acknowledged = g("cap") == "ack1"
-        if store.negotiate_reminders(acknowledged and g("reminders") == "1"):
+        layout_changed = store.negotiate_page_layout(g("page_layout") == "1")
+        if store.negotiate_reminders(acknowledged and g("reminders") == "1") or layout_changed:
             rev = None
         device = store.current()["device"]
         if device.get("reminders") and g("focus_state") in ("idle", "running", "paused", "done"):
@@ -491,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
             _playing_alerts.pop(device_key, None)
         if payload.get("cmd") and not acknowledged:
             store.log_event({"type": "cmd_sent", "cmd": payload["cmd"]})
-        if dev_page:
+        if dev_page in page_layout.ALL:
             store.current()["device"]["page"] = dev_page
         if diag:
             store.current()["device"]["diag"] = diag
@@ -653,11 +654,14 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 self._device_touch(qs)
                 capable = qs.get("cap") == ["ack1"] and qs.get("reminders") == ["1"]
-                changed = store.negotiate_reminders(capable)
+                layout_capable = qs.get("page_layout") == ["1"]
+                changed = store.negotiate_page_layout(layout_capable)
+                changed = store.negotiate_reminders(capable) or changed
             if not changed:
                 store.wait_change(rev0, tmo)
             with LOCK:
-                if bool(store.current()["device"].get("reminders")) != capable:
+                device = store.current()["device"]
+                if bool(device.get("reminders")) != capable or bool(device.get("page_layout")) != layout_capable:
                     # A request from the previous firmware may still be waiting
                     # when its replacement starts syncing. Never undo that handoff.
                     payload = {"changed": False, "rev": store.current()["rev"], "server_time": store.now_ts()}
@@ -740,7 +744,7 @@ class Handler(BaseHTTPRequestHandler):
                 s["face"] = s.get("face", "flip")
                 s["faces"] = i18n.faces_payload(s["locale"])
                 s["backend_url"] = "http://%s:%d/api/v1" % (_lan_ip(), PORT)
-                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item", "_quiet_active"):
+                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item", "_quiet_active", "_page_revision"):
                     s.pop(private, None)
                 self._json(s)
                 return
@@ -856,13 +860,23 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/device/event":
                 store.log_event(body)
-                if body.get("type") == "face_change" and body.get("face") in ("flip","analog","rings","minimal","modular","pixel"):
-                    s["face"] = body["face"]
-                    s["pages"]["current"] = "clock"
-                    store.bump("face:device")
-                if body.get("type") == "page_change" and body.get("page"):
-                    s["pages"]["current"] = body["page"]
-                    store.save()
+                kind = body.get("type")
+                if kind in ("face_change", "page_change"):
+                    face = body.get("face")
+                    rev = body.get("rev")
+                    stale = rev is not None and (type(rev) is not int or rev < s.get("_page_revision", 0))
+                    target = "clock" if kind == "face_change" else body.get("page")
+                    pending = any(q["command"].startswith("PAGE:") and q["command"][5:] != target
+                                  for q in s["cmd"])
+                    face_valid = kind != "face_change" or face in ("flip","analog","rings","minimal","modular","pixel")
+                    if not stale and not pending and face_valid and target in s["pages"]["display_order"]:
+                        changed = s["pages"]["current"] != target
+                        s["pages"]["current"] = target
+                        if kind == "face_change":
+                            changed = changed or s["face"] != face
+                            s["face"] = face
+                        if changed:
+                            store.bump(kind + ":device")
                 # 注意：命令队列只由 /device/sync 与 /device/wait 消费。
                 # 这里若也清空，设备随手上报一个事件就会把待执行命令吃掉。
                 self._json({"ok": True})
@@ -898,21 +912,46 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "rev": s["rev"]})
                 return
 
-            if path == "/api/v1/admin/page":
-                page = body.get("page")
-                if page:
-                    s["pages"]["current"] = page
-                    if body.get("force"):
-                        s.setdefault("cmd", []).append("PAGE:" + page)
-                    store.bump("page:" + page)
-                    _meter(store.current()["device"].get("mac", ""), switches=1, api_calls=1)
-                self._json({"ok": True, "rev": s["rev"]})
+            if path in ("/api/v1/admin/page", "/api/v1/admin/pages"):
+                try:
+                    if not isinstance(body, dict):
+                        raise ValueError("无效的页面设置")
+                    if path.endswith("/pages"):
+                        if "display_order" not in body or set(body) - {"display_order", "expected_order"}:
+                            raise ValueError("请提供设备的页面顺序")
+                        order = page_layout.validated_order(body["display_order"])
+                        if "expected_order" in body:
+                            expected = page_layout.validated_order(body["expected_order"])
+                            current = s["pages"]["display_order"]
+                            if current != expected and current != order:
+                                self._json({"ok": False, "error": "页面顺序已在其他设备修改，请刷新后重试",
+                                            "rev": s["rev"], "pages": s["pages"]}, 409)
+                                return
+                        changed = store.set_pages({"display_order": order})
+                    else:
+                        changed = store.set_pages({"current": body.get("page")})
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e)}, 400)
+                    return
+                if changed:
+                    store.bump("pages" if path.endswith("/pages") else "page:" + body["page"])
+                    _meter(s["device"].get("mac", ""), switches=1, api_calls=1)
+                self._json({"ok": True, "rev": s["rev"], "pages": s["pages"]})
                 return
 
             if path == "/api/v1/admin/patch":
-                for key in ("settings", "pages", "clock", "weather", "agent"):
+                if not isinstance(body, dict):
+                    self._json({"ok": False, "error": "无效的设置"}, 400)
+                    return
+                if "pages" in body:
+                    try:
+                        store.set_pages(body["pages"])
+                    except ValueError as e:
+                        self._json({"ok": False, "error": str(e)}, 400)
+                        return
+                for key in ("settings", "clock", "weather", "agent"):
                     if isinstance(body.get(key), dict):
-                        s[key].update(body[key])
+                        s.setdefault(key, {}).update(body[key])
                 if body.get("time_format") in ("12h", "24h"):
                     s["time_format"] = body["time_format"]
                 store.bump("patch")

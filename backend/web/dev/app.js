@@ -6,7 +6,6 @@
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.prototype.slice.call(document.querySelectorAll(s));
 
-  const PAGE_KEYS = ["agent", "clock", "calendar", "weather", "market", "todo", "timer"];
   const STATE_KEYS = ["idle", "thinking", "writing", "running", "done", "error", "confirm"];
   const STATE_COLORS = {
     idle: "#0071e3", thinking: "#af52de", writing: "#00a0b0", running: "#ff9500",
@@ -233,7 +232,7 @@
 
   function renderPages() {
     const cur = (S.pages && S.pages.current) || "agent";
-    const html = PAGE_KEYS.map((k) =>
+    const html = window.Preview.displayOrder(S.pages).map((k) =>
       `<button class="chip${k === cur ? " on" : ""}" data-page="${k}">${pageLabel(k)}</button>`
     ).join("");
     ["#quickPages", "#pageGrid"].forEach((sel) => {
@@ -661,11 +660,14 @@
   /* ---------------- 预览 ---------------- */
   function renderRail() {
     const cv = $("#deviceCanvas");
-    const st = Object.assign({}, S, { local: localParts(), device_online: S.device_online });
+    const order = window.Preview.displayOrder(S.pages);
+    const reported = S.device_online && S.device?.page_layout && S.device.page;
+    const current = order.includes(reported) ? reported : S.pages?.current || order[0];
+    const st = Object.assign({}, S, { local: localParts(), pages: { ...S.pages, current } });
     try {
       window.Preview.draw(cv, st, I.device);
     } catch (e) { /* ignore */ }
-    $("#railPage").textContent = pageLabel(S.pages && S.pages.current);
+    $("#railPage").textContent = pageLabel(current);
     const face = (S.faces || []).find((f) => f.id === S.face);
     $("#railFace").textContent = face ? face.name : "";
     const on = !!S.device_online;

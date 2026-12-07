@@ -34,7 +34,7 @@ MERCHANT_READ = {
     "viewer": {"overview", "accounts", "devices", "sessions", "feedback", "usage"},
 }
 CUSTOMER_CONTROLS = {
-    "page", "face", "patch", "todos", "timer", "alarm", "locale", "timezone",
+    "page", "pages", "face", "patch", "todos", "timer", "alarm", "locale", "timezone",
     "location", "geo/detect", "weather/refresh", "chime", "quiet", "alert/refresh", "alert/region", "alert/preview",
     "market/watchlist", "market/range", "command",
 }

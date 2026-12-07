@@ -21,6 +21,7 @@
 #include "audio.h"
 #include "device_policy.h"
 #include "sync_policy.h"
+#include "page_layout.h"
 #include <mbedtls/sha256.h>
 #include <esp_heap_caps.h>
 
@@ -139,7 +140,7 @@ struct TodoItem {
 
 struct AppState {
   int rev = -1;
-  String page = "clock";
+  String page = "agent";
   String agent = "idle";
   String title, detail;
   int brightness = 60, volume = 50;
@@ -197,7 +198,26 @@ struct AppState {
 
 static DeviceConfig cfg;
 static AppState app;
+static page_layout::Navigation navigation;
+inline bool selectPage(const char *requested) {
+  if(!navigation.select(requested)) return false;
+  app.page=navigation.name();
+  return true;
+}
+inline void savePageLayout(bool immediately=false) {
+  static uint32_t lastTry=0;
+  if(!navigation.dirty || (!immediately && millis()-lastTry<10000)) return;
+  lastTry=millis();
+  Preferences storage;
+  if(storage.begin("tfx1",false) &&
+     storage.putBytes("pageOrder", &navigation.order,sizeof navigation.order)==sizeof navigation.order)
+    navigation.dirty=false;
+}
 #include "reminder_runtime.h"
+inline bool hasOfflineHome() {
+  AppGuard lk;
+  return navigation.configured || local_reminders::offlineHome();
+}
 inline bool quietForPlayback(const AudioRequest &job) {
   if(job.use==AudioUse::Manual) return false;
   AppGuard lk;
@@ -428,6 +448,10 @@ inline void loadConfig() {
     cfg.pass = prefs.getString("pass", "");
     cfg.backend = prefs.getString("backend", BACKEND_DEFAULT);
   }
+  page_layout::Order cached{};
+  if(prefs.getBytesLength("pageOrder")==sizeof cached &&
+     prefs.getBytes("pageOrder",&cached,sizeof cached)==sizeof cached) navigation.restore(cached);
+  app.page=navigation.name();
   app.brightness = prefs.getInt("bright", 60);
   app.volume = prefs.getInt("vol", 50);
   g_ack = prefs.getString("cmdAck", "");
@@ -666,7 +690,7 @@ inline void servePortalLoop() {
       suppressAutoSetup = false;
     } else if (!lostSince) {
       lostSince = millis();
-    } else if (!suppressAutoSetup && !local_reminders::offlineHome() && millis() - lostSince >= 60000) {
+    } else if (!suppressAutoSetup && !hasOfflineHome() && millis() - lostSince >= 60000) {
       startPortal(true);
       lostSince = millis();
     }
@@ -855,7 +879,7 @@ inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst m
     copyAlertField(card.id, id.c_str());
     card.preview = metadata["preview"] | false;
   }
-  if (cmd.startsWith("PAGE:")) app.page = cmd.substring(5);
+  if (cmd.startsWith("PAGE:")) selectPage(cmd.c_str()+5); // consume stale commands for hidden pages
   else if (cmd == "SELFTEST") {
     app.wantSelfTest = true;
     g_busyId = id;
@@ -951,7 +975,9 @@ inline bool applySyncBody(String &body, bool &changed) {
   }
 
   JsonObject p = doc["pages"];
-  if (!p.isNull()) app.page = String((const char*)(p["current"] | "clock"));
+  navigation.snapshot(p);
+  app.page=navigation.name();
+  savePageLayout(true);
 
   JsonObject w = doc["weather"];
   if (!w.isNull()) {
@@ -1194,7 +1220,7 @@ inline int kaGet(const String &url, String &out) {
 inline String syncUrl(const char *endpoint) {
   AppGuard lk;
   return cfg.backend + endpoint + "?mac=" + WiFi.macAddress() +
-         weather_playback::report() + "&cap=ack1&speech=1&voice16=1&reminders=1&focus_state=" + local_reminders::stateName() +
+         weather_playback::report() + "&page_layout=1&cap=ack1&speech=1&voice16=1&reminders=1&focus_state=" + local_reminders::stateName() +
          "&focus_remain=" + String(local_reminders::focus.left(millis())) +
          "&focus_due=" + String((long)local_reminders::focus.saved.due) + "&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
          "&speech_sha=" + app.speechSha + "&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +
@@ -1379,6 +1405,7 @@ inline bool postEvent(const String &type, const String &page) {
   event["type"] = type;
   event["page"] = page;
   event["fw"] = FW_VERSION;
+  event["rev"] = app.rev;
   if (type == "face_change") event["face"] = app.face;
   String body;
   serializeJson(event, body);
