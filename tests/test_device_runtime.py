@@ -1,12 +1,14 @@
 import concurrent.futures
+import contextlib
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from core.device_runtime import AccessDenied, DeviceRuntime
+from core.device_runtime import AccessDenied, DeviceRuntime, PayloadTooLarge, WaitCancelled
 
 
 class RuntimeTests(unittest.TestCase):
@@ -119,10 +121,11 @@ class RuntimeTests(unittest.TestCase):
     def test_same_owner_multiple_devices(self):
         r = self.runtime
         other = r.provision(1, 303)
-        r.update_state(1, 101, {"face": "flip"})
+        r.update_state(1, 101, {"face": "rings"})
         r.enqueue(1, 303, "PAGE:clock")
         snapshot = r.sync(303, other)
-        self.assertNotIn("face", snapshot)
+        self.assertEqual(snapshot["face"], "flip")
+        self.assertNotIn("face", r.read_owner(1, 303)["state"])
         self.assertEqual(snapshot["cmd"], ["PAGE:clock"])
         self.assertEqual(r.sync(101, self.a)["cmd"], [])
         with self.assertRaises(AccessDenied):
@@ -161,6 +164,87 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.enqueue(1, 101, "overflow")
         self.assertEqual(len(r.sync(101, self.a)["cmd"]), 64)
+
+    def test_response_size_failure_preserves_pending_commands(self):
+        self.runtime.enqueue(1, 101, "PAGE:clock")
+        with self.assertRaises(PayloadTooLarge):
+            self.runtime.sync(101, self.a, max_bytes=10)
+        self.assertEqual(self.runtime.read_owner(1, 101)["commands"], ["PAGE:clock"])
+
+    def test_failed_commit_rolls_back_dequeue(self):
+        self.runtime.enqueue(1, 101, "SELFTEST")
+
+        class FailingRuntime(DeviceRuntime):
+            @contextlib.contextmanager
+            def _tx(inner):
+                with super()._tx() as db:
+                    yield db
+                    raise sqlite3.OperationalError("synthetic failure before commit")
+
+        # Avoid constructor DDL: simulate failure only around the actual dequeue.
+        failing = object.__new__(FailingRuntime)
+        failing.path = self.runtime.path
+        with self.assertRaises(sqlite3.OperationalError):
+            failing.sync(101, self.a)
+        self.assertEqual(DeviceRuntime(self.path).sync(101, self.a)["cmd"], ["SELFTEST"])
+
+    def test_committed_dequeue_is_not_replayed_after_response_is_discarded(self):
+        self.runtime.enqueue(1, 101, "SELFTEST")
+        rev = self.runtime.read_owner(1, 101)["rev"]
+        self.runtime.sync(101, self.a, rev)  # Deliberately discard the response.
+        self.assertFalse(DeviceRuntime(self.path).sync(101, self.a, rev)["changed"])
+
+    def test_wait_rejects_nonfinite_or_unbounded_duration(self):
+        for timeout in (float("nan"), float("inf"), -1, 29, True):
+            with self.subTest(timeout=str(timeout)), self.assertRaises(ValueError):
+                self.runtime.wait(101, self.a, 1, timeout=timeout)
+
+    def test_invalid_stored_pages_does_not_mutate_or_dequeue(self):
+        self.runtime.update_state(1, 101, {"pages": []})
+        self.runtime.enqueue(1, 101, "SELFTEST")
+        before = self.runtime.read_owner(1, 101)
+        with self.assertRaises(ValueError):
+            self.runtime.page_event(101, self.a, "clock")
+        self.assertEqual(self.runtime.read_owner(1, 101), before)
+
+    def test_wait_cancelled_during_sqlite_lock_retains_command(self):
+        entered, cancel = threading.Event(), threading.Event()
+
+        class ObservedRuntime(DeviceRuntime):
+            def sync(inner, *args, **kwargs):
+                entered.set()
+                return super().sync(*args, **kwargs)
+
+        waiter = ObservedRuntime(self.path)
+        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            blocker.execute("UPDATE device_runtime SET commands='[\"SELFTEST\"]', rev=rev+1 WHERE device_id=101")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(waiter.wait, 101, self.a, 1, timeout=1, cancel=cancel)
+                try:
+                    self.assertTrue(entered.wait(1), "wait did not reach blocked sync")
+                    cancel.set()
+                finally:
+                    blocker.commit()
+                with self.assertRaises(WaitCancelled):
+                    future.result(timeout=1)
+        self.assertEqual(self.runtime.read_owner(1, 101)["commands"], ["SELFTEST"])
+
+    def test_bounded_command_batches_preserve_fifo_at_same_revision(self):
+        expected = [f"PAGE:clock-{i}-" + "x" * 100 for i in range(12)]
+        for command in expected:
+            self.runtime.enqueue(1, 101, command)
+        rev = self.runtime.read_owner(1, 101)["rev"]
+        consumed = []
+        for _ in range(len(expected)):
+            payload = self.runtime.sync(101, self.a, rev, max_bytes=600)
+            self.assertLessEqual(len(self.runtime._json(payload).encode("utf-8")), 600)
+            if not payload["changed"]:
+                break
+            self.assertEqual(payload["rev"], rev)
+            consumed.extend(payload["cmd"])
+        self.assertEqual(consumed, expected)
+        self.assertFalse(self.runtime.sync(101, self.a, rev)["changed"])
 
 
 if __name__ == "__main__":

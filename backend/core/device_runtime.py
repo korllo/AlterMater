@@ -1,4 +1,4 @@
-"""Offline candidate for device-scoped runtime; not wired to HTTP or app_db.
+"""Isolated device runtime; not wired to the production server or app_db.
 
 Account IDs must come from a trusted, authenticated control-plane context.
 Provisioning must follow verified device ownership, never a MAC-only request.
@@ -6,6 +6,7 @@ Provisioning must follow verified device ownership, never a MAC-only request.
 import hashlib
 import hmac
 import json
+import math
 import secrets
 import sqlite3
 import time
@@ -15,6 +16,14 @@ from pathlib import Path
 
 class AccessDenied(PermissionError):
     """Unknown device, wrong owner, or invalid/revoked device credential."""
+
+
+class PayloadTooLarge(ValueError):
+    """A bounded response cannot be encoded; pending commands are retained."""
+
+
+class WaitCancelled(RuntimeError):
+    """The isolated HTTP server is stopping."""
 
 
 class DeviceRuntime:
@@ -107,6 +116,11 @@ class DeviceRuntime:
                        (self._digest(token), device_id))
         return token
 
+    def authenticate(self, device_id, token):
+        """Admission check only; each actual operation must authenticate again."""
+        with self._tx() as db:
+            self._device(db, device_id, token)
+
     def revoke(self, owner_id, device_id):
         with self._tx() as db:
             self._owner(db, owner_id, device_id)
@@ -156,28 +170,94 @@ class DeviceRuntime:
             db.execute("UPDATE device_runtime SET commands=?, rev=rev+1 WHERE device_id=?",
                        (self._json(pending), device_id))
 
-    def sync(self, device_id, token, rev=None):
+    @classmethod
+    def _bounded(cls, result, max_bytes):
+        # Encode before committing a dequeue: serialization/size errors roll back.
+        encoded = cls._json(result).encode("utf-8")
+        if max_bytes is not None and len(encoded) > max_bytes:
+            raise PayloadTooLarge("response exceeds candidate limit")
+        return result
+
+    def sync(self, device_id, token, rev=None, *, max_bytes=None, cancel=None):
         with self._tx() as db:
+            # A wait can be cancelled while BEGIN IMMEDIATE is blocked elsewhere.
+            if cancel is not None and cancel.is_set():
+                raise WaitCancelled("server stopping")
             row = self._device(db, device_id, token)
             pending = json.loads(row["commands"])
+            state = json.loads(row["state"])
             changed = str(rev) != str(row["rev"]) or bool(pending)
-            result = {"rev": row["rev"], "changed": changed, "server_time": int(time.time())}
+            # Legacy applySyncBody reads these BEFORE testing changed=false.
+            result = {"rev": row["rev"], "changed": changed, "server_time": int(time.time()),
+                      "face": state.get("face", "flip"),
+                      "time_format": state.get("time_format", "24h")}
             if changed:
-                result.update(json.loads(row["state"]))
+                result.update(state)
                 result.update(market_rev=row["market_rev"], cmd=pending)
+            consumed = len(pending)
+            try:
+                self._bounded(result, max_bytes)
+            except PayloadTooLarge:
+                if not pending:
+                    raise
+                # Drain a FIFO prefix that fits the wire budget; pending commands
+                # make the next same-revision poll changed=true until fully drained.
+                result["cmd"] = []
+                self._bounded(result, max_bytes)
+                consumed = 0
+                for command in pending:
+                    result["cmd"].append(command)
+                    try:
+                        self._bounded(result, max_bytes)
+                    except PayloadTooLarge:
+                        result["cmd"].pop()
+                        break
+                    consumed += 1
+                if not consumed:
+                    raise PayloadTooLarge("first command cannot fit response")
+            if cancel is not None and cancel.is_set():
+                raise WaitCancelled("server stopping")
             if pending:
                 # Legacy at-most-once dequeue, not proof of delivery/execution.
-                db.execute("UPDATE device_runtime SET commands='[]' WHERE device_id=?", (device_id,))
+                db.execute("UPDATE device_runtime SET commands=? WHERE device_id=?",
+                           (self._json(pending[consumed:]), device_id))
             return result
 
-    def market(self, device_id, token, rev=None):
+    def wait(self, device_id, token, rev=None, *, timeout=25, poll_interval=0.05,
+             cancel=None, max_bytes=None):
+        """Wait without retaining a DB connection, lock, or credential decision.
+
+        Polling intentionally works across independent runtime instances/processes.
+        Every snapshot, including the timeout result, authenticates and dequeues in
+        one transaction. Revocation committed first therefore wins. A response whose
+        transaction committed first cannot be recalled by a later revocation.
+        """
+        if (type(timeout) not in (int, float) or not math.isfinite(timeout)
+                or not 0 <= timeout <= 28 or type(poll_interval) not in (int, float)
+                or not math.isfinite(poll_interval) or not 0 < poll_interval <= 1):
+            raise ValueError("invalid wait duration")
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise WaitCancelled("server stopping")
+            result = self.sync(device_id, token, rev, max_bytes=max_bytes, cancel=cancel)
+            remaining = deadline - time.monotonic()
+            if result["changed"] or remaining <= 0:
+                return result
+            delay = min(poll_interval, remaining)
+            if cancel is None:
+                time.sleep(delay)
+            else:
+                cancel.wait(delay)
+
+    def market(self, device_id, token, rev=None, *, max_bytes=None):
         with self._tx() as db:
             row = self._device(db, device_id, token)
             changed = str(rev) != str(row["market_rev"])
             result = {"rev": row["market_rev"], "changed": changed}
             if changed:
                 result.update(json.loads(row["market"]))
-            return result
+            return self._bounded(result, max_bytes)
 
     def heartbeat(self, device_id, token, rssi):
         if type(rssi) is not int or not -127 <= rssi <= 0:
@@ -193,7 +273,10 @@ class DeviceRuntime:
         with self._tx() as db:
             row = self._device(db, device_id, token)
             state = json.loads(row["state"])
-            pages = state.get("pages", {}).copy()
+            pages = state.get("pages", {})
+            if not isinstance(pages, dict):
+                raise ValueError("invalid stored pages")
+            pages = pages.copy()
             if pages.get("current") != page:
                 pages["current"] = page
                 state["pages"] = pages
