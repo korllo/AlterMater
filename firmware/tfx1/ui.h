@@ -380,7 +380,7 @@ inline void faceModular(struct tm& lt) {
   const int y = 168, cw = 68, gap = 10, x0 = (240 - cw * 3 - gap * 2) / 2;
   int open = 0;
   for (int i = 0; i < app.todoCount; i++) if (!app.todos[i].done) open++;
-  int sec = app.timerRemain < 0 ? 0 : app.timerRemain;
+  int sec = currentTimer();
 
   char ov[8], tv[8], hv[8];
   snprintf(ov, sizeof(ov), "%d", open);
@@ -638,7 +638,7 @@ inline void pageTimer() {
   DT(app.timerLabel.length() ? app.timerLabel : LL("focus", "FOCUS"), 120, 46);
 
   char buf[8];
-  int sec = app.timerRemain < 0 ? 0 : app.timerRemain;
+  int sec = currentTimer();
   snprintf(buf, sizeof(buf), "%02d:%02d", sec / 60, sec % 60);
   drawBigTime(buf, 120, 70, 58, app.timerRunning ? C_DONE : C_OFF);
 

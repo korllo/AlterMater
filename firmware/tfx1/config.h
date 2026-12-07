@@ -5,7 +5,7 @@
  */
 #pragma once
 
-#define FW_VERSION "tfx1-0.3.4"
+#define FW_VERSION "tfx1-0.3.6"
 #define DEVICE_NAME "TF-X1"
 
 // ---------------- 屏幕 ST7789 240x240 (4线 SPI) ----------------
@@ -25,10 +25,8 @@
 // 音频引脚/时钟统一放在 audio/audio_config.h，避免两处定义打架
 
 
-// ---------------- 首次启动的默认 WiFi ----------------
-// 刷机后不用配网就能直接连上；NVS 里一旦保存过就以 NVS 为准
-#define WIFI_DEFAULT_SSID "krohw24g"
-#define WIFI_DEFAULT_PASS "Fei18602116016"
+// 首次启动由配网页保存 Wi-Fi 到 NVS。
+#define OTA_ORIGIN "https://altermater.spotairpod.com"
 
 // ---------------- 后台 ----------------
 // 线上地址（Cloudflare 隧道 + HTTPS，末尾不带斜杠）。
@@ -45,7 +43,9 @@
 #define BACKEND_DEFAULT "https://altermater.spotairpod.com/api/v1"
 
 // 1=长轮询（常连接）  0=短轮询（已验证稳定）
+#ifndef USE_LONG_POLL
 #define USE_LONG_POLL 0
+#endif
 
 #define SYNC_INTERVAL_MS   150      // 页面/状态轮询（局域网 150ms；广域网受 RTT 限制约 0.4-1.5s）
 #define MARKET_INTERVAL_MS 15000    // 行情单独拉取，不上关键路径

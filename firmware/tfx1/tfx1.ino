@@ -44,7 +44,12 @@ bool touchPressed() {
 
 // ---------------- 背光 ----------------
 void applyBrightness(int percent) {
-  percent = constrain(percent, 0, 100);
+  time_t now = time(nullptr);
+  int hour = now > 1600000000 ? ((now + app.tzOffset) / 3600) % 24 : -1;
+  percent = device_policy::brightness(constrain(percent, 0, 100), app.nightMode, hour);
+  static int previous = -1;
+  if (previous == percent) return;
+  previous = percent;
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
   static bool inited = false;
   if (!inited) {
@@ -136,6 +141,17 @@ void handleCommand(String cmd) {
   }
   if (cmd == "REBOOT") { ESP.restart(); return; }
   // ---------- 音频（重构后只留这几条，其余归 selftest 里） ----------
+  bool diagnostic = cmd == "AUDTEST" || cmd == "ADSCAN" || cmd.startsWith("HOLD") ||
+                    cmd == "AUDDBG" || cmd == "TONE" || cmd.startsWith("PA:") ||
+                    cmd.startsWith("REGW:") || cmd == "I2CSCAN";
+  struct DiagnosticLock {
+    bool held;
+    ~DiagnosticLock() { if (held) xSemaphoreGive(audioHardware); }
+  } lock{diagnostic && audioHardware && xSemaphoreTake(audioHardware, 0) == pdTRUE};
+  if (diagnostic && (!lock.held || aud::g_holdActive)) {
+    Serial.println("Audio diagnostic busy");
+    return;
+  }
   if (cmd == "AUDTEST") { audioSelfTest(); return; }
   if (cmd == "ADSCAN") { if (audioBegin()) aud::powerScan(); return; }
   if (cmd.startsWith("HOLD")) {      // HOLD 或 HOLD:300 秒 —— 持续 700Hz
@@ -156,16 +172,17 @@ void handleCommand(String cmd) {
   }
   if (cmd == "CHIME" || cmd.startsWith("CHIME:")) {
     String id = cmd == "CHIME" ? app.chimePreset : cmd.substring(6);
-    if (!chimePlayPreset(3, id, app.chimeVol)) Serial.printf("CHIME 失败: %s\n", audioError);
+    id.toLowerCase();
+    if (!queueAudio(3, id, app.chimeVol)) Serial.println("CHIME queue unavailable");
     return;
   }
   if (cmd == "TONE") {                 // 2 秒 700Hz，方便人耳/万用表
     if (!audioBegin()) { Serial.printf("TONE 失败: %s\n", audioError); return; }
     es8311::volume(100);
     digitalWrite(PIN_PA_EN, HIGH);
-    aud::tone(700.0f, 2000, 0.95f);
+    bool ok = aud::tone(700.0f, 2000, 0.95f);
     digitalWrite(PIN_PA_EN, LOW);
-    Serial.println("TONE: done");
+    Serial.println(ok ? "TONE: done" : "TONE: PCM write failed");
     return;
   }
   if (cmd.startsWith("PA:")) {         // PA:1 / PA:0 手动开关功放
@@ -216,7 +233,7 @@ void handleCommand(String cmd) {
 // ---------------- 主流程 ----------------
 // ---------------- 软件看门狗 ----------------
 // 主循环一旦卡在网络调用里（TLS/DNS 无界阻塞），这里能把它拉回来。
-// 阈值放 100 秒：正常一次同步 2-3 秒，绝不会误触发。
+// 阈值放 45 秒：正常一次同步 2-3 秒，绝不会误触发。
 volatile uint32_t g_beat = 0;
 
 static void heartbeatTask(void *) {
@@ -227,17 +244,8 @@ static void heartbeatTask(void *) {
     if (g_beat != last) {
       last = g_beat;
       lastAt = millis();
-    } else if (millis() - lastAt > 45000UL) {
+    } else if (!g_updating && millis() - lastAt > 45000UL) {
       Serial.println("[wdt] 主循环卡死 >45s，重启");
-      Serial.flush();
-      esp_restart();
-    }
-
-    // 另一条保险：循环活着但网络死了（WiFi 掉了/切不回来）。
-    // 没有这条，设备会一直"在线但不工作"，只能等人去拔电。
-    // lastOkMs==0 表示开机后就没成功同步过，同样要救（之前这个洞会一直挂着）
-    if ((app.lastOkMs ? (millis() - app.lastOkMs > 180000UL) : (millis() > 180000UL))) {
-      Serial.println("[wdt] 网络中断 >3min，重启");
       Serial.flush();
       esp_restart();
     }
@@ -247,15 +255,14 @@ static void heartbeatTask(void *) {
 void setup() {
   Serial.begin(115200);
   delay(300);
-  Serial.println("\n=== TF-X1 自写固件 " FW_VERSION " ===");
+  Serial.println("TFX1_RELEASE=" FW_VERSION);
 
   xTaskCreatePinnedToCore(heartbeatTask, "hb", 3072, nullptr, 1, nullptr, 0);
 
   // 状态互斥 + 常连接任务：长轮询阻塞在 core 0，渲染和触摸不受影响
   g_mutex = xSemaphoreCreateRecursiveMutex();
-#if USE_LONG_POLL
-  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 2, nullptr, 0);
-#endif
+  setupTLS();
+  startAudioWorker();
 
   pinMode(PIN_PA_EN, OUTPUT);
   digitalWrite(PIN_PA_EN, LOW);
@@ -267,6 +274,7 @@ void setup() {
   uiBegin();
 
   loadConfig();
+  if (!g_bootUpgrade.startsWith(String(FW_VERSION) + "#")) g_bootUpgrade = "";
   applyBrightness(app.brightness);
   Serial.printf("后台: %s\n", cfg.backend.c_str());
 
@@ -278,7 +286,7 @@ void setup() {
     app.detail = LL("long_press_hint", "Hold touch to configure");
     app.page = "agent";
     render();
-    startPortal();
+    startPortal(true);
   } else {
     postEvent("boot", app.page);
   }
@@ -286,145 +294,150 @@ void setup() {
   calibrateTouch();
   app.page = "agent";
   render();
+  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 2, nullptr, 0);
 }
 
 void loop() {
   g_beat++;
   servePortalLoop();
 
-  // 串口
-  handleSerial();
-
-  if (app.wantSelfTest) {
-    app.wantSelfTest = false;
-    drawSelfTest();
-    delay(8000);
-    render(false);
-  }
-
-#if USE_LONG_POLL
-  // 长轮询跑在 netTask（core 0）；主循环只负责"有新状态就重绘"
-  if (g_needRender) {
-    g_needRender = false;
-    applyBrightness(app.brightness);
-    render();
-  }
-#else
-  if (syncBackend()) {
-    applyBrightness(app.brightness);
-    render();
-  }
-#endif
-
-  // 后台推送的固件升级：下完写另一个分区，重启后生效
-  if (g_otaUrl.length()) {
-    String u = g_otaUrl;
-    size_t total = g_otaTotal;
-    g_otaUrl = "";
-    g_otaTotal = 0;
-    tft.fillScreen(C_BG);
-    tft.setTextColor(TFT_WHITE, C_BG);
-    tft.setTextDatum(MC_DATUM);
-    tft.drawString("Updating firmware", 120, 96, 2);
-    tft.drawString("0%", 120, 132, 4);
-    int rc = otaRun(u, total, [](int pct) {
-      g_beat++;                    // 下载期间喂看门狗，别让它中途重启
-      tft.fillRect(60, 126, 120, 24, C_BG);
-      tft.drawString(String(pct) + "%", 120, 138, 4);
-    });
-    if (rc == 0) {
-      postEvent("ota_ok", "0.3.4");
+  static bool showingPortal = false;
+  if (g_portalActive) {
+    if (!showingPortal) {
       tft.fillScreen(C_BG);
-      tft.drawString("Done, restarting", 120, 120, 2);
-      delay(600);
-      ESP.restart();
+      tft.setTextDatum(MC_DATUM);
+      tft.setTextColor(TFT_WHITE, C_BG);
+      tft.drawString("Wi-Fi setup", 120, 28, 4);
+      tft.drawString("Connect to", 120, 67, 2);
+      tft.drawString(g_apSsid, 120, 89, 4);
+      tft.drawString("Password", 120, 127, 2);
+      tft.drawString(g_apPassword, 120, 151, 2);
+      tft.drawString("Open http://192.168.4.1", 120, 195, 2);
+      showingPortal = true;
     }
-    postEvent("ota_fail_" + String(rc), FW_VERSION);
-    app.agent = "error";
-    app.title = "Update failed";
-    app.detail = "code " + String(rc);
-    render();
+    handleSerial();
+    delay(5);
+    return;
   }
-
-  // 后台"试听"：播一次短版本，不影响整点报时
-  if (g_chimeReq.length()) {
-    String id = g_chimeReq;
-    g_chimeReq = "";
-    audioBegin();
-    chimePlayPreset(3, id, app.chimeVol);
-  }
-
-  // 同步中断超过 5 秒就往后台报一条，排查不用再插串口
-  if (g_stallMs > 5000) {
-    postEvent("net_stall_" + String(g_stallMs / 1000), app.page);
-    g_stallMs = 0;
-  }
-
-  // 行情走独立短请求：只在行情页拉，慢也不拖累翻页
-  if (syncMarket()) render();
-
-  // 整点报时：本地时间过整点敲钟（默认关闭，音量取自后台）
+  showingPortal = false;
   {
-    static int lastHour = -1;
-    time_t nowTs = time(nullptr);
-    if (nowTs > 1600000000L) {
-      struct tm lt;
-      time_t local = nowTs + app.tzOffset;
-      gmtime_r(&local, &lt);
-      if (app.chimeOn && lt.tm_min == 0 && lt.tm_sec < 4 && lastHour != lt.tm_hour) {
-        lastHour = lt.tm_hour;
-        audioBegin();
-        chimePlayPreset(lt.tm_hour, app.chimePreset, app.chimeVol);
-        render();
-      } else if (lt.tm_min != 0) {
-        lastHour = -1;
+    AppGuard lk;  // synchronization only applies complete snapshots between UI iterations
+    handleSerial();
+    if (g_completedId.length() && persistAck(g_completedId)) {
+      g_completedId = "";
+      g_busyId = "";
+    }
+    if (g_reboot) ESP.restart();
+
+    static unsigned long lastBootReport = 0;
+    if (g_bootUpgrade.length() && (!lastBootReport || millis() - lastBootReport >= 10000)) {
+      lastBootReport = millis();
+      String marker = String(FW_VERSION) + "#";
+      String id = g_bootUpgrade.substring(marker.length());
+      // Clear the ID from the boot receipt before accepting future commands.
+      if (device_policy::uuid(id.c_str()) && persistAck(id) && saveCommandValue("otaBoot", marker))
+        g_bootUpgrade = marker;
+      if (g_bootUpgrade == marker && postEvent("ota_ok", FW_VERSION)) {
+        Preferences nvs;
+        if (nvs.begin("tfx1", false) && nvs.remove("otaBoot")) g_bootUpgrade = "";
       }
     }
-  }
 
-  // 时钟页每秒重绘
-  static unsigned long lastClock = 0;
-  if (millis() - lastClock > 1000) {
-    lastClock = millis();
-    if (app.page == "clock") render();
-  }
+    if (g_otaSpec.length()) {
+      g_updating = true;
+      FirmwareRelease release;
+      int rc = 3;
+      if (parseRelease(g_otaSpec, release)) {
+        tft.fillScreen(C_BG);
+        tft.setTextColor(TFT_WHITE, C_BG);
+        tft.setTextDatum(MC_DATUM);
+        tft.drawString("Updating firmware", 120, 96, 2);
+        rc = otaRun(release, g_busyId, [](int pct) {
+          g_beat++;
+          tft.fillRect(60, 126, 120, 24, C_BG);
+          tft.drawString(String(pct) + "%", 120, 138, 4);
+        });
+      }
+      if (!rc) ESP.restart();
+      g_beat++;
+      postEvent("ota_fail_" + String(rc), FW_VERSION);
+      app.agent = "error";
+      app.title = "Update failed";
+      app.detail = "code " + String(rc);
+      g_otaSpec = "";
+      g_busyId = "";
+      g_retryCommandAt = millis() + 60000;
+      g_updating = false;
+      g_needRender = true;
+    }
 
-  // 触摸手势：单击翻页 / 双击换表盘 / 长按配网
-  if (millis() - lastTouchSample > 12) {
-    lastTouchSample = millis();
-    long v = touchRead(PIN_TOUCH);
-    long d = v - touchBase;
-    if (d < 0) d = -d;
-    bool now = d > touchThreshold();
+    if (g_stallMs > 5000 && app.online) {
+      postEvent("net_stall_" + String(g_stallMs / 1000), app.page);
+      g_stallMs = 0;
+    }
 
-    if (now && !touchDown) {
-      touchDown = true;
-      downAt = millis();
-    } else if (!now && touchDown) {
-      touchDown = false;
-      unsigned long held = millis() - downAt;
-      if (held >= TOUCH_LONG_MS) {
-        awaitingSecond = false;
-        Serial.println("长按 → 配网");
-        startPortal();
-      } else if (held >= 40) {
-        if (awaitingSecond && (millis() - lastTapAt) < 420) {
+    static device_policy::HourlyClock hourly;
+    time_t utc = time(nullptr);
+    if (hourly.due(utc, app.tzOffset, app.chimeOn)) {
+      int64_t hour = (utc + app.tzOffset) / 3600;
+      if (queueAudio(hour % 24, app.chimePreset, app.chimeVol)) hourly.lastPlayed = hour;
+    }
+
+    applyBrightness(app.brightness);
+    static unsigned long lastClock = 0, selfTestAt = 0;
+    static int lastTimer = -1;
+    if (app.wantSelfTest) {
+      app.wantSelfTest = false;
+      selfTestAt = millis();
+      drawSelfTest();
+      if (g_busyId.length()) g_completedId = g_busyId;
+    }
+    if (selfTestAt && millis() - selfTestAt >= 8000) { selfTestAt = 0; g_needRender = true; }
+    int remaining = currentTimer();
+    if (!selfTestAt && (g_needRender || (app.page == "clock" && millis() - lastClock >= 1000) ||
+                        (app.page == "timer" && lastTimer != remaining))) {
+      g_needRender = false;
+      lastTimer = remaining;
+      lastClock = millis();
+      render();
+    }
+
+    // 触摸手势：单击翻页 / 双击换表盘 / 长按配网
+    if (millis() - lastTouchSample > 12) {
+      lastTouchSample = millis();
+      long v = touchRead(PIN_TOUCH);
+      long d = v - touchBase;
+      if (d < 0) d = -d;
+      bool now = d > touchThreshold();
+
+      if (now && !touchDown) {
+        touchDown = true;
+        downAt = millis();
+      } else if (!now && touchDown) {
+        touchDown = false;
+        unsigned long held = millis() - downAt;
+        if (held >= TOUCH_LONG_MS) {
           awaitingSecond = false;
-          nextFace();
-        } else {
-          awaitingSecond = true;
-          lastTapAt = millis();
+          Serial.println("长按 → 配网");
+          startPortal();
+        } else if (held >= 40) {
+          if (awaitingSecond && (millis() - lastTapAt) < 420) {
+            awaitingSecond = false;
+            nextFace();
+          } else {
+            awaitingSecond = true;
+            lastTapAt = millis();
+          }
         }
+      } else if (!now && !touchDown) {
+        touchBase += (v - touchBase) / 64;     // 基线慢速跟随，抵消温漂
       }
-    } else if (!now && !touchDown) {
-      touchBase += (v - touchBase) / 64;     // 基线慢速跟随，抵消温漂
-    }
 
-    if (awaitingSecond && millis() - lastTapAt >= 420) {
-      awaitingSecond = false;
-      nextPage();
+      if (awaitingSecond && millis() - lastTapAt >= 420) {
+        awaitingSecond = false;
+        nextPage();
+      }
     }
   }
-
   delay(5);
 }

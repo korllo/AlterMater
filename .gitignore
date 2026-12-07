@@ -29,3 +29,8 @@ tools/font/glyphs.json
 tools/font/glyphs_test.json
 firmware/build/app_part*.bin
 firmware/build/app_p1*.bin
+
+firmware/build-dbg/
+firmware/tfx1/audio_legacy.h.bak
+backend/device-states/
+backend/demo-state/

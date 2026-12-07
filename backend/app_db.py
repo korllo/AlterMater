@@ -8,7 +8,9 @@
 import json
 import os
 import random
+import secrets
 import sqlite3
+import threading
 import time
 
 # ALTERMATER_DB=postgres 时走 PostgreSQL（pgwrap 适配层），默认仍用 SQLite
@@ -92,12 +94,14 @@ PLANS = {
 DEMO_MAC = "44:1B:F6:D1:4E:A0"     # 本地这台真机
 DEMO = False
 _LOCAL = None
+_DB_LOCK = threading.RLock()
 
 
 def set_demo(flag):
     """切换演示/正式：连数据库都分开，演示数据绝不进正式库。"""
-    global DEMO, DB_PATH, _LOCAL
+    global DEMO, DB_PATH, _LOCAL, IS_PG
     DEMO = bool(flag)
+    IS_PG = not DEMO and BACKEND in ("postgres", "postgresql", "pg")
     DB_PATH = DB_DEMO if DEMO else DB_APP
     if _LOCAL is not None:
         try:
@@ -109,25 +113,26 @@ def set_demo(flag):
 
 def db():
     global _LOCAL
-    if _LOCAL is None:
-        if IS_PG:
-            import pgwrap
-            _LOCAL = pgwrap.connect()
-            _LOCAL.executescript(SCHEMA)
-            _migrate(_LOCAL)
-            if DEMO:
-                _seed(_LOCAL)
-            _LOCAL.commit()
-            return _LOCAL
-        os.makedirs(DATA_DIR, exist_ok=True)
-        _LOCAL = sqlite3.connect(DB_PATH, check_same_thread=False)
-        _LOCAL.row_factory = sqlite3.Row
-        _LOCAL.executescript(SCHEMA)
-        _migrate(_LOCAL)
-        if DEMO:
-            _seed(_LOCAL)
-        _LOCAL.commit()
-    return _LOCAL
+    with _DB_LOCK:
+        if _LOCAL is None:
+            if IS_PG:
+                import pgwrap
+                conn = pgwrap.connect()
+            else:
+                os.makedirs(DATA_DIR, exist_ok=True)
+                conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+            try:
+                conn.executescript(SCHEMA)
+                _migrate(conn)
+                if DEMO:
+                    _seed(conn)
+                conn.commit()
+            except Exception:
+                conn.close()
+                raise
+            _LOCAL = conn
+        return _LOCAL
 
 
 def _migrate(conn):
@@ -158,17 +163,20 @@ def _migrate(conn):
 
 
 def q(sql, args=()):
-    return [dict(r) for r in db().execute(sql, args).fetchall()]
+    with _DB_LOCK:
+        return [dict(r) for r in db().execute(sql, args).fetchall()]
 
 
 def one(sql, args=()):
-    r = db().execute(sql, args).fetchone()
+    with _DB_LOCK:
+        r = db().execute(sql, args).fetchone()
     return dict(r) if r else None
 
 
 def ex(sql, args=()):
-    cur = db().execute(sql, args)
-    db().commit()
+    with _DB_LOCK:
+        cur = db().execute(sql, args)
+        db().commit()
     return cur
 
 
@@ -299,6 +307,34 @@ def touch_device(mac, fw, online=True, ip=None, rssi=0):
     return None
 
 
+# API-visible projections. Password hashes, tokens and pairing codes stay in the data layer.
+PORTAL_ACCOUNT_FIELDS = "id,email,name,company,plan,status,created_at,quota_minutes"
+MERCHANT_ACCOUNT_FIELDS = PORTAL_ACCOUNT_FIELDS + ",country,region,ip,last_seen,notes"
+DEVICE_FIELDS = "id,account_id,name,mac,model,fw,status,ip,rssi,bound_at,last_seen"
+SESSION_FIELDS = "id,account_id,ip,region,ua,started_at,last_active,current"
+USAGE_FIELDS = "account_id,day,minutes,switches,api_calls"
+FEEDBACK_FIELDS = ("id,account_id,device_id,kind,title,body,status,priority,"
+                   "created_at,updated_at,reply,replied_by")
+
+
+def qualified(fields, alias):
+    return ", ".join(alias + "." + field for field in fields.split(","))
+
+
+def control_devices(account_id=None, mac=None):
+    where, args = [], []
+    if account_id is not None:
+        where.append("account_id=?")
+        args.append(account_id)
+    if mac is not None:
+        where.append("upper(mac)=upper(?)")
+        args.append(mac)
+    sql = "SELECT mac,name FROM devices"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    return q(sql + " ORDER BY id", args)
+
+
 # ------------------------------------------------------------------ 查询
 def sweep_devices(threshold=90):
     """超过阈值没心跳的设备标离线；演示模式跳过（没有真机心跳）。"""
@@ -360,7 +396,7 @@ def accounts(qs=None, status="", plan="", page=1, size=10):
     total = one("SELECT COUNT(*) c FROM accounts " + w, tuple(args))["c"]
     page = max(1, int(page or 1))
     size = min(50, max(5, int(size or 10)))
-    rows = q("SELECT * FROM accounts " + w + " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+    rows = q("SELECT " + MERCHANT_ACCOUNT_FIELDS + " FROM accounts " + w + " ORDER BY created_at DESC LIMIT ? OFFSET ?",
              tuple(args) + (size, (page - 1) * size))
     for r in rows:
         r["device_count"] = one("SELECT COUNT(*) c FROM devices WHERE account_id=?", (r["id"],))["c"]
@@ -368,18 +404,19 @@ def accounts(qs=None, status="", plan="", page=1, size=10):
     return {"items": rows, "total": total, "page": page, "size": size}
 
 
-def account_detail(aid):
-    a = one("SELECT * FROM accounts WHERE id=?", (aid,))
+def account_detail(aid, include_usage=True):
+    a = one("SELECT " + MERCHANT_ACCOUNT_FIELDS + " FROM accounts WHERE id=? AND role='customer'", (aid,))
     if not a:
         return None
     a["plan_label"] = PLANS.get(a["plan"], {}).get("label", a["plan"])
-    a["devices"] = q("SELECT * FROM devices WHERE account_id=? ORDER BY bound_at DESC", (aid,))
-    a["sessions"] = q("SELECT * FROM sessions WHERE account_id=? ORDER BY last_active DESC LIMIT 10", (aid,))
-    a["usage"] = q("SELECT * FROM usage_daily WHERE account_id=? ORDER BY day DESC LIMIT 14", (aid,))
-    a["feedback"] = q("SELECT * FROM feedback WHERE account_id=? ORDER BY created_at DESC LIMIT 10", (aid,))
-    used = one("SELECT COALESCE(SUM(minutes),0) m FROM usage_daily WHERE account_id=? AND day>=?",
-               (aid, time.strftime("%Y-%m-%d", time.localtime(now() - 30 * 86400))))["m"]
-    a["used_minutes"] = used
+    a["devices"] = q("SELECT " + DEVICE_FIELDS + " FROM devices WHERE account_id=? ORDER BY bound_at DESC", (aid,))
+    a["sessions"] = q("SELECT " + SESSION_FIELDS + " FROM sessions WHERE account_id=? ORDER BY last_active DESC LIMIT 10", (aid,))
+    a["feedback"] = q("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE account_id=? ORDER BY created_at DESC LIMIT 10", (aid,))
+    if include_usage:
+        a["usage"] = q("SELECT " + USAGE_FIELDS + " FROM usage_daily WHERE account_id=? ORDER BY day DESC LIMIT 14", (aid,))
+        used = one("SELECT COALESCE(SUM(minutes),0) m FROM usage_daily WHERE account_id=? AND day>=?",
+                   (aid, time.strftime("%Y-%m-%d", time.localtime(now() - 30 * 86400))))["m"]
+        a["used_minutes"] = used
     return a
 
 
@@ -388,7 +425,11 @@ def update_account(aid, fields, actor="ops@tfx1"):
     if not allowed:
         return None
     sets = ", ".join("%s=?" % k for k in allowed)
-    ex("UPDATE accounts SET " + sets + " WHERE id=?", tuple(allowed.values()) + (aid,))
+    updated = ex("UPDATE accounts SET " + sets + " WHERE id=? AND role='customer'", tuple(allowed.values()) + (aid,))
+    if not updated.rowcount:
+        return None
+    if allowed.get("status") == "suspended":
+        ex("UPDATE sessions SET current=0,token=NULL WHERE account_id=?", (aid,))
     a = one("SELECT email FROM accounts WHERE id=?", (aid,))
     ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
        (actor, "account.update", a["email"] if a else str(aid), json.dumps(allowed, ensure_ascii=False), now(), "127.0.0.1"))
@@ -405,10 +446,10 @@ def devices(qs="", status="", page=1, size=12):
         where.append("d.status=?")
         args.append(status)
     w = ("WHERE " + " AND ".join(where)) if where else ""
-    total = one("SELECT COUNT(*) c FROM devices d JOIN accounts a ON a.id=d.account_id " + w, tuple(args))["c"]
+    total = one("SELECT COUNT(*) c FROM devices d LEFT JOIN accounts a ON a.id=d.account_id " + w, tuple(args))["c"]
     page = max(1, int(page or 1))
     size = min(50, max(5, int(size or 12)))
-    rows = q("SELECT d.*, a.email, a.name owner, a.company FROM devices d JOIN accounts a ON a.id=d.account_id "
+    rows = q("SELECT " + qualified(DEVICE_FIELDS, "d") + ", a.email, a.name owner, a.company FROM devices d LEFT JOIN accounts a ON a.id=d.account_id "
              + w + " ORDER BY d.status='online' DESC, d.last_seen DESC LIMIT ? OFFSET ?",
              tuple(args) + (size, (page - 1) * size))
     return {"items": rows, "total": total, "page": page, "size": size}
@@ -423,7 +464,7 @@ def sessions(qs="", page=1, size=12):
     total = one("SELECT COUNT(*) c FROM sessions s JOIN accounts a ON a.id=s.account_id " + w, tuple(args))["c"]
     page = max(1, int(page or 1))
     size = min(50, max(5, int(size or 12)))
-    rows = q("SELECT s.*, a.email, a.name FROM sessions s JOIN accounts a ON a.id=s.account_id "
+    rows = q("SELECT " + qualified(SESSION_FIELDS, "s") + ", a.email, a.name FROM sessions s JOIN accounts a ON a.id=s.account_id "
              + w + " ORDER BY s.last_active DESC LIMIT ? OFFSET ?",
              tuple(args) + (size, (page - 1) * size))
     return {"items": rows, "total": total, "page": page, "size": size}
@@ -458,7 +499,7 @@ def feedback_list(status="", kind="", qs="", page=1, size=10):
     total = one("SELECT COUNT(*) c FROM feedback f LEFT JOIN accounts a ON a.id=f.account_id " + w, tuple(args))["c"]
     page = max(1, int(page or 1))
     size = min(50, max(5, int(size or 10)))
-    rows = q("SELECT f.*, a.email, a.name, a.company FROM feedback f "
+    rows = q("SELECT " + qualified(FEEDBACK_FIELDS, "f") + ", a.email, a.name, a.company FROM feedback f "
              "LEFT JOIN accounts a ON a.id=f.account_id " + w +
              " ORDER BY (f.status='open') DESC, f.created_at DESC LIMIT ? OFFSET ?",
              tuple(args) + (size, (page - 1) * size))
@@ -475,7 +516,7 @@ def feedback_update(fid, status=None, reply=None, actor="support@tfx1"):
            (reply, actor, now(), fid))
     ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
        (actor, "feedback.update", "#%d" % fid, json.dumps({"status": status, "reply": bool(reply)}, ensure_ascii=False), now(), "127.0.0.1"))
-    return one("SELECT * FROM feedback WHERE id=?", (fid,))
+    return one("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE id=?", (fid,))
 
 
 def audit_list(page=1, size=20):
@@ -487,34 +528,39 @@ def audit_list(page=1, size=20):
 
 
 # ------------------------------------------------------------------ 买家侧
-def portal_me(account_id=None):
+def portal_me(account_id=None, session_id=None):
     if account_id:
-        a = one("SELECT * FROM accounts WHERE id=?", (account_id,))
+        a = one("SELECT " + PORTAL_ACCOUNT_FIELDS + " FROM accounts WHERE id=?", (account_id,))
+    elif DEMO:
+        a = one("SELECT " + PORTAL_ACCOUNT_FIELDS + " FROM accounts ORDER BY id LIMIT 1")
     else:
-        a = one("SELECT * FROM accounts ORDER BY id LIMIT 1")
+        return None
     if not a:
         return None
     a["plan_label"] = PLANS.get(a["plan"], {}).get("label", a["plan"])
-    a["devices"] = q("SELECT * FROM devices WHERE account_id=? ORDER BY bound_at", (a["id"],))
-    a["sessions"] = q("SELECT * FROM sessions WHERE account_id=? ORDER BY last_active DESC LIMIT 5", (a["id"],))
-    a["feedback"] = q("SELECT * FROM feedback WHERE account_id=? ORDER BY created_at DESC LIMIT 10", (a["id"],))
+    a["devices"] = q("SELECT " + DEVICE_FIELDS + " FROM devices WHERE account_id=? ORDER BY bound_at", (a["id"],))
+    a["sessions"] = q("SELECT " + SESSION_FIELDS + " FROM sessions WHERE account_id=? ORDER BY last_active DESC, id DESC LIMIT 5", (a["id"],))
+    for session in a["sessions"]:
+        session["active"] = bool(session["current"]) and (session["started_at"] or 0) >= now() - 30 * 86400
+        session["current"] = session["id"] == session_id
+    a["feedback"] = q("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE account_id=? ORDER BY created_at DESC LIMIT 10", (a["id"],))
     used = one("SELECT COALESCE(SUM(minutes),0) m FROM usage_daily WHERE account_id=? AND day>=?",
                (a["id"], time.strftime("%Y-%m-%d", time.localtime(now() - 30 * 86400))))["m"]
     a["used_minutes"] = used
-    a["usage"] = q("SELECT * FROM usage_daily WHERE account_id=? ORDER BY day DESC LIMIT 14", (a["id"],))
+    a["usage"] = q("SELECT " + USAGE_FIELDS + " FROM usage_daily WHERE account_id=? ORDER BY day DESC LIMIT 14", (a["id"],))
     return a
 
 
-def portal_update(account_id, fields):
+def portal_update(account_id, fields, session_id=None):
     allowed = {k: fields[k] for k in ("name", "company", "email") if k in fields and fields[k]}
     if not allowed:
-        return portal_me(account_id)
+        return portal_me(account_id, session_id)
     sets = ", ".join("%s=?" % k for k in allowed)
     ex("UPDATE accounts SET " + sets + " WHERE id=?", tuple(allowed.values()) + (account_id,))
     ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
        (allowed.get("email", "customer"), "portal.profile.update", str(account_id),
         json.dumps(list(allowed.keys())), now(), "127.0.0.1"))
-    return portal_me(account_id)
+    return portal_me(account_id, session_id)
 
 
 def portal_feedback_create(account_id, kind, title, body, device_id=None):
@@ -523,19 +569,17 @@ def portal_feedback_create(account_id, kind, title, body, device_id=None):
              (account_id, device_id, kind or "other", title, body, "open", "normal", now(), now())).lastrowid
     ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
        ("customer:%d" % account_id, "feedback.create", "#%d" % fid, title, now(), "127.0.0.1"))
-    return one("SELECT * FROM feedback WHERE id=?", (fid,))
+    return one("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE id=?", (fid,))
 
 
 def portal_session_revoke(session_id, account_id):
-    ex("UPDATE sessions SET current=0 WHERE id=? AND account_id=?", (session_id, account_id))
-    return True
+    return bool(ex("UPDATE sessions SET current=0,token=NULL WHERE id=? AND account_id=?", (session_id, account_id)).rowcount)
 
 
 # ------------------------------------------------------------------ 认证与绑定
 def _new_bind_code():
-    import random as _r
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return "".join(_r.choice(alphabet) for _ in range(6))
+    return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
 def has_admin():
@@ -564,7 +608,6 @@ def create_account(email, pw_hash, name, company="", role="customer", plan="tria
 
 
 def create_session(account_id, token, ip="", region="", ua=""):
-    ex("UPDATE sessions SET current=0 WHERE account_id=?", (account_id,))
     ex("INSERT INTO sessions(account_id,ip,region,ua,started_at,last_active,current,token)"
        " VALUES(?,?,?,?,?,?,?,?)",
        (account_id, ip, region, ua, now(), now(), 1, token))
@@ -574,11 +617,12 @@ def create_session(account_id, token, ip="", region="", ua=""):
 def account_by_token(token):
     if not token:
         return None
-    row = one("SELECT s.id sid, s.token, a.* FROM sessions s JOIN accounts a ON a.id=s.account_id "
-              "WHERE s.token=?", (token,))
+    row = one("SELECT s.id sid, a.* FROM sessions s JOIN accounts a ON a.id=s.account_id "
+              "WHERE s.token=? AND s.current=1 AND a.status<>'suspended' AND s.started_at>=?",
+              (token, now() - 30 * 86400))
     if not row:
         return None
-    ex("UPDATE sessions SET last_active=?, current=1 WHERE token=?", (now(), token))
+    ex("UPDATE sessions SET last_active=? WHERE token=? AND current=1", (now(), token))
     ex("UPDATE accounts SET last_seen=? WHERE id=?", (now(), row["id"]))
     return row
 
@@ -588,29 +632,31 @@ def revoke_token(token):
 
 
 def ensure_bind_code(mac):
-    d = one("SELECT id, bind_code, account_id FROM devices WHERE mac=?", (mac,))
-    if not d:
+    row = one("SELECT id, bind_code, account_id FROM devices WHERE mac=?", (mac,))
+    if not row:
         return None
-    if d["account_id"] and d["account_id"] > 0:
-        return {"bound": True, "code": ""}
-    code = d["bind_code"] or _new_bind_code()
-    if not d["bind_code"]:
-        ex("UPDATE devices SET bind_code=? WHERE id=?", (code, d["id"]))
-    return {"bound": False, "code": code}
+    if not row["bind_code"] and not row["account_id"]:
+        ex("UPDATE devices SET bind_code=? WHERE id=? AND COALESCE(bind_code,'')='' "
+           "AND COALESCE(account_id,0)=0", (_new_bind_code(), row["id"]))
+        row = one("SELECT bind_code,account_id FROM devices WHERE id=?", (row["id"],))
+    return {"bound": bool(row["account_id"]), "code": "" if row["account_id"] else row["bind_code"]}
 
 
 def bind_by_code(code, account_id, name=None):
     code = (code or "").strip().upper()
     if len(code) != 6:
         return None, "绑定码是 6 位"
-    d = one("SELECT * FROM devices WHERE bind_code=? AND (account_id IS NULL OR account_id=0)", (code,))
+    d = one("SELECT id,mac FROM devices WHERE bind_code=? AND (account_id IS NULL OR account_id=0)", (code,))
     if not d:
         return None, "绑定码无效或已被使用"
-    ex("UPDATE devices SET account_id=?, name=?, bind_code='', bound_at=?, status='online' WHERE id=?",
-       (account_id, name or "我的屏幕", now(), d["id"]))
+    updated = ex("UPDATE devices SET account_id=?, name=?, bind_code='', bound_at=? WHERE id=? "
+                 "AND bind_code=? AND (account_id IS NULL OR account_id=0)",
+                 (account_id, name or "我的屏幕", now(), d["id"], code))
+    if not updated.rowcount:
+        return None, "绑定码无效或已被使用"
     ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-       ("customer:%d" % account_id, "device.bind", d["mac"], code, now(), "127.0.0.1"))
-    return one("SELECT * FROM devices WHERE id=?", (d["id"],)), None
+       ("customer:%d" % account_id, "device.bind", d["mac"], "", now(), "127.0.0.1"))
+    return one("SELECT " + DEVICE_FIELDS + " FROM devices WHERE id=?", (d["id"],)), None
 
 
 def meter(account_id, minutes=0, switches=0, api_calls=0):

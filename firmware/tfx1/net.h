@@ -15,30 +15,66 @@
 #include <sys/time.h>
 #include "config.h"
 
-// ---------------- HTTPS ----------------
-// 线上域名走 Cloudflare，证书由公共 CA 签发；设备不内置证书包，
-// 默认跳过校验（只传页面/行情，不含凭据）。需要严格校验时把 TLS_VERIFY 置 1
-// 并用 setCACert() 载入根证书。
-#ifndef TLS_VERIFY
-#define TLS_VERIFY 0
-#endif
+#include "audio.h"
+#include "device_policy.h"
+#include "sync_policy.h"
+#include <mbedtls/sha256.h>
 
-// 两个独立实例：长轮询任务和主循环的短请求并发跑，共用一个会把 mbedTLS 状态写坏
-inline WiFiClientSecure &tlsClientLong() {
-  static WiFiClientSecure c;
-  return c;
-}
-inline WiFiClientSecure &tlsClientShort() {
-  static WiFiClientSecure c;
-  return c;
-}
-inline WiFiClientSecure &tlsClient() { return tlsClientLong(); }
+// Arduino-ESP32 2.x links the IDF root certificate bundle in libmbedtls.
+// setCACertBundle updates library-global state: configure all clients before
+// starting either task, never replace the bundle during a TLS handshake.
+extern const uint8_t caBundle[] asm("_binary_x509_crt_bundle_start");
+class DeviceTLSClient : public WiFiClientSecure {
+  static uint64_t stamp(int year, int month, int day, int hour, int minute, int second) {
+    return (((((uint64_t)year * 100 + month) * 100 + day) * 100 + hour) * 100 + minute) * 100 + second;
+  }
+  static uint64_t stamp(const mbedtls_x509_time &t) {
+    return stamp(t.year, t.mon, t.day, t.hour, t.min, t.sec);
+  }
+public:
+  using WiFiClientSecure::connect;
+  int connect(const char *host, uint16_t port) override {
+    // The bundled SDK enables CA/hostname verification but compiles mbedTLS
+    // without HAVE_TIME_DATE. Check the peer chain's validity periods here.
+    time_t now = time(nullptr);
+    struct tm utc{};
+    if (now < 1600000000 || !gmtime_r(&now, &utc)) return 0;
+    if (!WiFiClientSecure::connect(host, port)) return 0;
+    uint64_t current = stamp(utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday,
+                             utc.tm_hour, utc.tm_min, utc.tm_sec);
+    const mbedtls_x509_crt *cert = getPeerCertificate();
+    if (cert) {
+      for (; cert; cert = cert->next) {
+        if (current < stamp(cert->valid_from) || current > stamp(cert->valid_to)) break;
+      }
+      if (!cert) return 1;
+    }
+    stop();
+    return 0;
+  }
+};
+inline WiFiClientSecure &tlsClientLong() { static DeviceTLSClient c; return c; }
+inline WiFiClientSecure &tlsClientShort() { static DeviceTLSClient c; return c; }
+inline WiFiClientSecure &tlsClientEvent() { static DeviceTLSClient c; return c; }
 
-volatile bool g_needRender = false;
+inline void setupTLS() {
+  WiFiClientSecure *clients[] = {&tlsClientLong(), &tlsClientShort(), &tlsClientEvent()};
+  for (auto *client : clients) {
+    client->setCACertBundle(caBundle);
+    client->setHandshakeTimeout(8);
+  }
+}
+
+bool g_needRender = false;
 unsigned long g_stallMs = 0;
-String g_chimeReq = "";      // 后台"试听"下发的音色，主循环里播   // 本次同步中断多久（主循环负责上报）
-String g_otaUrl = "";          // 非空则由主循环执行 OTA 并重启
-size_t g_otaTotal = 0;         // 固件总字节数，由推送指令带上
+volatile bool g_portalActive = false;
+bool g_retrySavedWiFi = false;
+String g_apSsid, g_apPassword;
+volatile bool g_updating = false;
+String g_ack, g_busyId, g_completedId;
+String g_otaSpec, g_bootUpgrade;
+bool g_reboot = false;
+unsigned long g_retryCommandAt = 0;
 SemaphoreHandle_t g_mutex = nullptr;
 
 inline void appLock()   { if (g_mutex) xSemaphoreTakeRecursive(g_mutex, portMAX_DELAY); }
@@ -62,10 +98,10 @@ inline bool httpBeginEx(HTTPClient &http, const String &url, bool reuse) {
     WiFiClientSecure &c = reuse ? tlsClientLong() : tlsClientShort();
     if (!reuse) c.stop();          // 丢掉上一次残留会话
     c.setTimeout(reuse ? 35 : 6);  // 长轮询要等 28 秒才回
-    if (!TLS_VERIFY) c.setInsecure();
+
     return http.begin(c, url);
   }
-  return http.begin(url);
+  return url.startsWith("http://") && http.begin(url);
 }
 
 inline bool httpBegin(HTTPClient &http, const String &url) {
@@ -111,6 +147,8 @@ struct AppState {
   int todoCount = 0;
   int timerRemain = 0, timerTotal = 0;
   bool timerRunning = false;
+  uint32_t timerAnchor = 0;
+  bool nightMode = false;
   String timerLabel;
   bool online = false;
   String wunit = "C";            // °C / °F，按城市所在国家决定
@@ -151,6 +189,37 @@ struct AppState {
 
 static DeviceConfig cfg;
 static AppState app;
+inline int currentTimer() {
+  return device_policy::timerSeconds(app.timerRemain, app.timerRunning, app.timerAnchor, millis());
+}
+
+inline bool saveCommandValue(const char *key, const String &value) {
+  Preferences nvs;
+  if (!nvs.begin("tfx1", false)) return false;
+  return nvs.putString(key, value) == value.length();
+}
+
+inline bool persistAck(const String &id) {
+  if (id.isEmpty()) return true;  // historical command without delivery ID
+  if (!saveCommandValue("cmdAck", id)) return false;
+  g_ack = id;
+  return true;
+}
+
+inline void finishAudioRequest(const char *id, bool ok) {
+  AppGuard lk;
+  if (!ok) LOGF("[audio] %s\n", audioError);
+  if (!*id) return;
+  if (ok) {
+    // Commit immediately after the final write, independently of UI activity.
+    if (persistAck(id)) g_busyId = "";
+    else g_completedId = id;
+  } else {
+    g_busyId = "";
+    g_retryCommandAt = millis() + 5000;
+  }
+}
+
 static Preferences prefs;
 static WebServer portal(80);
 
@@ -209,7 +278,7 @@ button{width:100%;margin-top:22px;padding:12px;border-radius:8px;border:none;bac
 <h2>TF-X1 WiFi Setup</h2>
 <form action="/save" method="post">
   <label>WiFi SSID (2.4G only)</label><input name="ssid" value="%SSID%">
-  <label>Password</label><input name="pass" type="password" value="%PASS%">
+  <label>Password</label><input name="pass" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password">
   <label>Backend URL</label><input name="backend" value="%BACKEND%">
   <button type="submit">Save &amp; Reboot</button>
 </form>
@@ -219,11 +288,13 @@ button{width:100%;margin-top:22px;padding:12px;border-radius:8px;border:none;bac
 
 inline void loadConfig() {
   prefs.begin("tfx1", false);
-  cfg.ssid = prefs.getString("ssid", WIFI_DEFAULT_SSID);
-  cfg.pass = prefs.getString("pass", WIFI_DEFAULT_PASS);
+  cfg.ssid = prefs.getString("ssid", "");
+  cfg.pass = prefs.getString("pass", "");
   cfg.backend = prefs.getString("backend", BACKEND_DEFAULT);
   app.brightness = prefs.getInt("bright", 60);
   app.volume = prefs.getInt("vol", 50);
+  g_ack = prefs.getString("cmdAck", "");
+  g_bootUpgrade = prefs.getString("otaBoot", "");
   prefs.end();
 }
 
@@ -238,31 +309,45 @@ inline void saveConfig() {
 }
 
 // ---------------- 配网 ----------------
+inline String htmlValue(String value) {
+  value.replace("&", "&amp;");
+  value.replace("<", "&lt;");
+  value.replace(">", "&gt;");
+  value.replace("\"", "&quot;");
+  return value;
+}
+
 inline String portalPage() {
   String html = FPSTR(PORTAL_HTML);
-  html.replace("%SSID%", cfg.ssid);
-  html.replace("%PASS%", cfg.pass);
-  html.replace("%BACKEND%", cfg.backend);
+  html.replace("%SSID%", htmlValue(cfg.ssid));
+  html.replace("%BACKEND%", htmlValue(cfg.backend));
   return html;
 }
 
-inline void startPortal() {
-  static bool started = false;
-  if (started) { portal.handleClient(); return; }
-  started = true;
+inline void startPortal(bool retrySavedWiFi = false) {
+  if (g_portalActive) return;
+  g_portalActive = true;
+  g_retrySavedWiFi = retrySavedWiFi;
+  WiFi.mode(retrySavedWiFi ? WIFI_AP_STA : WIFI_AP);
+  g_apSsid = String(DEVICE_NAME) + "-" + String((uint32_t)(ESP.getEfuseMac() & 0xFFFF), HEX);
+  static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  g_apPassword = "";
+  for (int i = 0; i < 12; ++i) g_apPassword += alphabet[esp_random() & 31];
+  WiFi.softAP(g_apSsid.c_str(), g_apPassword.c_str());
 
-  String apSsid = String(DEVICE_NAME) + "-" + String((uint32_t)(ESP.getEfuseMac() & 0xFFFF), HEX);
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(apSsid.c_str());
-  Serial.print("AP: ");
-  Serial.print(apSsid);
-  Serial.print("  http://");
-  LOGLN(WiFi.softAPIP());
-
-  portal.on("/", HTTP_GET, []() { portal.send(200, "text/html; charset=utf-8", portalPage()); });
+  static bool routesInstalled = false;
+  if (routesInstalled) { portal.begin(); return; }
+  routesInstalled = true;
+  portal.on("/", HTTP_GET, []() {
+    if (portal.client().localIP() != WiFi.softAPIP()) { portal.send(403); return; }
+    portal.send(200, "text/html; charset=utf-8", portalPage());
+  });
   portal.on("/save", HTTP_POST, []() {
-    if (portal.hasArg("ssid")) cfg.ssid = portal.arg("ssid");
-    if (portal.hasArg("pass")) cfg.pass = portal.arg("pass");
+    if (portal.client().localIP() != WiFi.softAPIP()) { portal.send(403); return; }
+    AppGuard lk;
+    bool sameNetwork = cfg.ssid == portal.arg("ssid");
+    cfg.ssid = portal.arg("ssid");
+    if (!sameNetwork || portal.arg("pass").length()) cfg.pass = portal.arg("pass");
     if (portal.hasArg("backend")) cfg.backend = portal.arg("backend");
     saveConfig();
     portal.send(200, "text/html; charset=utf-8",
@@ -275,14 +360,15 @@ inline void startPortal() {
 }
 
 inline bool connectWiFi() {
-  if (cfg.ssid.isEmpty()) return false;
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
   // 路由器自带 DNS 解析境外域名常常 2-5 秒甚至卡死，指定公共 DNS 并缩短重试
   IPAddress dns1(223, 5, 5, 5);      // AliDNS
   IPAddress dns2(119, 29, 29, 29);   // DNSPod
   WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE, dns1, dns2);
-  WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
+  if (cfg.ssid.isEmpty()) WiFi.begin();  // recover SDK-saved networks on upgrade
+  else WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_TIMEOUT_MS) {
     delay(200);
@@ -298,7 +384,25 @@ inline bool connectWiFi() {
 }
 
 inline void servePortalLoop() {
-  if (WiFi.getMode() == WIFI_AP) portal.handleClient();
+  if (!g_portalActive) return;
+  portal.handleClient();
+  // During initial association failure keep provisioning available while
+  // periodically trying the saved network. A manually opened portal stays open.
+  if (!g_retrySavedWiFi) return;
+  static unsigned long lastTry = 0;
+  if (WiFi.status() == WL_CONNECTED) {
+    portal.stop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    configTime(0, 0, NTP_SERVER1, NTP_SERVER2);
+    g_portalActive = false;
+    g_apPassword = "";
+    AppGuard lk;
+    g_needRender = true;
+  } else if (millis() - lastTry >= 10000UL) {
+    lastTry = millis();
+    WiFi.reconnect();
+  }
 }
 
 // ---------------- 日历本地兜底（断网也能看） ----------------
@@ -340,14 +444,16 @@ inline bool syncMarket() {
   static unsigned long lastTry = 0;
   static unsigned long lastErr = 0;
 
-  if (app.page != "market") { lastTry = 0; return false; }   // 离开行情页就重置，回来立刻拉
-  if (WiFi.status() != WL_CONNECTED) return false;
   unsigned long now = millis();
-  if (now - lastTry < MARKET_INTERVAL_MS) return false;
-  if (now - lastErr < 3000) return false;
+  String url;
+  {
+    AppGuard lk;
+    if (app.page != "market") { lastTry = 0; return false; }
+    if (now - lastTry < MARKET_INTERVAL_MS || now - lastErr < 3000) return false;
+    url = cfg.backend + "/device/market?mac=" + WiFi.macAddress() + "&rev=" + String(app.marketRev);
+  }
   lastTry = now;
 
-  String url = cfg.backend + "/device/market?rev=" + String(app.marketRev);
   HTTPClient http;
   http.setConnectTimeout(2500);
   http.setTimeout(3000);
@@ -403,13 +509,44 @@ inline bool syncMarket() {
   return true;
 }
 
+inline void acceptCommand(const String &cmd, const String &id) {
+  if (g_bootUpgrade.startsWith(String(FW_VERSION) + "#") && !g_bootUpgrade.endsWith("#")) return;
+  if (id.length() && (id == g_ack || g_busyId.length() ||
+      (g_retryCommandAt && (int32_t)(millis() - g_retryCommandAt) < 0))) return;
+  g_retryCommandAt = 0;
+  if (cmd.startsWith("PAGE:")) app.page = cmd.substring(5);
+  else if (cmd == "SELFTEST") {
+    app.wantSelfTest = true;
+    g_busyId = id;
+    return;
+  }
+  else if (cmd == "REBOOT") {
+    if (persistAck(id)) g_reboot = true;
+    return;
+  } else if (cmd == "BEEP:once" || cmd.startsWith("CHIME:")) {
+    bool alarm = cmd == "BEEP:once";
+    if (queueAudio(alarm ? 1 : 3, alarm ? String("beep") : cmd.substring(6),
+                   alarm ? app.volume : app.chimeVol, id)) g_busyId = id;
+    return;
+  } else if (cmd.startsWith("OTA:")) {
+    if (id.isEmpty() || g_updating || g_otaSpec.length()) return;
+    g_otaSpec = cmd.substring(4);
+    g_busyId = id;
+    return;
+  } else return;
+  if (id.length()) {
+    g_busyId = id;
+    g_completedId = id;
+  }
+}
+
 // 解析并应用一次同步载荷（短轮询与长轮询共用）
-inline bool applySyncBody(String &body) {
+inline bool applySyncBody(String &body, bool &changed) {
   // 静态文档只分配一次，避免每秒 malloc 造成堆碎片
-  static DynamicJsonDocument doc(6144);
+  static DynamicJsonDocument doc(24576);
   doc.clear();
   DeserializationError err = deserializeJson(doc, body);
-  if (err) {
+  if (err || !device_policy::validSnapshot(doc.as<JsonObjectConst>())) {
     LOGF("[sync] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
     return false;
   }
@@ -423,9 +560,9 @@ inline bool applySyncBody(String &body) {
   }
   app.tzOffset = doc["local"]["utc_offset"] | app.tzOffset;
 
-  const char* tf = doc["time_format"] | "24h";
-  app.timeFormat = tf;
-  app.face = String((const char*)(doc["face"] | "flip"));
+  changed = doc["changed"].as<bool>();
+  if (!changed) return true;
+  device_policy::clockFields(doc.as<JsonObjectConst>(), app.face, app.timeFormat);
 
   // 文案：每次带回来都刷新，切语言不用重刷固件
   JsonObject i18n = doc["i18n"];
@@ -441,12 +578,12 @@ inline bool applySyncBody(String &body) {
     app.localeEn = (strcmp(loc, "en-US") == 0);
   }
 
-  if (!(doc["changed"] | false)) return false;
 
   JsonObject s = doc["settings"];
   if (!s.isNull()) {
     app.brightness = s["brightness"] | app.brightness;
     app.volume = s["volume"] | app.volume;
+    app.nightMode = s["night_mode"] | app.nightMode;
   }
 
   JsonObject a = doc["agent"];
@@ -487,6 +624,7 @@ inline bool applySyncBody(String &body) {
   if (!timers.isNull() && timers.size() > 0) {
     JsonObject t = timers[timers.size() - 1];
     app.timerRemain = t["live_remain"] | (t["remain_sec"] | 0);
+    app.timerAnchor = millis();
     app.timerTotal = t["total_sec"] | 0;
     app.timerRunning = t["running"] | false;
     app.timerLabel = String((const char*)(t["label"] | ""));
@@ -552,20 +690,10 @@ inline bool applySyncBody(String &body) {
 
   JsonArray cmds = doc["cmd"];
   if (!cmds.isNull()) {
-    for (JsonVariant c : cmds) {
-      String cmd = c.as<String>();
-      if (cmd.startsWith("PAGE:")) app.page = cmd.substring(5);
-      else if (cmd == "REBOOT") ESP.restart();
-      else if (cmd == "SELFTEST") app.wantSelfTest = true;
-      else if (cmd.startsWith("CHIME:")) g_chimeReq = cmd.substring(6);
-      else if (cmd.startsWith("OTA:")) {
-        String spec = cmd.substring(4);
-        int hash = spec.indexOf('#');
-        if (hash > 0) {
-          g_otaTotal = (size_t)spec.substring(hash + 1).toInt();
-          spec = spec.substring(0, hash);
-        }
-        g_otaUrl = spec;
+    const char *id = doc["cmd_id"] | "";
+    if (!doc.containsKey("cmd_id") || (device_policy::uuid(id) && cmds.size() == 1)) {
+      for (JsonVariant item : cmds) {
+        if (item.is<const char*>()) acceptCommand(item.as<String>(), id);
       }
     }
   }
@@ -596,7 +724,6 @@ static KaClient ka;
 inline void kaClose() {
   if (ka.c) {
     ka.c->stop();
-    delete ka.c;
     ka.c = nullptr;
   }
   ka.uses = 0;
@@ -607,7 +734,8 @@ inline void kaClose() {
 inline bool kaSplit(const String &url, String &host, int &port, String &path, bool &tls) {
   int p = url.indexOf("://");
   if (p < 0) return false;
-  tls = url.substring(0, p) == "https";
+  if (!url.startsWith("https://") && !url.startsWith("http://")) return false;
+  tls = url.startsWith("https://");
   int sep = url.indexOf('/', p + 3);
   String hp = (sep < 0) ? url.substring(p + 3) : url.substring(p + 3, sep);
   path = (sep < 0) ? "/" : url.substring(sep);
@@ -623,15 +751,12 @@ inline bool kaEnsure(const String &host, int port, bool tls) {
       && ka.tls == tls && ka.uses < 200) return true;
   kaClose();
   if (tls) {
-    WiFiClientSecure *s = new WiFiClientSecure();
-    if (!TLS_VERIFY) s->setInsecure();
-    s->setTimeout(1);      // 单次读最多 1 秒，整体另有截止时间
-    ka.c = s;
+    ka.c = &tlsClientLong();
   } else {
-    WiFiClient *s = new WiFiClient();
-    s->setTimeout(1);
-    ka.c = s;
+    static WiFiClient plain;
+    ka.c = &plain;
   }
+  ka.c->setTimeout(1);
   if (!ka.c->connect(host.c_str(), (uint16_t)port)) { kaClose(); return false; }
   ka.host = host;
   ka.port = port;
@@ -651,7 +776,7 @@ inline int kaGet(const String &url, String &out) {
     if (!kaEnsure(host, port, tls)) { delay(120); continue; }
     ka.uses++;
 
-    unsigned long deadline = millis() + KA_BUDGET_MS;
+    unsigned long started = millis();
     String req = "GET " + path + " HTTP/1.1\r\nHost: " + host +
                  "\r\nUser-Agent: AlterMater/" FW_VERSION +
                  "\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
@@ -667,7 +792,7 @@ inline int kaGet(const String &url, String &out) {
     int clen = -1;
     bool chunked = false;
     for (int i = 0; i < 24; i++) {
-      if (millis() > deadline) { kaClose(); return 0; }
+      if (millis() - started > KA_BUDGET_MS) { kaClose(); return 0; }
       String h = ka.c->readStringUntil('\n');
       if (h.length() == 0 || h == "\r") break;
       String hl = h;
@@ -679,11 +804,11 @@ inline int kaGet(const String &url, String &out) {
     out = "";
     if (code == 200 || code == 204) {
       if (clen >= 0) {
-        out.reserve(clen);
+        if (clen > 32768 || !out.reserve(clen)) { kaClose(); return 0; }
         char buf[512];
         int left = clen;
         while (left > 0) {
-          if (millis() > deadline) { kaClose(); return 0; }
+          if (millis() - started > KA_BUDGET_MS) { kaClose(); return 0; }
           int want = left > (int)sizeof(buf) ? (int)sizeof(buf) : left;
           int n = ka.c->readBytes(buf, want);
           if (n <= 0) { kaClose(); return 0; }   // 读到一半断了：当作失败
@@ -695,214 +820,201 @@ inline int kaGet(const String &url, String &out) {
         return 0;
       }
     }
+    if (code != 200) kaClose();
     return code;
   }
   return 0;
 }
 
-inline bool syncBackend() {
-  if (WiFi.status() != WL_CONNECTED) { app.online = false; return false; }
-
-  static unsigned long lastTry = 0, backoff = 0, failSince = 0;
-  unsigned long now = millis();
-  // 线上走 https：每次都要 TCP+TLS 握手，间隔放 400ms，别把 DNS/握手打爆；内网仍 150ms
-  // https 每次都是新握手（跨洋 2 秒），间隔放 400ms；局域网 150ms
-  unsigned long interval = cfg.backend.startsWith("https") ? 400 : SYNC_INTERVAL_MS;
-  if (now - lastTry < interval + backoff) return false;
-  lastTry = now;
-
-  String url = cfg.backend + "/device/sync?mac=" + WiFi.macAddress() +
-               "&fw=" + FW_VERSION + "&rev=" + String(app.rev) +
-               "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
-               "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
-               "&rd=" + String(app.renderMs) + "&sd=" + String(app.syncMs) +
-               "&ra=" + String(millis() - app.lastRenderMs) +
-               "&rssi=" + String(WiFi.RSSI());
-
-  // 走常连接（见 KaClient）：同一个 socket 反复用，握手几分钟才做一次
-  unsigned long t0 = millis();
-  String body;
-  int code = kaGet(url, body);
-  if (code != 200) {
-    app.online = false;
-    backoff = (backoff == 0) ? 300 : min(backoff * 2, 1500UL);
-    if (!failSince) failSince = millis();
-
-    // 这里原来做的是"连续 3 次失败就 WiFi.disconnect()+reconnect()"。
-    // 实测反而更糟：L2 本来是好的，硬拉一次之后下一次 mbedTLS 握手会无界阻塞，
-    // 主循环卡死 45 秒被看门狗重启 —— 现场看到的就是"离线三分钟"。
-    //
-    // 现在的策略：
-    //   链路真的断了  → 才去 re-associate（此时拉是必要的）
-    //   链路正常但 HTTP 一直失败 → 不碰 WiFi，攒够 60 秒直接整机重启（重启 8 秒即恢复）
-    // 链路断开时只在每 10 秒拉一次；之前每个循环都 reconnect()，
-    // 无线电一直处于"正在关联"状态，永远好不了，也轮不到下面的重启兜底。
-    if (WiFi.status() != WL_CONNECTED) {
-      static unsigned long lastWiFiTry = 0;
-      if (millis() - lastWiFiTry > 10000UL) {
-        lastWiFiTry = millis();
-        LOGLN("[net] 链路断开，重新关联");
-        WiFi.reconnect();
-      }
-    }
-
-    // 兜底：不管 WiFi 状态如何，只要超过 60 秒没有一次成功，整机重启。
-    // 重启到联网约 8 秒，比让用户干等几分钟强得多。
-    unsigned long sinceOk = millis() - (app.lastOkMs ? app.lastOkMs : 0);
-    if (sinceOk > 60000UL) {
-      LOGLN("[net] 60s 无成功同步，重启");
-      delay(100);
-      esp_restart();
-    }
-    return false;
-  }
-
-  app.online = true;
-  app.lastOkMs = now;
-  app.syncMs = millis() - t0;
-  backoff = 0;
-  if (failSince) { g_stallMs = millis() - failSince; failSince = 0; }
-  if (millis() - t0 > 300) {
-    LOGF("[sync] 慢 %lums / %u B\n", millis() - t0, (unsigned)body.length());
-  }
-
-  return applySyncBody(body);
+inline String syncUrl(const char *endpoint) {
+  AppGuard lk;
+  return cfg.backend + endpoint + "?mac=" + WiFi.macAddress() +
+         "&cap=ack1&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +
+         "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
+         "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
+         "&rd=" + String(app.renderMs) + "&sd=" + String(app.syncMs) +
+         "&ra=" + String(millis() - app.lastRenderMs) + "&rssi=" + String(WiFi.RSSI());
 }
 
-// ---------------- 长轮询 ----------------
-// 挂住一个请求最多 25 秒，服务端 rev 一变立刻回；期间连接一直活跃，
-// 不会被 CDN 当空闲连接掐掉，TLS 握手整场只做一次。
-#ifndef LONG_POLL_SEC
-#define LONG_POLL_SEC 25
-#endif
-
-inline bool syncWait() {
-  if (WiFi.status() != WL_CONNECTED) { app.online = false; return false; }
-
-  String url = cfg.backend + "/device/wait?mac=" + WiFi.macAddress() +
-               "&fw=" + FW_VERSION + "&rev=" + String(app.rev) +
-               "&page=" + app.page + "&heap=" + String(ESP.getFreeHeap()) +
-               "&rc=" + String(app.renderCount) + "&rp=" + app.renderPage +
-               "&rd=" + String(app.renderMs) + "&sd=" + String(app.syncMs) +
-               "&ra=" + String(millis() - app.lastRenderMs) +
-               "&rssi=" + String(WiFi.RSSI()) + "&t=" + String(LONG_POLL_SEC);
-
+inline bool syncOnce() {
+  String body;
+  unsigned long t0 = millis();
+#if USE_LONG_POLL
   HTTPClient http;
   http.setConnectTimeout(6000);
-  http.setTimeout((LONG_POLL_SEC + 10) * 1000L);
-  if (!httpBeginEx(http, url, true)) { app.online = false; return false; }
-
-  unsigned long t0 = millis();
+  http.setTimeout(35000);
+  if (!httpBeginEx(http, syncUrl("/device/wait") + "&t=25", true)) return false;
   int code = http.GET();
-  if (code != 200) {
-    http.end();
-    tlsClientLong().stop();      // 连接坏了就丢掉
-    app.online = false;
-    return false;
-  }
-  String body = http.getString();
-  http.end();                    // 保留 socket 给下一轮
+  if (code == 200) body = http.getString();
+  http.end();
+  if (code != 200) { tlsClientLong().stop(); return false; }
+#else
+  if (kaGet(syncUrl("/device/sync"), body) != 200) return false;
+#endif
+  AppGuard lk;
+  bool changed = false;
+  if (!applySyncBody(body, changed)) return false;
+  g_needRender |= changed || !app.online;
   app.online = true;
   app.lastOkMs = millis();
   app.syncMs = millis() - t0;
-
-  bool changed;
-  {
-    AppGuard lk;
-    changed = applySyncBody(body);
-  }
-  if (changed) g_needRender = true;
   return true;
 }
 
-// 网络任务：只做长轮询，不画屏
 inline void netTask(void *) {
-  uint8_t fails = 0;
-  delay(800);
+  unsigned long lastAssociation = 0, failedAt = 0, backoff = 0;
   for (;;) {
-    if (WiFi.status() != WL_CONNECTED) {
-      app.online = false;
-      delay(1000);
-      continue;
-    }
-    if (syncWait()) {
-      fails = 0;
-      continue;
-    }
-    fails++;
-    delay(fails > 3 ? 3000 : 1000);
-    if (fails >= 8) {            // 约 1 分钟都没成功：重连 WiFi，清 DNS 与会话
-      fails = 0;
-      LOGLN("[net] 长轮询连续失败，重连 WiFi");
-      WiFi.disconnect();
-      delay(200);
+    if (g_portalActive || g_updating) { delay(100); continue; }
+    bool connected = WiFi.status() == WL_CONNECTED;
+    if (!connected && millis() - lastAssociation >= 10000UL) {
+      lastAssociation = millis();
+      kaClose();
       WiFi.reconnect();
     }
+    if (connected && syncOnce()) {
+      if (failedAt) {
+        AppGuard lk;
+        g_stallMs = millis() - failedAt;
+        failedAt = 0;
+      }
+      backoff = 0;
+      if (syncMarket()) { AppGuard lk; g_needRender = true; }
+    } else {
+      AppGuard lk;
+      g_needRender |= app.online;
+      app.online = false;
+      if (!failedAt) failedAt = millis();
+      backoff = backoff ? min(backoff * 2, 3000UL) : 300;
+    }
+#if USE_LONG_POLL
+    delay(backoff ? backoff : 5);
+#else
+    unsigned long interval;
+    { AppGuard lk; interval = cfg.backend.startsWith("https://") ? 400 : SYNC_INTERVAL_MS; }
+    delay(backoff + interval);
+#endif
   }
 }
 
-// ---------------- OTA ----------------
-// 从服务器下载整包固件写进另一个 app 分区，成功后重启由 bootloader 切过去。
-// 失败不影响当前分区，设备继续用旧固件。
-inline int otaRun(const String &url, size_t total, void (*progress)(int) = nullptr) {
-  if (WiFi.status() != WL_CONNECTED) return 9;
-  if (total == 0) return 3;
-  if (!Update.begin(total)) return 4;
+// OTA sync commands can arrive over LAN HTTP. Release authorization always
+// comes from a separately verified HTTPS manifest on the compiled origin.
+struct FirmwareRelease {
+  String url, digest, version;
+  size_t size;
+};
 
-  // 2) 分块下载：每块一条独立连接，断了重试，块内断点续写
-  const size_t CHUNK = 64 * 1024;   // 隧道单连接常只传 60-80KB 就断，块要小
+inline bool parseRelease(const String &spec, FirmwareRelease &r) {
+  int a = spec.indexOf('#'), b = spec.indexOf('#', a + 1), c = spec.indexOf('#', b + 1);
+  if (a < 1 || b <= a + 1 || c != b + 65) return false;
+  r.url = spec.substring(0, a);
+  r.digest = spec.substring(b + 1, c);
+  r.version = spec.substring(c + 1);
+  if (!device_policy::releaseTarget(OTA_ORIGIN, r.url.c_str(), r.digest.c_str(),
+                                    r.version.c_str(), FW_VERSION)) return false;
+  String sizeText = spec.substring(a + 1, b);
+  if (sizeText.length() > 8) return false;
+  for (char v : sizeText) if (!isdigit((unsigned char)v)) return false;
+  r.size = sizeText.toInt();
+  return r.size > 0 && r.size <= ESP.getFreeSketchSpace();
+}
+
+inline bool verifyManifest(const FirmwareRelease &r) {
+  WiFiClientSecure &c = tlsClientEvent();
+  c.stop();
+  HTTPClient http;
+  http.setTimeout(8000);
+  http.setConnectTimeout(6000);
+  if (!http.begin(c, OTA_ORIGIN "/firmware/manifest.json")) return false;
+  StaticJsonDocument<1024> manifest;
+  bool ok = http.GET() == 200 && http.getSize() > 0 && http.getSize() <= 4096 &&
+            !deserializeJson(manifest, http.getStream()) &&
+            device_policy::releaseManifest(manifest.as<JsonObjectConst>(), r.version.c_str(), r.size,
+                                           r.digest.c_str(), r.url.c_str() + strlen(OTA_ORIGIN));
+  http.end();
+  c.stop();
+  return ok;
+}
+
+inline int otaRun(const FirmwareRelease &r, const String &id, void (*progress)(int)) {
+  if (!verifyManifest(r)) return 3;
+  if (!Update.begin(r.size)) return 4;
+  mbedtls_sha256_context hash;
+  mbedtls_sha256_init(&hash);
+  int rc = mbedtls_sha256_starts_ret(&hash, 0) ? 5 : 0;
   size_t done = 0;
   uint8_t buf[1024];
-  while (done < total) {
-    size_t end = done + CHUNK - 1;
-    if (end >= total) end = total - 1;
-    bool okChunk = false;
-    for (int attempt = 0; attempt < 8 && !okChunk; attempt++) {
+  while (done < r.size && !rc) {
+    size_t end = min(done + 65536, r.size) - 1;
+    for (int attempt = 0; attempt < 8 && done <= end && !rc; ++attempt) {
       if (attempt) delay(800);
-      WiFiClientSecure &c = tlsClientShort();
+      WiFiClientSecure &c = tlsClientEvent();
       c.stop();
-      c.setTimeout(20);
-      if (!TLS_VERIFY) c.setInsecure();
       HTTPClient http;
-      http.setConnectTimeout(8000);
-      http.setTimeout(25000);
-      String chunkUrl = url + "?r=" + String(done) + "-" + String(end);
-      if (!http.begin(c, chunkUrl)) { c.stop(); continue; }
-      int code = http.GET();
-      if (code != 206) { http.end(); c.stop(); continue; }
-      WiFiClient *st = http.getStreamPtr();
-      size_t want = end - done + 1, got = 0;
-      while (got < want) {
-        size_t room = want - got;
-        size_t n = st->readBytes(buf, room > sizeof(buf) ? sizeof(buf) : room);
-        if (n == 0) break;
-        if (Update.write(buf, n) != n) { Update.abort(); http.end(); c.stop(); return 5; }
-        got += n;
-        done += n;
-        if (progress && (got & 0x3FFF) < n) progress((int)(done * 100 / total));
+      http.setConnectTimeout(6000);
+      http.setTimeout(8000);
+      if (!http.begin(c, r.url + "?r=" + String(done) + "-" + String(end))) continue;
+      const char *headers[] = {"Content-Range"};
+      http.collectHeaders(headers, 1);
+      String range = "bytes " + String(done) + "-" + String(end) + "/" + String(r.size);
+      if (http.GET() == 206 && http.header("Content-Range") == range &&
+          http.getSize() == (int)(end - done + 1)) {
+        WiFiClient *stream = http.getStreamPtr();
+        while (done <= end) {
+          size_t n = stream->readBytes(buf, min(sizeof(buf), end - done + 1));
+          if (!n) break;
+          if (mbedtls_sha256_update_ret(&hash, buf, n) || Update.write(buf, n) != n) {
+            rc = 5;
+            break;
+          }
+          done += n;
+          if (progress && (done & 0x3fff) < n) progress(done * 100 / r.size);
+        }
       }
       http.end();
       c.stop();
-      okChunk = (got == want);
     }
-    if (!okChunk) { Update.abort(); return 6; }
-    if (progress) progress((int)(done * 100 / total));
+    if (done <= end && !rc) rc = 6;
   }
-
-  if (done != total) { Update.abort(); return 6; }
-  bool ok = Update.end() && Update.isFinished();
-  return ok ? 0 : 7;
+  uint8_t bytes[32];
+  if (!rc && mbedtls_sha256_finish_ret(&hash, bytes)) rc = 7;
+  mbedtls_sha256_free(&hash);
+  if (!rc) {
+    char hex[65];
+    for (size_t i = 0; i < sizeof(bytes); ++i) snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
+    if (r.digest != hex) rc = 7;
+  }
+  // Persist the expected boot before selecting the new partition. Only a boot
+  // actually running that version can acknowledge this particular command.
+  if (!rc && !saveCommandValue("otaBoot", r.version + "#" + id)) rc = 8;
+  if (!rc && (!Update.end() || !Update.isFinished())) rc = 8;
+  if (rc) Update.abort();
+  return rc;
 }
 
-inline void postEvent(const String& type, const String& page) {
-  if (WiFi.status() != WL_CONNECTED) return;
+inline bool postEvent(const String &type, const String &page) {
+  if (g_portalActive || WiFi.status() != WL_CONNECTED) return false;
   HTTPClient http;
-  if (!httpBegin(http, cfg.backend + "/device/event")) return;
+  http.setConnectTimeout(4000);
+  http.setTimeout(4000);
+  WiFiClient plain;
+  WiFiClientSecure &secure = tlsClientEvent(); // main task only
+  secure.stop();
+  String url = cfg.backend + "/device/event";
+  WiFiClient &client = url.startsWith("https://") ? static_cast<WiFiClient &>(secure) : plain;
+  if (!http.begin(client, url)) return false;
   http.addHeader("Content-Type", "application/json");
-  http.POST("{\"mac\":\"" + WiFi.macAddress() + "\",\"type\":\"" + type +
-            "\",\"page\":\"" + page + "\"}");
-  httpClose(http);
+  StaticJsonDocument<384> event;
+  event["mac"] = WiFi.macAddress();
+  event["type"] = type;
+  event["page"] = page;
+  event["fw"] = FW_VERSION;
+  if (type == "face_change") event["face"] = app.face;
+  String body;
+  serializeJson(event, body);
+  int status = http.POST(body);
+  http.end();
+  secure.stop();
+  return status >= 200 && status < 300;
 }
 
-// 设备本地时间（UTC + 后台下发的偏移）
 inline time_t localEpoch() { return time(nullptr) + app.tzOffset; }

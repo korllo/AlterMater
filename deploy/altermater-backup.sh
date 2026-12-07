@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
-# AlterMater 每日备份：应用目录 + 账号库 + 设备状态，保留 14 份
+# 定时器在独立单元运行，从服务进程读取实际使用的账号库配置。
 set -euo pipefail
-
-DEST=/var/backups/altermater
-KEEP=14
-mkdir -p "$DEST"
-
-ts=$(date +%F-%H%M)
-tar czf "$DEST/altermater-$ts.tgz" \
-  --exclude='__pycache__' --exclude='*.pyc' \
-  -C /opt altermater
-chmod 600 "$DEST/altermater-$ts.tgz"
-
-ls -1t "$DEST"/altermater-*.tgz | tail -n +$((KEEP + 1)) | xargs -r rm -f
-echo "[backup] $DEST/altermater-$ts.tgz ($(du -h "$DEST/altermater-$ts.tgz" | cut -f1))"
+pid=$(systemctl show --property MainPID --value altermater.service)
+[[ "$pid" =~ ^[1-9][0-9]*$ ]] || { echo '无法确定运行服务的数据库配置，备份中止' >&2; exit 1; }
+exec python3 "$(dirname "$0")/altermater_backup.py" backup --service-pid "$pid" "$@"

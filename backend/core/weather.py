@@ -178,40 +178,34 @@ def _intl(loc):
 
 
 def refresh(city_code=None):
-    loc = store.STATE["location"]
-    w = store.STATE["weather"]
+    with store.LOCK:
+        state = store.current()
+        original = dict(state["location"])
+    loc = dict(original)
 
     cc = (loc.get("cc") or "").upper()
     # 中国以外：走 Open-Meteo。中国天气网的 city code 对国外城市无意义
     if cc and cc != "CN":
         data = _intl(loc)
-        w.pop("city_code", None)
-        w["city"] = loc.get("city") or w.get("city")
-        w.update(data)
-        w["updated"] = int(time.time())
-        store.bump("weather")
-        return w
-
-    code = city_code or loc.get("city_code")
-    if not code:
-        code, official = geo.resolve_cn_city(loc.get("city"))
-        if code:
-            loc["city_code"] = code
-            loc["city"] = official or loc.get("city")
-
-    if not code:
-        raise RuntimeError("无法确定天气城市")
-
-    try:
-        data = _official(code)
-    except Exception as e:
-        print("[weather] 官方源失败，改用 itboy:", e)
-        data = _itboy(code)
-
-    w["city_code"] = code
-    w["city"] = loc.get("city") or w.get("city")
-    w.update(data)
-    w.update({"unit": "C"})
-    w["updated"] = int(time.time())
-    store.bump("weather")
-    return w
+    else:
+        code = city_code or loc.get("city_code")
+        if not code:
+            code, official = geo.resolve_cn_city(loc.get("city"))
+            if code:
+                loc.update(city_code=code, city=official or loc.get("city"))
+        if not code:
+            raise RuntimeError("无法确定天气城市")
+        try:
+            data = _official(code)
+        except Exception:
+            data = _itboy(code)
+        data.update(city_code=code, unit="C")
+    with store.LOCK:
+        if state["location"] == original:
+            state["location"].update(loc)
+            w = state["weather"]
+            if cc and cc != "CN":
+                w.pop("city_code", None)
+            w.update(data, city=loc.get("city") or w.get("city"), updated=int(time.time()))
+            store.bump("weather")
+        return dict(state["weather"])

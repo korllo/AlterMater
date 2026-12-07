@@ -7,6 +7,11 @@
 
 import json
 import os
+import re
+import uuid
+import math
+from pathlib import Path
+from contextvars import ContextVar
 import threading
 import time
 
@@ -27,13 +32,13 @@ def wait_change(rev, timeout):
     end = time.time() + max(0.5, timeout)
     with _COND:
         seq0 = _SEQ[0]
-        if STATE.get("rev") != rev:
+        if current().get("rev") != rev or current().get("cmd"):
             return True
         while time.time() < end:
-            if STATE.get("rev") != rev or _SEQ[0] != seq0:
+            if current().get("rev") != rev or _SEQ[0] != seq0:
                 return True
             _COND.wait(min(0.5, max(0.05, end - time.time())))
-        return STATE.get("rev") != rev
+        return current().get("rev") != rev
 
 
 def _notify():
@@ -90,28 +95,119 @@ def _merge(base, data):
     return out
 
 
-def load():
-    if os.path.exists(STATE_FILE):
+def load(path=None):
+    path = path or STATE_FILE
+    if os.path.exists(path):
         try:
-            with open(STATE_FILE, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return _merge(DEFAULT_STATE, json.load(f))
         except Exception as e:
             print("[warn] state.json 读取失败，用默认值:", e)
     return json.loads(json.dumps(DEFAULT_STATE))
 
 
-STATE = load()
+# A request holds its selected device across slow network calls without holding LOCK.
+_selected = ContextVar("device_mac", default="")
+_states = {}
+_primary = ""
+STATE = None
+
+
+def normalize_mac(mac):
+    mac = str(mac or "").strip().upper().replace("-", ":")
+    if not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
+        raise ValueError("无效的设备 MAC")
+    return mac
+
+
+def _path(mac):
+    if not mac or mac == _primary:
+        return Path(STATE_FILE)
+    return Path(STATE_FILE).parent / "device-states" / (mac.replace(":", "") + ".json")
+
+
+def configure(directory=None):
+    global STATE_FILE, EVENT_LOG, STATE, _primary
+    with LOCK:
+        root = Path(directory or BASE_DIR)
+        root.mkdir(parents=True, exist_ok=True)
+        STATE_FILE = str(root / "state.json")
+        EVENT_LOG = str(root / "events.log")
+        STATE = load()
+        _selected.set("")
+        _states.clear()
+        raw = STATE["device"].get("mac")
+        _primary = normalize_mac(raw) if raw else ""
+        if _primary:
+            _states[_primary] = STATE
+        for p in (root / "device-states").glob("*.json"):
+            if re.fullmatch(r"[0-9A-F]{12}", p.stem):
+                mac = ":".join(p.stem[i:i+2] for i in range(0,12,2))
+                if mac != _primary:
+                    _states[mac] = load(p)
+        # Legacy string commands could already have run; keep a record instead
+        # of reissuing an unconfirmed reboot or update after migration.
+        for mac, state in [("", STATE), *[(k,v) for k,v in _states.items() if v is not STATE]]:
+            old = [c for c in state.get("cmd", []) if isinstance(c, str)]
+            if old:
+                state.setdefault("legacy_unconfirmed", []).extend(old)
+                state["cmd"] = [c for c in state["cmd"] if isinstance(c, dict)]
+                _selected.set(mac)
+                save()
+        _selected.set("")
+
+
+def select_device(mac=None):
+    global _primary
+    if not mac:
+        _selected.set("")
+        return
+    mac = normalize_mac(mac)
+    with LOCK:
+        if mac not in _states:
+            if not _primary:
+                _primary = mac
+                state = STATE
+            else:
+                state = _merge(DEFAULT_STATE, {})
+            state["device"]["mac"] = mac
+            _states[mac] = state
+            _selected.set(mac)
+            save()
+        _selected.set(mac)
+
+
+def current():
+    return _states.get(_selected.get(), STATE)
+
+
+def for_device(mac):
+    return _states[mac]
+
+
+def device_ids():
+    with LOCK:
+        return list(_states)
 
 
 def save():
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(STATE, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, STATE_FILE)
+    with LOCK:
+        path = _path(_selected.get())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(current(), f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+
+
+def enqueue(command):
+    item = {"id": str(uuid.uuid4()), "command": command}
+    current()["cmd"].append(item)
+    return item["id"]
 
 
 def bump(reason=""):
-    STATE["rev"] += 1
+    current()["rev"] += 1
     save()
     _notify()
     if reason:
@@ -121,6 +217,8 @@ def bump(reason=""):
 def log_event(evt):
     evt = dict(evt)
     evt.setdefault("ts", int(time.time()))
+    if _selected.get():
+        evt.setdefault("mac", _selected.get())
     try:
         with open(EVENT_LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps(evt, ensure_ascii=False) + "\n")
@@ -134,7 +232,7 @@ def now_ts():
 
 def local_struct(ts=None):
     ts = time.time() if ts is None else ts
-    return time.gmtime(ts + STATE["location"].get("utc_offset", 0))
+    return time.gmtime(ts + current()["location"].get("utc_offset", 0))
 
 
 def local_stamp(ts=None):
@@ -146,35 +244,35 @@ def local_stamp(ts=None):
 def tick_timers():
     now = time.time()
     dirty = False
-    for t in STATE["timers"]:
+    for t in current()["timers"]:
         if t.get("running") and t.get("started_at"):
             left = t.get("remain_sec", 0) - (now - t["started_at"])
             if left <= 0:
-                t["remain_sec"] = 0
+                t["remain_sec"] = t["live_remain"] = 0
                 t["running"] = False
                 t.pop("started_at", None)
                 dirty = True
                 log_event({"type": "timer_done", "id": t.get("id"), "label": t.get("label")})
             else:
-                t["live_remain"] = int(left)
+                t["live_remain"] = math.ceil(left)
         else:
             t["live_remain"] = t.get("remain_sec", 0)
     if dirty:
-        STATE["rev"] += 1
+        current()["rev"] += 1
         save()
     return dirty
 
 
 def check_alarms():
     """每分钟检查一次。命中则置 alarm_active 并下发蜂鸣。"""
-    if STATE.get("alarm_active"):
+    if current().get("alarm_active"):
         return False
     t = local_struct()
     hhmm = "%02d:%02d" % (t.tm_hour, t.tm_min)
     weekday = t.tm_wday          # 0 = 周一
     today = local_stamp()
     fired = False
-    for a in STATE["alarms"]:
+    for a in current()["alarms"]:
         if not a.get("enabled"):
             continue
         if a.get("time") != hhmm:
@@ -185,13 +283,13 @@ def check_alarms():
         if a.get("last_fire") == today:
             continue
         a["last_fire"] = today
-        STATE["alarm_active"] = {"label": a.get("label") or "", "time": hhmm, "ts": now_ts()}
-        STATE["cmd"].append("BEEP:once")
+        current()["alarm_active"] = {"label": a.get("label") or "", "time": hhmm, "ts": now_ts()}
+        enqueue("BEEP:once")
         log_event({"type": "alarm", "time": hhmm, "label": a.get("label")})
         fired = True
         break
     if fired:
-        STATE["rev"] += 1
+        current()["rev"] += 1
         save()
     return fired
 
@@ -213,62 +311,69 @@ def _thin(arr, limit):
 
 def market_payload(rev=None):
     """行情单独下发：只在设备停在行情页时拉，不拖慢页面切换。"""
-    mrev = STATE.get("market_rev", 0)
+    mrev = current().get("market_rev", 0)
     if rev is not None and str(rev) == str(mrev):
         return {"rev": mrev, "changed": False}
 
-    mk = STATE.get("market") or {}
+    mk = current().get("market") or {}
     syms = []
     for x in mk.get("symbols", []):
         d = {k: x.get(k) for k in MK_KEYS if k in x}
         d["series"] = _thin(x.get("series") or [], 60)
         syms.append(d)
-    return {"rev": mrev, "changed": True, "range": STATE.get("market_range", "1D"),
+    return {"rev": mrev, "changed": True, "range": current().get("market_range", "1D"),
             "updated": mk.get("updated", 0), "symbols": syms}
 
 
 def bump_market():
     """只推进市场版本号：不写盘、不触发整屏重绘。"""
-    STATE["market_rev"] = STATE.get("market_rev", 0) + 1
+    current()["market_rev"] = current().get("market_rev", 0) + 1
     _notify()
 
 
-def snapshot(rev=None, locale_payload=None):
+def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
     """设备同步载荷。rev 未变时只回 changed=false，省流量也省重绘。"""
     tick_timers()
     # 有排队命令就必须发整包：否则 rev 相同会被 early-return 掉，命令永远送不出去
-    pending = list(STATE.get("cmd") or [])
-    if rev is not None and str(rev) == str(STATE["rev"]) and not pending:
-        return {"rev": STATE["rev"], "changed": False, "server_time": now_ts()}
+    queue = current()["cmd"]
+    if acknowledged and queue and ack and ack == queue[0]["id"]:
+        queue.pop(0)
+        save()
+    # Legacy clients cannot acknowledge delivery. Send one command per poll.
+    pending = queue[:1]
+    if pending and not acknowledged and pending[0]["command"].startswith("OTA:"):
+        pending = []
+    if rev is not None and str(rev) == str(current()["rev"]) and not pending:
+        return {"rev": current()["rev"], "changed": False, "server_time": now_ts()}
 
     t = local_struct()
     payload = {
-        "rev": STATE["rev"],
+        "rev": current()["rev"],
         "changed": True,
         "server_time": now_ts(),
         "local": {
             "year": t.tm_year, "month": t.tm_mon, "day": t.tm_mday,
             "hour": t.tm_hour, "minute": t.tm_min, "second": t.tm_sec,
             "weekday": t.tm_wday,
-            "utc_offset": STATE["location"].get("utc_offset", 0),
+            "utc_offset": current()["location"].get("utc_offset", 0),
             "date": "%04d-%02d-%02d" % (t.tm_year, t.tm_mon, t.tm_mday),
         },
-        "locale": STATE["locale"],
-        "time_format": STATE.get("time_format", "24h"),
-        "face": STATE.get("face", "flip"),
-        "location": STATE["location"],
-        "agent": STATE["agent"],
-        "pages": STATE["pages"],
-        "settings": STATE["settings"],
-        "weather": STATE["weather"],
-        "todos": STATE["todos"],
-        "timers": STATE["timers"],
-        "market_rev": STATE.get("market_rev", 0),
-        "market_range": STATE.get("market_range", "1D"),
-        "alarm": STATE.get("alarm_active"),
-        "alert": STATE.get("alert"),
-        "chime": STATE.get("chime") or {"enabled": False, "volume": 60, "preset": "westminster"},
-        "cmd": list(STATE.get("cmd") or []),
+        "locale": current()["locale"],
+        "time_format": current().get("time_format", "24h"),
+        "face": current().get("face", "flip"),
+        "location": current()["location"],
+        "agent": current()["agent"],
+        "pages": current()["pages"],
+        "settings": current()["settings"],
+        "weather": current()["weather"],
+        "todos": current()["todos"],
+        "timers": current()["timers"],
+        "market_rev": current().get("market_rev", 0),
+        "market_range": current().get("market_range", "1D"),
+        "alarm": current().get("alarm_active"),
+        "alert": current().get("alert"),
+        "chime": current().get("chime") or {"enabled": False, "volume": 60, "preset": "westminster"},
+        "cmd": [item["command"] for item in pending],
     }
     if locale_payload is not None:
         payload["i18n"] = locale_payload
@@ -277,7 +382,12 @@ def snapshot(rev=None, locale_payload=None):
     payload["calendar"] = calendar_grid(t)
 
     # 指令已随本次载荷下发，清空队列（不删 key，避免别处 append 抛 KeyError）
-    STATE["cmd"] = []
+    if pending:
+        if acknowledged:
+            payload["cmd_id"] = pending[0]["id"]
+        else:
+            queue.pop(0)
+            save()
     return payload
 
 
@@ -299,3 +409,7 @@ def calendar_grid(t):
         "year": t.tm_year, "month": t.tm_mon, "today": t.tm_mday,
         "rows": rows,
     }
+
+
+# Startup selects the runtime directory before requests or workers can write.
+STATE = load()

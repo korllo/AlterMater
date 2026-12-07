@@ -24,9 +24,6 @@ import time
 import urllib.parse
 import urllib.request
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE_PATH = os.path.join(os.path.dirname(HERE), "market_cache.json")
-
 YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/"
 YAHOO_SEARCH = "https://query2.finance.yahoo.com/v1/finance/search"
 COINBASE = "https://api.exchange.coinbase.com/products/%s/candles"
@@ -290,14 +287,7 @@ def fetch(symbol, rng="1D"):
 
 # ---------------------------------------------------------------- 对外
 
-_WATCH = []
-_STATE = {"symbols": [], "updated": 0, "range": "1D", "ok": 0, "failed": 0}
-_RANGE = "1D"
-
-
-def set_watchlist(items):
-    """items: [{"id": "AAPL", "name": "Apple"}, ...]"""
-    global _WATCH
+def normalize_watchlist(items):
     out = []
     for it in items[:5]:
         sid = str(it.get("id") or "").strip().upper()
@@ -305,57 +295,18 @@ def set_watchlist(items):
             continue
         out.append({"id": sid, "name": it.get("name") or sid,
                     "kind": it.get("kind") or "equity"})
-    _WATCH = out
-    refresh(force=True)
-    return _WATCH
+    return out
 
 
-def watchlist():
-    return list(_WATCH)
-
-
-def set_range(rng):
-    global _RANGE
-    if rng in RANGES:
-        _RANGE = rng
-        refresh(force=True)
-    return _RANGE
-
-
-def current_range():
-    return _RANGE
-
-
-def _load_cache():
-    try:
-        with open(CACHE_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def _save_cache(symbols):
-    try:
-        with open(CACHE_PATH, "w", encoding="utf-8") as f:
-            json.dump({s["id"]: s for s in symbols}, f)
-    except Exception:
-        pass
-
-
-def refresh(force=False):
-    """刷新自选行情。同一秒内多次调用只跑一次。"""
-    global _STATE
-    if not force and _STATE.get("updated") and time.time() - _STATE["updated"] < 3:
-        return _STATE
-    if not _WATCH:
-        _STATE = {"symbols": [], "updated": int(time.time()), "range": _RANGE,
-                  "ok": 0, "failed": 0}
-        return _STATE
-
-    cache = _load_cache()
+def refresh(watch, rng, previous=None):
+    """Fetch a snapshot for one device; only reuse prices from the same range."""
+    cache = {s["id"]: s for s in (previous or {}).get("symbols", [])
+             if (previous or {}).get("range") == rng}
+    if not watch:
+        return {"symbols": [], "updated": int(time.time()), "range": rng, "ok": 0, "failed": 0}
     got, failed = [], 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-        futs = {ex.submit(fetch, w["id"], _RANGE): w for w in _WATCH}
+        futs = {ex.submit(fetch, w["id"], rng): w for w in watch}
         for fu in concurrent.futures.as_completed(futs):
             w = futs[fu]
             try:
@@ -369,23 +320,16 @@ def refresh(force=False):
                 if old:
                     old = dict(old)
                     old["stale"] = True
-                    old["range"] = _RANGE
+                    old["range"] = rng
                     got.append(old)
                     print("[market] %s 失败，用缓存: %s" % (w["id"], e))
                 else:
                     print("[market] %s 失败: %s" % (w["id"], e))
 
-    order = {w["id"]: i for i, w in enumerate(_WATCH)}
+    order = {w["id"]: i for i, w in enumerate(watch)}
     got.sort(key=lambda x: order.get(x["id"], 99))
-    _STATE = {"symbols": got, "updated": int(time.time()), "range": _RANGE,
-              "ok": len(got) - failed, "failed": failed}
-    if got:
-        _save_cache(got)
-    return _STATE
-
-
-def snapshot():
-    return _STATE
+    return {"symbols": got, "updated": int(time.time()), "range": rng,
+            "ok": sum(not s.get("stale") for s in got), "failed": failed}
 
 
 def search_stock(kw):

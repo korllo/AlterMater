@@ -18,7 +18,11 @@
 <script src="/assets/preview.js"></script>
 <script>
 (async function () {
-  const st = await (await fetch("/api/v1/admin/state")).json();
+  const devices = await (await fetch("/api/v1/mch/device-options")).json();
+  const requested = new URLSearchParams(location.search).get("mac");
+  const target = devices.items.find((d) => d.mac === requested) || devices.items[0];
+  if (!target) { document.getElementById("grid").textContent = "等待设备首次连接"; return; }
+  const st = await (await fetch("/api/v1/admin/state?mac=" + encodeURIComponent(target.mac))).json();
   const i18n = await (await fetch("/api/v1/i18n?locale=" + st.locale)).json();
   const faces = st.faces || [];
   const grid = document.getElementById("grid");

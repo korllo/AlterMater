@@ -29,17 +29,49 @@ def current(headers):
     return D.account_by_token(auth.session_token(headers))
 
 
-def is_admin(headers):
-    a = current(headers)
-    return a if a and a.get("role") in ("owner", "support", "viewer") else None
+MERCHANT_READ = {
+    "support": {"overview", "accounts", "devices", "sessions", "feedback"},
+    "viewer": {"overview", "accounts", "devices", "sessions", "feedback", "usage"},
+}
+CUSTOMER_CONTROLS = {
+    "page", "face", "patch", "todos", "timer", "alarm", "locale", "timezone",
+    "location", "geo/detect", "weather/refresh", "chime", "alert/refresh",
+    "market/watchlist", "market/range", "command",
+}
+
+
+def merchant_allowed(role, method, endpoint):
+    if role == "owner":
+        return True
+    if method == "GET":
+        if endpoint.startswith("accounts/") and endpoint[9:].isdigit():
+            endpoint = "accounts"
+        return endpoint in MERCHANT_READ.get(role, ())
+    return role == "support" and endpoint == "feedback/update"
+
+
+def device_allowed(role, method, endpoint, body):
+    if role == "owner":
+        return True
+    if method == "GET":
+        return role in ("customer", "support", "viewer") and endpoint == "state"
+    if role != "customer" or endpoint not in CUSTOMER_CONTROLS:
+        return False
+    if endpoint == "command":
+        return body.get("cmd") in ("REBOOT", "SELFTEST")
+    return True
 
 
 def handle_get(path, qs, headers):
     p = path.rstrip("/")
     if p == "/api/v1/auth/me":
         a = current(headers)
+        role = "owner" if D.DEMO else (a or {}).get("role")
         return {"ok": True, "authed": bool(a), "account": _public(a),
                 "is_admin": bool(a and a.get("role") in ("owner", "support", "viewer")),
+                "merchant_views": [view for view in ("overview", "accounts", "devices", "sessions", "usage",
+                                                     "feedback", "audit", "settings")
+                                   if merchant_allowed(role, "GET", "meta" if view == "settings" else view)],
                 "need_setup": not D.has_admin(), "demo": D.DEMO,
                 "mail": mailer.configured()}, 200
     return {"ok": False, "error": "unknown endpoint"}, 404

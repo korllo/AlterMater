@@ -1,73 +1,109 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""把 SQLite 数据搬到 PostgreSQL。
-
-用法（在服务器上，用应用自己的 venv）：
-  ALTERMATER_DB=postgres ALTERMATER_PG_*=/... /opt/altermater/venv/bin/python tools/migrate_to_pg.py
-幂等：目标表已有同 id 行会跳过；跑完会校正自增序列。
-"""
-
+"""Copy a frozen SQLite snapshot into PostgreSQL, or verify a previous copy."""
+from contextlib import closing
 import os
+from pathlib import Path
 import sqlite3
 import sys
 
-SRC = os.environ.get("ALTERMATER_SQLITE", "/opt/altermater/data/app.db")
+SOURCE = Path(os.environ.get("ALTERMATER_SQLITE", "/opt/altermater/data/app.db"))
 APP = os.environ.get("ALTERMATER_APP", "/opt/altermater")
-
 sys.path.insert(0, APP)
 os.environ["ALTERMATER_DB"] = "postgres"
 
-import app_db  # noqa: E402
+import app_db
+import pg8000.dbapi
+import pgwrap
+import verify
 
-TABLES = ["accounts", "devices", "sessions", "usage_daily", "feedback", "audit", "email_codes"]
+TABLES = ("accounts", "devices", "sessions", "usage_daily", "feedback", "audit", "email_codes")
+
+
+def ident(column):
+    return '"' + column.replace('"', '""') + '"'
+
+
+def migrate(src, cur):
+    report = []
+    cur.execute("LOCK TABLE " + ", ".join(TABLES) + " IN SHARE ROW EXCLUSIVE MODE")
+    tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    missing = set(TABLES[:-1]) - tables
+    unexpected = tables - set(TABLES) - {"sqlite_sequence"}
+    if missing or unexpected:
+        raise ValueError(f"unexpected source schema: missing={sorted(missing)}, extra={sorted(unexpected)}")
+    for name in TABLES:
+        cur.execute(f"SELECT COUNT(*) FROM {name}")
+        before = cur.fetchone()[0]
+        if name not in tables:  # email_codes is created on first use.
+            if before:
+                raise ValueError(f"{name}: source absent, target has {before} rows")
+            continue
+        schema = list(src.execute(f"PRAGMA table_info({name})"))
+        columns = ", ".join(ident(r[1]) for r in schema)
+        keys = sorted((r[5], i) for i, r in enumerate(schema) if r[5])
+        if not keys:
+            raise ValueError(f"{name}: source has no primary key")
+        predicate = " AND ".join(f"{ident(schema[i][1])}=%s" for _, i in keys)
+        placeholders = ", ".join(["%s"] * len(schema))
+        insert = (f"INSERT INTO {name} ({columns}) VALUES ({placeholders}) "
+                  "ON CONFLICT DO NOTHING RETURNING 1")
+        added = total = 0
+        for row in src.execute(f"SELECT {columns} FROM {name}"):
+            total += 1
+            cur.execute(insert, row)
+            if cur.fetchone() is not None:
+                added += 1
+            else:
+                cur.execute(f"SELECT {columns} FROM {name} WHERE {predicate}",
+                            tuple(row[i] for _, i in keys))
+                previous = cur.fetchone()
+                if previous is None or tuple(previous) != row:
+                    raise ValueError(f"{name}: unique key conflict with different target data (row {total})")
+        cur.execute(f"SELECT COUNT(*) FROM {name}")
+        after = cur.fetchone()[0]
+        if before + added != after or total != after:
+            raise ValueError(f"{name}: source={total}, target={after}, inserted={added}")
+
+        if any(r[1] == "id" for r in schema):
+            cur.execute("SELECT pg_get_serial_sequence(%s, 'id')", (name,))
+            sequence = cur.fetchone()[0]
+            if not sequence:
+                raise ValueError(f"{name}: target id has no sequence")
+            cur.execute(f"SELECT last_value, is_called FROM {sequence}")
+            last, called = cur.fetchone()
+            cur.execute(f"SELECT COALESCE(MAX(id),0) FROM {name}")
+            high = cur.fetchone()[0]
+            if "sqlite_sequence" in tables:
+                prior = src.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (name,)).fetchone()
+                if prior:
+                    high = max(high, prior[0])
+            if last + int(called) <= high:
+                # ALTER SEQUENCE RESTART rolls back with the imported rows.
+                cur.execute(f"ALTER SEQUENCE {sequence} RESTART WITH {high + 1}")
+        report.append((name, total, added))
+    return report
 
 
 def main():
-    conn = app_db.db()          # 触发建表
-    try:
-        import verify
-        verify._ensure()        # email_codes 是懒建的，先确保存在
-    except Exception as e:
-        print("email_codes 建表跳过:", e)
-    src = sqlite3.connect(SRC)
-    src.row_factory = sqlite3.Row
-
-    for t in TABLES:
-        try:
-            cols = [r[1] for r in src.execute("PRAGMA table_info(%s)" % t)]
-            if not cols:
-                print("%-12s 源库无此表，跳过" % t)
-                continue
-            rows = src.execute("SELECT * FROM %s" % t).fetchall()
-            ins = 0
-            for r in rows:
-                sql = "INSERT INTO %s(%s) VALUES(%s) ON CONFLICT DO NOTHING" % (
-                    t, ",".join(cols), ",".join(["?"] * len(cols)))
-                conn.execute(sql, tuple(r[i] for i in range(len(cols))))
-                ins += 1
-            conn.commit()
-            # 校正序列，避免新插入撞主键
-            if "id" in cols:
-                conn.execute(
-                    "SELECT setval(pg_get_serial_sequence('%s','id'), "
-                    "COALESCE((SELECT MAX(id) FROM %s), 1))" % (t, t))
-                conn.commit()
-            print("%-12s 源 %3d 行，已写入 %d" % (t, len(rows), ins))
-        except Exception as e:
-            conn.rollback()
-            print("%-12s 失败：%s: %s" % (t, type(e).__name__, e))
-
-    print("\n=== 校验（源 / 目标） ===")
-    for t in TABLES:
-        try:
-            a = src.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0]
-            b = conn.execute("SELECT COUNT(*) AS n FROM %s" % t).fetchone()["n"]
-        except Exception as e:
-            print("%-12s 跳过（%s）" % (t, type(e).__name__))
-            continue
-        flag = "OK " if a == b else "差异"
-        print("%-12s %3d / %3d  %s" % (t, a, b, flag))
+    with closing(sqlite3.connect(SOURCE.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as src:
+        src.execute("BEGIN")
+        app_db.db()     # Apply the same schema upgrades as application startup.
+        verify._ensure()
+        with closing(pg8000.dbapi.connect(**pgwrap.cfg())) as target:
+            try:
+                with closing(target.cursor()) as cur:
+                    report = migrate(src, cur)
+                target.commit()
+            except Exception:
+                target.rollback()
+                raise
+    for table, total, added in report:
+        print(f"{table}: source={total} target={total} inserted={added} identical={total - added}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        print(f"Migration failed: {error}", file=sys.stderr)
+        sys.exit(1)

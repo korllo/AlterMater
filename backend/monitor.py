@@ -52,22 +52,20 @@ def check_once():
     now = time.time()
     found = []
 
-    row = D.one("SELECT mac,name,fw,last_seen FROM devices ORDER BY last_seen DESC LIMIT 1")
-    if row:
+    for row in D.q("SELECT mac,name,fw,last_seen FROM devices WHERE last_seen>0"):
         gap = now - (row["last_seen"] or 0)
         if gap > DEVICE_OFFLINE_SEC:
             found.append({
-                "kind": "device", "level": "error", "title": "设备离线",
+                "kind": "device:" + row["mac"], "level": "error", "title": "设备离线",
                 "detail": "最后心跳 %d 分钟前（%s / %s）" % (gap // 60, row["mac"], row["fw"] or "-"),
             })
 
-    m = store.STATE.get("market") or {}
-    upd = m.get("updated") or 0
-    if upd and now - upd > MARKET_STALE_SEC:
-        found.append({
-            "kind": "market", "level": "warn", "title": "行情断流",
-            "detail": "已 %d 分钟没有新报价，检查出口代理" % ((now - upd) // 60),
-        })
+    with store.LOCK:
+        markets = [(mac, store.for_device(mac)["market"].get("updated")) for mac in store.device_ids()]
+    for mac, updated in markets:
+        if updated and now - updated > MARKET_STALE_SEC:
+            found.append({"kind": "market:" + mac, "level": "warn", "title": "行情断流",
+                          "detail": "%s 已 %d 分钟没有新报价" % (mac, (now - updated) // 60)})
 
     try:
         du = shutil.disk_usage("/opt")

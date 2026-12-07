@@ -78,7 +78,7 @@
 
     <div class="side-foot">
       <div class="side-who" id="whoami" hidden></div>
-      <div class="side-status"><span class="dot on" id="devDot"></span><span id="devText">设备在线</span></div>
+      <div class="side-status"><span class="dot" id="devDot"></span><span id="devText">加载中</span></div>
       <a class="side-link" href="#" id="logout" hidden>退出登录</a>
       <a class="side-link" href="/">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 6l-6 6 6 6"></path></svg>
@@ -97,6 +97,7 @@
           <p id="subtitle"></p>
         </div>
         <div class="topbar-actions">
+          <select id="targetDevice" class="select-inline" aria-label="选择设备" hidden></select>
           <select id="who" class="select-inline" title="演示用：切换登录身份"></select>
         </div>
       </header>

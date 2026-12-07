@@ -7,7 +7,7 @@
 | `tfx1\启动-演示.bat` | 演示 | `data/demo.db` | 免登录，自动灌 12 个账号 |
 | `tfx1\启动-正式.bat` | 正式 | `data/app.db` | 必须登录，空库开始 |
 
-两个库完全隔离，演示数据不会污染正式库。
+演示模式始终打开 data/demo.db，正式模式可按配置连接 PostgreSQL 或 data/app.db。
 
 ## 二、第一次启动（正式模式）
 
@@ -27,19 +27,15 @@
 /portal/ 才能看到预览与控制；其他账号一律 403
 ```
 
-运维查当前设备的绑定码：
-
-```bash
-curl -s http://127.0.0.1:8080/api/v1/device/bindcode
-```
+管理员登录商家后台，在「设备绑定」按设备标签上的 MAC 查找未绑定设备，点「查看绑定码」后将该码交给买家。买家登录后可在设备概览绑定，也可用「绑定另一台」增加设备。多台设备使用页面顶部选择器切换。
 
 ## 四、权限模型（已生效）
 
 | 范围 | 规则 |
 |---|---|
-| `/api/v1/mch/*` | 需 `role ∈ owner/support/viewer` 的会话，否则 401 |
+| `/api/v1/mch/*` | owner 可管理，support 可读账号及设备并处理工单，viewer 可读账号、设备、用量和工单。审计和系统设置仅 owner 可见 |
 | `/api/v1/portal/*` | 需登录，且只返回本人数据 |
-| 设备控制（page/face/patch/todos/timer/alarm/command） | 需登录 **且** 该账号持有这台设备，否则 403 |
+| 设备控制（page/face/patch/todos/timer/alarm/command） | 买家只能控制已绑定的目标设备，owner 可选择已登记设备，support 和 viewer 只读 |
 | 密码 | PBKDF2-SHA256，20 万次迭代，加盐；不存明文 |
 | 会话 | 32 字节随机 token，HttpOnly Cookie，30 天；可在「安全与登录」单独吊销 |
 

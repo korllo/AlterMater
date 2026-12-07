@@ -8,6 +8,7 @@
 """
 
 import argparse
+import copy
 import collections
 import json
 import socket
@@ -22,11 +23,15 @@ import api_auth
 import api_mch
 import api_portal
 import monitor
+import mailer
+import re
+import hashlib
 from core import alerts, geo, i18n, market, store, weather
 
 PORT = 8080
 STARTED = time.time()
-_last_touch = 0.0
+_last_touch = {}
+_peer_devices = {}
 _last_touch_err = 0.0
 _last_min = {}
 
@@ -66,76 +71,103 @@ def _lan_ip():
 
 
 FW_DIR = os.path.join(WEB_DIR, "firmware")
-_fw_cache = {"mtime": 0, "info": {}}
+_fw_cache = {}
+RELEASE_ORIGIN = os.environ.get("ALTERMATER_RELEASE_ORIGIN", "https://altermater.spotairpod.com").rstrip("/")
 
 
 def _firmware_manifest():
-    """当前可推送的固件信息。文件放在 web/firmware/tfx1.bin，旁边可放 version.txt。"""
-    path = os.path.join(FW_DIR, "tfx1.bin")
+    """Only advertise an immutable, verified release produced by the publisher."""
     try:
-        mt = os.path.getmtime(path)
-    except OSError:
-        return {"ok": False, "error": "no firmware"}
-    if _fw_cache["mtime"] != mt:
-        import hashlib
-        with open(path, "rb") as f:
-            data = f.read()
-        ver = ""
-        vp = os.path.join(FW_DIR, "version.txt")
-        if os.path.exists(vp):
-            with open(vp, "r", encoding="utf-8") as f:
-                ver = f.read().strip()
-        _fw_cache.update({"mtime": mt, "info": {
-            "ok": True,
-            "version": ver or "unknown",
-            "size": len(data),
-            "md5": hashlib.md5(data).hexdigest(),
-            "url": "/firmware/tfx1.bin",
-        }})
-    return _fw_cache["info"]
+        path = os.path.join(FW_DIR, "manifest.json")
+        with open(path, encoding="utf-8") as f:
+            m = json.load(f)
+        digest = m["sha256"]
+        if (not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or m["url"] != "/firmware/" + digest + ".bin"
+                or not re.fullmatch(r"tfx1-\d+\.\d+\.\d+", m["version"])):
+            raise ValueError("invalid manifest")
+        image = os.path.join(FW_DIR, digest + ".bin")
+        stat = os.stat(image)
+        if stat.st_size != m["size"] or not 0 < stat.st_size <= 0x330000:
+            raise ValueError("invalid release size")
+        key = (image, stat.st_mtime_ns, stat.st_size, m["version"])
+        if key not in _fw_cache:
+            with open(image, "rb") as f:
+                data = f.read()
+            versions = re.findall(rb"TFX1_RELEASE=(tfx1-\d+\.\d+\.\d+)\x00", data)
+            if versions != [m["version"].encode()] or hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError("release verification failed")
+            _fw_cache.clear()
+            _fw_cache[key] = True
+        return {"ok": True, "version": m["version"], "size": stat.st_size, "sha256": digest, "url": m["url"]}
+    except (OSError, KeyError, ValueError, TypeError):
+        return {"ok": False, "error": "没有经过校验的发布固件"}
 
 
 def _bootstrap():
-    s = store.STATE
-    if not s["todos"]:
-        s["todos"] = [
-            {"id": 1, "text": "确认屏幕与触摸引脚", "done": True},
-            {"id": 2, "text": "刷入自写固件", "done": False},
-        ]
-    if not s["alarms"]:
-        s["alarms"] = [
-            {"id": 1, "time": "08:30", "days": [0, 1, 2, 3, 4], "enabled": False, "label": "起床"},
-        ]
-    market.set_range(s.get("market_range", "1D"))
-    if s.get("market_symbols"):
-        market.set_watchlist(s["market_symbols"])
-    store.save()
+    # Only seed the initial demo. An empty list in an existing file is user data.
+    if not os.path.exists(store.STATE_FILE):
+        s = store.current()
+        if app_db.DEMO:
+            s["todos"] = [{"id": 1, "text": "确认屏幕与触摸引脚", "done": True},
+                          {"id": 2, "text": "刷入自写固件", "done": False}]
+            s["alarms"] = [{"id": 1, "time": "08:30", "days": list(range(5)),
+                            "enabled": False, "label": "起床"}]
+        store.save()
 
 
 def _geo_refresh(silent=True, force=False, ip=None):
-    loc = store.STATE["location"]
-    # 用户手动定过城市，就别被 IP 覆盖
-    if not force and loc.get("source") == "manual" and loc.get("lat"):
+    with LOCK:
+        original = dict(store.current()["location"])
+    if not force and original.get("source") == "manual" and original.get("lat"):
         return False, "manual override"
     info, err = geo.detect(ip)
-    with LOCK:
-        if info:
-            cur = store.STATE["location"]
-            cur.update(info)
-            store.bump("geo")
-            # 顺带用城市名更新天气城市（仅首次或有变化时）
-            store.save()
-            print("[geo] %s, %s (%s) %s" % (info.get("city"), info.get("country"),
-                                            info.get("tz_id"),
-                                            geo.offset_label(info.get("utc_offset", 0))))
-            try:
-                weather.refresh()
-            except Exception as e:
-                print("[weather] 自动刷新失败:", e)
-            return True, None
-        if not silent:
-            print("[geo] 识别失败:", err)
+    if not info:
         return False, err
+    with LOCK:
+        if store.current()["location"] != original:
+            return False, "location changed"
+        store.current()["location"].update(info)
+        store.bump("geo")
+    try:
+        weather.refresh()
+    except Exception as e:
+        print("[weather] 自动刷新失败:", e)
+    return True, None
+
+
+def _refresh_market():
+    with LOCK:
+        state = store.current()
+        watch, rng = list(state["market_symbols"]), state["market_range"]
+        old = state.get("market") or {}
+    snap = market.refresh(watch, rng, old)
+    with LOCK:
+        if watch == state["market_symbols"] and rng == state["market_range"]:
+            state["market"] = snap
+            if snap["symbols"] != old.get("symbols") or rng != old.get("range"):
+                store.bump_market()
+        return state["market"]
+
+
+def _fetch_alert():
+    with LOCK:
+        loc = store.current()["location"]
+        coords = (float(loc.get("lat") or 0), float(loc.get("lon") or 0))
+    lat, lon = coords
+    in_us = (24 <= lat <= 71.5 and -170 <= lon <= -66) or (18 <= lat <= 23 and -161 <= lon <= -154)
+    res = alerts.fetch(lat, lon) if in_us else {"ok": True, "items": [], "top": None}
+    if not res.get("ok"):
+        raise RuntimeError("NWS 暂时不可用")
+    brief = alerts.summarize(res)
+    with LOCK:
+        loc = store.current()["location"]
+        if coords != (float(loc.get("lat") or 0), float(loc.get("lon") or 0)):
+            return None
+        if brief != store.current()["alert"]:
+            store.current()["alert"] = brief
+            store.bump("alert")
+    return res
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -161,17 +193,67 @@ class Handler(BaseHTTPRequestHandler):
                 return v
         return peer
 
-    def _json(self, obj, code=200, cookies=None):
+    def _json(self, obj, code=200, cookies=None, allow=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
+        if allow:
+            self.send_header("Allow", allow)
         for c in (cookies or []):
             self.send_header("Set-Cookie", c)
         self.end_headers()
         self.wfile.write(body)
+
+    def _principal(self):
+        if app_db.DEMO:
+            return {"role": "owner", "email": "demo"}
+        acct = api_auth.current(self.headers)
+        if not acct:
+            self._json({"ok": False, "error": "请先登录"}, 401)
+        return acct
+
+    def _select_control_device(self, acct, qs):
+        requested = (qs.get("mac") or [None])[0]
+        account_id = acct["id"] if acct.get("role") == "customer" else None
+        rows = app_db.control_devices(account_id, requested)
+        if not rows:
+            self._json({"ok": False, "error": "未找到可操作的设备"}, 403)
+            return None
+        if len(rows) != 1:
+            self._json({"ok": False, "error": "请选择一台设备"}, 400)
+            return None
+        mac = rows[0]["mac"]
+        store.select_device(mac)
+        return mac
+
+    def _merchant(self, path, qs, body=None):
+        acct = self._principal()
+        if not acct:
+            return
+        endpoint = path[len("/api/v1/mch/"):]
+        if not api_auth.merchant_allowed(acct["role"], self.command, endpoint):
+            self._json({"ok": False, "error": "没有此操作的权限"}, 403)
+            return
+        if self.command == "POST":
+            if endpoint == "firmware/push" and not self._select_control_device(acct, qs):
+                return
+            obj, code = api_mch.handle_post(path, body, acct["email"])
+        else:
+            obj, code = api_mch.handle_get(path, qs, acct["role"])
+        self._json(obj, code)
+
+    def _authorize_control(self, path, qs, body=None):
+        acct = self._principal()
+        if not acct:
+            return False
+        endpoint = path[len("/api/v1/admin/"):]
+        if not api_auth.device_allowed(acct["role"], self.command, endpoint, body or {}):
+            self._json({"ok": False, "error": "没有此操作的权限"}, 403)
+            return False
+        return bool(self._select_control_device(acct, qs))
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -209,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
         full = os.path.normpath(os.path.join(WEB_DIR, rel))
         if os.path.isdir(full):
             full = os.path.join(full, "index.html")
-        if not full.startswith(WEB_DIR) or not os.path.isfile(full):
+        if os.path.commonpath([os.path.abspath(WEB_DIR), os.path.abspath(full)]) != os.path.abspath(WEB_DIR) or not os.path.isfile(full):
             self._not_found(path)
             return
         ext = os.path.splitext(full)[1].lower()
@@ -265,19 +347,18 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- 设备同步（拆成两步，长轮询要复用） ----------
     def _device_touch(self, qs):
         """登记心跳台账：谁在线、IP、信号、用量。调用方需持有 LOCK。"""
-        mac = (qs.get("mac") or [""])[0]
+        mac = store.current()["device"]["mac"]
         fw = (qs.get("fw") or [""])[0]
         if not mac:
             return mac, fw
-        store.STATE["device"].update({"mac": mac, "fw": fw, "last_seen": store.now_ts()})
-        global _last_touch
-        if time.time() - _last_touch > 20:
-            _last_touch = time.time()
+        store.current()["device"].update({"mac": mac, "fw": fw, "last_seen": store.now_ts()})
+        if time.time() - _last_touch.get(mac, 0) > 20:
             try:
                 _rssi = (qs.get("rssi") or [""])[0]
                 app_db.touch_device(
                     mac, fw, True, ip=self._client_ip(),
                     rssi=int(_rssi) if _rssi.lstrip("-").isdigit() else 0)
+                _last_touch[mac] = time.time()
             except Exception as e:
                 # 以前这里是 pass。写库悄悄失败会让后台一直显示"离线"，
                 # 而设备其实每 2 秒都在同步 —— 至少让它出声，30 秒一条。
@@ -299,27 +380,26 @@ class Handler(BaseHTTPRequestHandler):
         g = lambda k: (qs.get(k) or [""])[0]
         diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap") if g(k)}
         store.check_alarms()
-        payload = store.snapshot(rev, i18n.device_payload(store.STATE["locale"]))
-        # 命令是一次性的：交出去必须清空。
-        # 之前只塞不清，设备每次同步都会收到同一条，"试听"变成无限重播；
-        # 而且 payload 里永远有 cmd，changed 永远是 True，整包一直重发。
-        if payload.get("cmd"):
-            store.log_event({"type": "cmd_sent", "cmd": payload["cmd"][:4]})
-            store.STATE["cmd"] = []
+        acknowledged = g("cap") == "ack1"
+        store.current()["device"]["ack_commands"] = acknowledged
+        payload = store.snapshot(rev, i18n.device_payload(store.current()["locale"]),
+                                 acknowledged=acknowledged, ack=g("ack"))
+        if payload.get("cmd") and not acknowledged:
+            store.log_event({"type": "cmd_sent", "cmd": payload["cmd"]})
         if dev_page:
-            store.STATE["device"]["page"] = dev_page
+            store.current()["device"]["page"] = dev_page
         if diag:
-            store.STATE["device"]["diag"] = diag
+            store.current()["device"]["diag"] = diag
         if diag.get("rssi"):
-            store.STATE["device"]["rssi"] = int(diag["rssi"])
+            store.current()["device"]["rssi"] = int(diag["rssi"])
         SYNC_LOG.append({
             "t": time.time(), "mac": mac, "ip": self._client_ip(),
             "ua": (self.headers.get("User-Agent") or "")[:60],
             "rev_in": rev, "rev_srv": payload.get("rev"),
             "changed": bool(payload.get("changed")), "page": dev_page,
-            "server_page": store.STATE["pages"]["current"], "diag": diag,
+            "server_page": store.current()["pages"]["current"], "diag": diag,
         })
-        return payload
+        return copy.deepcopy(payload)
 
     def _device_sync(self, qs):
         """一次完整同步。调用方需持有 LOCK。"""
@@ -335,6 +415,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        store.select_device()
         try:
             self._do_get()
         except Exception as e:
@@ -345,9 +426,32 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _select_hardware(self, mac, allow_legacy_market=False):
+        with LOCK:
+            peer = self._client_ip()
+            if not mac and allow_legacy_market:
+                known = _peer_devices.get(peer, set())
+                if len(known) == 1:
+                    mac = next(iter(known))
+            try:
+                mac = store.normalize_mac(mac)
+            except ValueError:
+                self._json({"ok": False, "error": "需要设备 MAC"}, 400)
+                return False
+            store.select_device(mac)
+            if not allow_legacy_market:
+                _peer_devices.setdefault(peer, set()).add(mac)
+        return True
+
     def _do_get(self):
         parsed = urllib.parse.urlparse(self.path)
         path, qs = parsed.path, urllib.parse.parse_qs(parsed.query)
+        if path.startswith("/api/"):
+            path = path.rstrip("/")
+
+        if path in ("/api/v1/device/wait", "/api/v1/device/sync", "/api/v1/device/market"):
+            if not self._select_hardware((qs.get("mac") or [""])[0], path.endswith("/market")):
+                return
 
         if path.startswith("/api/v1/auth/"):
             obj, code = api_auth.handle_get(path, qs, self.headers)
@@ -355,16 +459,17 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/device/bindcode":
-            mac = (qs.get("mac") or [""])[0] or store.STATE["device"].get("mac", "")
-            self._json({"ok": True, "mac": mac, "bind": app_db.ensure_bind_code(mac)})
+            acct = self._principal()
+            if acct and acct["role"] != "owner":
+                self._json({"ok": False, "error": "需要管理员权限"}, 403)
+            elif acct:
+                mac = self._select_control_device(acct, qs)
+                if mac:
+                    self._json({"ok": True, "mac": mac, "bind": app_db.ensure_bind_code(mac)})
             return
 
         if path.startswith("/api/v1/mch/"):
-            if not app_db.DEMO and not api_auth.is_admin(self.headers):
-                self._json({"ok": False, "error": "请先登录管理后台"}, 401)
-                return
-            obj, code = api_mch.handle_get(path, qs)
-            self._json(obj, code)
+            self._merchant(path, qs)
             return
 
         if path == "/api/v1/portal/accounts":
@@ -373,8 +478,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         if path == "/api/v1/portal/bind":
-            r = api_auth.handle_post(path, body, self.headers)
-            self._json(r[0], r[1], r[2] if len(r) > 2 else None)
+            self._json({"ok": False, "error": "请使用 POST 绑定设备"}, 405, allow="POST")
             return
 
         if path.startswith("/api/v1/portal/"):
@@ -392,12 +496,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "service": "altermater", "version": "2.0",
                         "mode": "demo" if app_db.DEMO else "prod",
                         "uptime": int(time.time() - STARTED),
-                        "locale": store.STATE["locale"],
-                        "device_last_seen": store.STATE["device"].get("last_seen")})
+                        "locale": store.current()["locale"],
+                        "device_last_seen": store.current()["device"].get("last_seen")})
             return
 
         if path == "/api/v1/i18n":
-            loc = (qs.get("locale") or [store.STATE["locale"]])[0]
+            loc = (qs.get("locale") or [store.current()["locale"]])[0]
             self._json({
                 "locale": loc,
                 "locales": [{"id": k, "name": i18n.T[k]["name"]} for k in i18n.LOCALES],
@@ -408,11 +512,8 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
-        # 控制面：登录后才允许读；设备侧 /device/* 不走这里
-        if path.startswith("/api/v1/admin/"):
-            if not app_db.DEMO and not api_auth.current(self.headers):
-                self._json({"ok": False, "error": "请先登录"}, 401)
-                return
+        if path.startswith("/api/v1/admin/") and not self._authorize_control(path, qs):
+            return
 
         # 长轮询：请求挂住最多 28 秒，rev 一变立刻回；期间连接不空闲，Cloudflare 不会断
         if path == "/api/v1/device/wait":
@@ -433,24 +534,37 @@ class Handler(BaseHTTPRequestHandler):
             self._json(payload)
             return
 
-        with LOCK:
-            if path == "/api/v1/device/sync":
-                self._json(self._device_sync(qs))
-                return
+        if path == "/api/v1/admin/market/probe":
+            self._json({"ok": True, "probe": market.probe()})
+            return
 
-            if path == "/api/v1/device/market":
-                mrev = (qs.get("rev") or [None])[0]
-                self._json(store.market_payload(mrev))
-                return
+        if path == "/api/v1/admin/market/search":
+            q = (qs.get("q") or [""])[0]
+            self._json({"ok": True, "items": market.search_stock(q) if q else []})
+            return
+
+        if path == "/api/v1/device/sync":
+            with LOCK:
+                payload = self._device_sync(qs)
+            self._json(payload)
+            return
+        if path == "/api/v1/device/market":
+            with LOCK:
+                payload = store.market_payload((qs.get("rev") or [None])[0])
+            self._json(payload)
+            return
+
+        with LOCK:
 
             if path == "/api/v1/admin/debug/sync":
-                self._json({"ok": True, "log": list(SYNC_LOG)[-40:]})
+                mac = store.current()["device"]["mac"]
+                self._json({"ok": True, "log": [row for row in SYNC_LOG if row["mac"] == mac][-40:]})
                 return
 
             if path == "/api/v1/admin/state":
                 store.tick_timers()
                 store.check_alarms()
-                s = json.loads(json.dumps(store.STATE))
+                s = json.loads(json.dumps(store.current()))
                 t = store.local_struct()
                 s["local"] = {"year": t.tm_year, "month": t.tm_mon, "day": t.tm_mday,
                               "hour": t.tm_hour, "minute": t.tm_min, "second": t.tm_sec,
@@ -468,24 +582,24 @@ class Handler(BaseHTTPRequestHandler):
                 s["face"] = s.get("face", "flip")
                 s["faces"] = i18n.faces_payload(s["locale"])
                 s["backend_url"] = "http://%s:%d/api/v1" % (_lan_ip(), PORT)
+                for private in ("cmd", "legacy_unconfirmed"):
+                    s.pop(private, None)
                 self._json(s)
                 return
 
-            if path == "/api/v1/admin/market/probe":
-                self._json({"ok": True, "probe": market.probe()})
-                return
-
-            if path == "/api/v1/admin/market/search":
-                q = (qs.get("q") or [""])[0]
-                self._json({"ok": True, "items": market.search_stock(q) if q else []})
-                return
-
             if path == "/api/v1/admin/events":
-                lines = []
+                events = collections.deque(maxlen=80)
+                mac = store.current()["device"]["mac"]
                 if os.path.exists(store.EVENT_LOG):
-                    with open(store.EVENT_LOG, "r", encoding="utf-8") as f:
-                        lines = f.readlines()[-80:]
-                self._json([json.loads(x) for x in lines if x.strip()][::-1])
+                    with open(store.EVENT_LOG, encoding="utf-8") as f:
+                        for line in f:
+                            try:
+                                event = json.loads(line)
+                            except ValueError:
+                                continue
+                            if event.get("mac") == mac:
+                                events.append(event)
+                self._json(list(reversed(events)))
                 return
 
         if path == "/api/v1/device/fw":
@@ -493,7 +607,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/public/status":
-            s = store.STATE
+            s = store.current()
             d = s.get("device") or {}
             # 内存里的 last_seen 重启即丢，门户用库里的，免得一重启就显示离线
             row = app_db.one("SELECT fw, last_seen FROM devices ORDER BY last_seen DESC LIMIT 1") or {}
@@ -510,18 +624,23 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # 开发台同样要登录，避免公网裸奔
-        if path.startswith("/dev"):
-            if not app_db.DEMO and not api_auth.current(self.headers):
+        if path.startswith("/dev") and not app_db.DEMO:
+            acct = api_auth.current(self.headers)
+            if not acct:
                 self.send_response(302)
                 self.send_header("Location", "/admin/login.html?next=/dev/")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+                return
+            if acct["role"] != "owner":
+                self._json({"ok": False, "error": "开发台需要管理员权限"}, 403)
                 return
 
         self._static(path)
 
     # ---------- POST ----------
     def do_POST(self):
+        store.select_device()
         try:
             self._do_post()
         except Exception as e:
@@ -533,8 +652,13 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def _do_post(self):
-        path = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        path, qs = parsed.path.rstrip("/"), urllib.parse.parse_qs(parsed.query)
         body = self._body()
+
+        if path in ("/api/v1/device/event", "/api/v1/device/heartbeat"):
+            if not self._select_hardware(body.get("mac")):
+                return
 
         if path.startswith("/api/v1/auth/"):
             r = api_auth.handle_post(path, body, self.headers)
@@ -543,16 +667,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/device/bindcode":
-            mac = (qs.get("mac") or [""])[0] or store.STATE["device"].get("mac", "")
-            self._json({"ok": True, "mac": mac, "bind": app_db.ensure_bind_code(mac)})
+            self._json({"ok": False, "error": "请使用 GET 查询绑定码"}, 405, allow="GET")
             return
 
         if path.startswith("/api/v1/mch/"):
-            if not app_db.DEMO and not api_auth.is_admin(self.headers):
-                self._json({"ok": False, "error": "请先登录管理后台"}, 401)
-                return
-            obj, code = api_mch.handle_post(path, body)
-            self._json(obj, code)
+            self._merchant(path, qs, body)
             return
 
         if path == "/api/v1/portal/bind":
@@ -571,27 +690,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(obj, code)
             return
 
-        CONTROL = ("/api/v1/admin/page", "/api/v1/admin/face", "/api/v1/admin/patch",
-                   "/api/v1/admin/todos", "/api/v1/admin/timer", "/api/v1/admin/alarm",
-                   "/api/v1/admin/command", "/api/v1/admin/locale", "/api/v1/admin/location",
-                   "/api/v1/admin/weather/refresh", "/api/v1/admin/market/watchlist",
-                   "/api/v1/admin/market/range", "/api/v1/admin/chime",
-                   "/api/v1/admin/alert/refresh")
-        if not app_db.DEMO and path in CONTROL:
-            acct = api_auth.current(self.headers)
-            mac = store.STATE["device"].get("mac", "")
-            is_staff = bool(acct and acct.get("role") in ("owner", "support"))
-            owned = is_staff or (acct and app_db.one(
-                "SELECT id FROM devices WHERE mac=? AND account_id=?", (mac, acct["id"])))
-            if not owned:
-                self._json({"ok": False, "error": "没有这台设备的控制权限"}, 403)
-                return
+        if path.startswith("/api/v1/admin/") and not self._authorize_control(path, qs, body):
+            return
 
         with LOCK:
-            s = store.STATE
+            s = store.current()
 
             if path == "/api/v1/device/event":
                 store.log_event(body)
+                if body.get("type") == "face_change" and body.get("face") in ("flip","analog","rings","minimal","modular","pixel"):
+                    s["face"] = body["face"]
+                    s["pages"]["current"] = "clock"
+                    store.bump("face:device")
                 if body.get("type") == "page_change" and body.get("page"):
                     s["pages"]["current"] = body["page"]
                     store.save()
@@ -619,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
                 if f:
                     s["face"] = f
                     store.bump("face:" + f)
-                    _meter(store.STATE["device"].get("mac", ""), switches=1, api_calls=1)
+                    _meter(store.current()["device"].get("mac", ""), switches=1, api_calls=1)
                 self._json({"ok": True, "rev": s["rev"], "face": s["face"]})
                 return
 
@@ -637,7 +747,7 @@ class Handler(BaseHTTPRequestHandler):
                     if body.get("force"):
                         s.setdefault("cmd", []).append("PAGE:" + page)
                     store.bump("page:" + page)
-                    _meter(store.STATE["device"].get("mac", ""), switches=1, api_calls=1)
+                    _meter(store.current()["device"].get("mac", ""), switches=1, api_calls=1)
                 self._json({"ok": True, "rev": s["rev"]})
                 return
 
@@ -648,7 +758,7 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("time_format") in ("12h", "24h"):
                     s["time_format"] = body["time_format"]
                 store.bump("patch")
-                _meter(store.STATE["device"].get("mac", ""), switches=1, api_calls=1)
+                _meter(store.current()["device"].get("mac", ""), switches=1, api_calls=1)
                 self._json({"ok": True, "rev": s["rev"]})
                 return
 
@@ -698,8 +808,9 @@ class Handler(BaseHTTPRequestHandler):
                         t["running"] = False
                         t.pop("started_at", None)
                     elif action == "resume":
-                        t["started_at"] = time.time()
-                        t["running"] = True
+                        if not t["running"] and t["remain_sec"] > 0:
+                            t["started_at"] = time.time()
+                            t["running"] = True
                     else:
                         t["remain_sec"] = t["total_sec"]
                         t["running"] = False
@@ -738,61 +849,44 @@ class Handler(BaseHTTPRequestHandler):
                                           "digital", "marimba"):
                     ch["preset"] = body["preset"]
                 s["chime"] = ch
-                store.bump("chime")
-                if body.get("test"):        # 试听：让设备立刻响一次
-                    s.setdefault("cmd", []).append("CHIME:" + ch["preset"])
-                    store.bump("chime:test")
+                if body.get("test"):
+                    store.enqueue("CHIME:" + ch["preset"])
+                store.bump("chime:test" if body.get("test") else "chime")
                 self._json({"ok": True, "chime": ch})
-                return
-
-            if path == "/api/v1/admin/alert/refresh":
-                loc = s.get("location") or {}
-                lat, lon = float(loc.get("lat") or 0), float(loc.get("lon") or 0)
-                in_us = (24.0 <= lat <= 71.5 and -170.0 <= lon <= -66.0) or \
-                        (18.0 <= lat <= 23.0 and -161.0 <= lon <= -154.0)
-                if not in_us:
-                    s["alert"] = None
-                    store.bump("alert:clear")
-                    self._json({"ok": True, "alert": None, "count": 0, "reason": "not_us"})
-                    return
-                res = alerts.fetch(lat, lon)
-                if not res.get("ok"):
-                    self._json({"ok": False, "error": "取不到 NWS 数据，稍后再试"}, 502)
-                    return
-                brief = alerts.summarize(res)
-                s["alert"] = brief if (res.get("items") or []) else None
-                store.bump("alert:manual")
-                self._json({"ok": True, "alert": s["alert"],
-                            "count": len(res.get("items") or [])})
-                return
-
-            if path == "/api/v1/admin/market/watchlist":
-                items = body.get("symbols")
-                if isinstance(items, list):
-                    s["market_symbols"] = market.set_watchlist(items)
-                    s["market"] = market.snapshot()
-                    store.bump("market:watchlist")
-                self._json({"ok": True, "symbols": s.get("market_symbols", [])})
-                return
-
-            if path == "/api/v1/admin/market/range":
-                rng = body.get("range")
-                if rng:
-                    s["market_range"] = market.set_range(rng)
-                    s["market"] = market.snapshot()
-                    store.bump("market:range:" + rng)
-                self._json({"ok": True, "range": s.get("market_range", "1D"),
-                            "market": s.get("market")})
                 return
 
             if path == "/api/v1/admin/command":
                 cmd = body.get("cmd")
-                if cmd:
-                    s.setdefault("cmd", []).append(cmd)
-                    store.log_event({"type": "cmd", "cmd": cmd})
-                    store.bump("cmd:%s" % cmd[:20])
-                self._json({"ok": True, "queued": s["cmd"]})
+                if cmd not in ("SELFTEST", "REBOOT"):
+                    self._json({"ok": False, "error": "不支持此设备命令"}, 400)
+                    return
+                ident = store.enqueue(cmd)
+                store.bump("cmd:" + cmd)
+                self._json({"ok": True, "queued": True, "id": ident})
                 return
+
+        if path == "/api/v1/admin/alert/refresh":
+            try:
+                res = _fetch_alert()
+            except Exception:
+                self._json({"ok": False, "error": "取不到 NWS 数据"}, 502)
+                return
+            self._json({"ok": True, "alert": store.current()["alert"], "count": len((res or {}).get("items", []))})
+            return
+
+        if path in ("/api/v1/admin/market/range", "/api/v1/admin/market/watchlist"):
+            with LOCK:
+                if path.endswith("/range") and body.get("range") in market.RANGES:
+                    s["market_range"] = body["range"]
+                elif path.endswith("/watchlist") and isinstance(body.get("symbols"), list):
+                    s["market_symbols"] = market.normalize_watchlist(body["symbols"])
+                else:
+                    self._json({"ok": False, "error": "行情参数无效"}, 400)
+                    return
+                store.bump("market:config")
+            snap = _refresh_market()
+            self._json({"ok": True, "market": snap, "range": s["market_range"], "symbols": s["market_symbols"]})
+            return
 
         if path == "/api/v1/admin/location":
             name = (body.get("city") or "").strip()
@@ -804,19 +898,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "not found"}, 404)
                 return
             with LOCK:
-                store.STATE["location"].update(info)
+                store.current()["location"].update(info)
                 store.bump("location:manual")
             try:
                 weather.refresh()
             except Exception as e:
                 print("[weather] 刷新失败:", e)
-            self._json({"ok": True, "location": store.STATE["location"],
-                        "weather": store.STATE["weather"]})
+            self._json({"ok": True, "location": store.current()["location"],
+                        "weather": store.current()["weather"]})
             return
 
         if path == "/api/v1/admin/geo/detect":
             ok, err = _geo_refresh(silent=False, force=True, ip=self._client_ip())
-            self._json({"ok": ok, "error": err, "location": store.STATE["location"]})
+            self._json({"ok": ok, "error": err, "location": store.current()["location"]})
             return
 
         if path == "/api/v1/admin/weather/refresh":
@@ -840,98 +934,61 @@ def main():
     global PORT
     PORT = args.port
     app_db.set_demo(args.demo)
+    runtime = os.environ.get("ALTERMATER_STATE_DIR") or BASE_DIR
+    store.configure(os.path.join(runtime, "demo-state") if args.demo else runtime)
 
     _bootstrap()
 
     def market_loop():
-        last_sig = None
         while True:
-            try:
-                snap = market.refresh()
-                if snap.get("symbols"):
-                    sig = (snap.get("range"),
-                           tuple((x.get("id"), round(x.get("price") or 0, 4),
-                                  round(x.get("pct") or 0, 2), x.get("stale"))
-                                 for x in snap["symbols"]))
-                    with LOCK:
-                        store.STATE["market"] = snap
-                        if sig != last_sig:
-                            last_sig = sig
-                            store.bump_market()   # 不写盘、不触发整屏重绘
-            except Exception as e:
-                print("[market] 刷新异常:", e)
+            for mac in store.device_ids() or [None]:
+                store.select_device(mac)
+                try:
+                    _refresh_market()
+                except Exception as e:
+                    print("[market]", mac, e)
             time.sleep(20)
 
-    threading.Thread(target=market_loop, daemon=True).start()
-    monitor.start()
-
     def alert_loop():
-        """按设备经纬度取 NWS 预警。
-
-        循环本身 15 秒转一圈（很轻，只读内存里的坐标）：
-          - 位置一变立刻处理，不用等 5 分钟
-          - 在美国境内：没变化就 300 秒才真正发一次网络请求
-          - 出了美国：立刻清空，屏幕上不会挂着旧的红条
-        """
-        last_ids = set()
-        last_pos = None
-        last_fetch = 0.0
+        previous = {}
         while True:
-            try:
-                loc = store.STATE.get("location") or {}
-                lat, lon = float(loc.get("lat") or 0), float(loc.get("lon") or 0)
-                moved = (last_pos is None or abs(lat - last_pos[0]) > 1e-4
-                         or abs(lon - last_pos[1]) > 1e-4)
-                if moved:
-                    last_pos = (lat, lon)
-                    last_ids = set()      # 换了地方，旧的已通知记录作废
-
-                # NWS 只覆盖美国（含阿拉斯加/夏威夷）
-                in_us = (24.0 <= lat <= 71.5 and -170.0 <= lon <= -66.0) or \
-                        (18.0 <= lat <= 23.0 and -161.0 <= lon <= -154.0)
-                if not in_us:
-                    with LOCK:
-                        if store.STATE.get("alert") is not None:
-                            store.STATE["alert"] = None
-                            store.bump("alert:clear")
-                    time.sleep(15)
+            for mac in store.device_ids() or [None]:
+                store.select_device(mac)
+                with LOCK:
+                    loc = store.current()["location"]
+                    pos = (loc.get("lat"), loc.get("lon"))
+                old_pos, next_check, seen = previous.get(mac, (None, 0, set()))
+                if pos == old_pos and time.monotonic() < next_check:
                     continue
-
-                if moved or time.time() - last_fetch >= 300:
-                    last_fetch = time.time()
-                    res = alerts.fetch(lat, lon)
-                    if res.get("ok"):
-                        brief = alerts.summarize(res)
-                        ids = {x["id"] for x in res.get("items") or []}
-                        with LOCK:
-                            old = store.STATE.get("alert")
-                            if json.dumps(old, sort_keys=True, ensure_ascii=False) != \
-                               json.dumps(brief, sort_keys=True, ensure_ascii=False):
-                                store.STATE["alert"] = brief
-                                store.bump("alert")
-                        severe = [x for x in (res.get("items") or [])
-                                  if x["severity"] in ("Extreme", "Severe")
-                                  and x["id"] not in last_ids]
-                        for x in severe[:3]:
-                            subj, text, html = mailer.alert_mail(
-                                "美国灾害预警：%s" % x["event"],
-                                ["级别：%s" % x["severity"], x["headline"],
-                                 "区域：%s" % x["area"], "结束：%s" % x["ends"]])
-                            mailer.send_async(mailer.ALERT_TO, subj, text, html)
-                        last_ids = ids
-                    else:
-                        last_fetch = time.time() - 240   # 失败的话 60 秒后再试
-            except Exception as e:
-                print("[alert] 刷新失败:", e)
+                if pos != old_pos:
+                    seen = set()
+                try:
+                    res = _fetch_alert()
+                    if res is None:
+                        continue
+                    ids = set()
+                    for item in res["items"]:
+                        ids.add(item["id"])
+                        if item["severity"] in ("Extreme", "Severe") and item["id"] not in seen:
+                            subject, message, html = mailer.alert_mail("美国灾害预警：" + item["event"],
+                                [item["severity"], item["headline"], item["area"], item["ends"]])
+                            if mailer.configured():
+                                mailer.send_async(mailer.ALERT_TO, subject, message, html)
+                    previous[mac] = (pos, time.monotonic() + 300, ids)
+                except Exception as e:
+                    previous[mac] = (pos, time.monotonic() + 60, seen)
+                    print("[alert]", mac, e)
             time.sleep(15)
 
+    threading.Thread(target=market_loop, daemon=True).start()
     threading.Thread(target=alert_loop, daemon=True).start()
+    monitor.start()
 
     if not args.no_geo:
         threading.Thread(target=_geo_refresh, args=(True,), daemon=True).start()
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    s = store.STATE
+    s = store.current()
     print("TF-X1 后台 v2 已启动（%s）" % ("演示模式 · 已灌种子数据、免登录" if args.demo else "正式模式 · 需登录"))
     print("  控制台    http://127.0.0.1:%d/" % args.port)
     print("  设备接口  http://%s:%d/api/v1/device/sync" % (args.host, args.port))

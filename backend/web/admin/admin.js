@@ -23,6 +23,8 @@
 
   const state = {
     view: "overview",
+    role: null,
+    allowedViews: [],
     accounts: { q: "", status: "", plan: "", page: 1 },
     devices: { q: "", status: "", page: 1 },
     sessions: { q: "", page: 1 },
@@ -78,7 +80,7 @@
   /* ---------------- 路由 ---------------- */
   function route() {
     const v = (location.hash || "#overview").slice(1);
-    state.view = TITLES[v] ? v : "overview";
+    state.view = state.allowedViews.includes(v) ? v : "overview";
     $$(".nav-item").forEach((b) => b.classList.toggle("on", b.dataset.view === state.view));
     $("#title").textContent = TITLES[state.view][0];
     $("#subtitle").textContent = TITLES[state.view][1];
@@ -261,9 +263,9 @@
           <div class="kv-row"><span class="k">最近活跃</span><span class="v">${ago(a.last_seen)}</span></div>
           <div class="kv-row"><span class="k">登录 IP</span><span class="v mono">${esc(a.ip || "—")}</span></div>
           <div class="kv-row"><span class="k">地区</span><span class="v">${esc([a.country, a.region].filter(Boolean).join(" · ") || "—")}</span></div>
-          <div class="kv-row"><span class="k">本周期用量</span><span class="v">${num(a.used_minutes)} / ${num(a.quota_minutes)} 分钟</span></div>
+          <div class="kv-row" ${a.usage ? "" : "hidden"}><span class="k">本周期用量</span><span class="v">${num(a.used_minutes)} / ${num(a.quota_minutes)} 分钟</span></div>
         </div>
-        <div class="quota ${quotaTone}" style="margin-top:6px"><i style="width:${quotaPct}%"></i></div>
+        <div ${a.usage ? "" : "hidden"}><div class="quota ${quotaTone}" style="margin-top:6px"><i style="width:${quotaPct}%"></i></div>
         <p class="fine" style="margin-top:6px">已用 ${quotaPct}%${quotaPct >= 80 ? "，接近配额，建议联系续费" : ""}</p>
 
         <div class="section-title">近 14 天用量</div>
@@ -271,6 +273,7 @@
           ${usage.map((u) => `<div class="bar" title="${u.day} · ${u.minutes} 分钟"><i style="height:${Math.round(u.minutes / maxU * 100)}%"></i></div>`).join("") || "<div class='empty'>暂无</div>"}
         </div>
 
+        </div>
         <div class="section-title">设备</div>
         ${a.devices.length ? a.devices.map((d) => `
           <div class="kv-row"><span class="k">${esc(d.name)}<br><span class="mono" style="font-size:10.5px">${esc(d.mac)}</span></span>
@@ -290,7 +293,7 @@
           <span class="v">${badge((FB_STATUS[f.status] || [f.status])[0], (FB_STATUS[f.status] || ["", "muted"])[1])}</span></div>`).join("")
           : `<p class="fine">没有提交过反馈。</p>`}
 
-        <div class="section-title">运营操作</div>
+        <fieldset ${state.role === "owner" ? "" : "disabled"} style="border:0;padding:0;margin:0"><div class="section-title">运营操作</div>
         <div class="grid grid-2" style="gap:8px">
           <label class="field"><span class="field-label">套餐</span>
             <select id="dPlan">${Object.keys(PLANS).map((k) => `<option value="${k}" ${a.plan === k ? "selected" : ""}>${PLANS[k]}</option>`).join("")}</select>
@@ -302,11 +305,11 @@
         <label class="field" style="margin-top:8px"><span class="field-label">内部备注（客户不可见）</span>
           <textarea id="dNotes" style="min-height:64px" placeholder="例如：已电话沟通续费">${esc(a.notes || "")}</textarea>
         </label>
-        <p class="fine" style="margin-top:6px">保存后会写入审计日志，操作人记为 ops@tfx1。</p>
+        </fieldset>
       </div>
       <div class="drawer-foot">
         <button class="btn btn-quiet" data-close>关闭</button>
-        <button class="btn btn-primary" id="dSave">保存</button>
+        <button class="btn btn-primary" id="dSave" ${state.role === "owner" ? "" : "hidden"}>保存</button>
       </div>`;
 
     mountDrawer(html, () => {
@@ -348,16 +351,25 @@
         </div>
         ${table([
           { title: "设备", render: (r) => `<div><b class="strong">${esc(r.name)}</b><div class="sub mono">${esc(r.mac)}</div></div>` },
-          { title: "归属账号", render: (r) => `<div><b class="strong">${esc(r.owner)}</b><div class="sub">${esc(r.email)}</div></div>` },
+          { title: "归属账号", render: (r) => `<div><b class="strong">${esc(r.owner || "尚未绑定")}</b><div class="sub">${esc(r.email)}</div></div>` },
           { title: "固件", cls: "mono", render: (r) => esc((r.fw || "—").replace("tfx1-", "v")) },
           { title: "状态", render: (r) => badge(r.status === "online" ? "在线" : "离线", r.status === "online" ? "ok" : "muted") },
           { title: "IP", cls: "mono", render: (r) => esc(r.ip || "—") },
           { title: "信号", cls: "num", render: (r) => (r.rssi ? r.rssi + " dBm" : "—") },
           { title: "最后心跳", cls: "num", render: (r) => ago(r.last_seen) },
+          ...(state.role === "owner" ? [{ title: "操作", render: (r) =>
+            r.account_id ? `<a href="/dev/?mac=${encodeURIComponent(r.mac)}">开发台</a>` :
+            `<button class="btn btn-quiet btn-sm" data-pair="${esc(r.mac)}">查看绑定码</button>` }] : []),
         ], d.items)}
         <div id="devPager"></div>
       </div>`;
 
+    $$("[data-pair]").forEach((b) => b.addEventListener("click", async () => {
+      try {
+        const result = await api("/api/v1/device/bindcode?mac=" + encodeURIComponent(b.dataset.pair));
+        b.textContent = result.bind.bound ? "已绑定" : result.bind.code;
+      } catch (err) { toast(err.message, true); }
+    }));
     $("#devPager").appendChild(pager(d, (delta) => {
       state.devices.page += delta;
       renderDevices();
@@ -396,7 +408,7 @@
           { title: "地区", render: (r) => esc(r.region || "—") },
           { title: "客户端", render: (r) => `<span class="fine">${esc(r.ua || "—")}</span>` },
           { title: "最近活跃", cls: "num", render: (r) => ago(r.last_active) },
-          { title: "状态", render: (r) => r.current ? badge("当前会话", "ok") : badge("历史", "muted") },
+          { title: "状态", render: (r) => r.current ? badge("已登录", "ok") : badge("历史", "muted") },
         ], d.items)}
         <div id="sessPager"></div>
       </div>`;
@@ -536,7 +548,7 @@
 
         ${f.reply ? `<div class="section-title">官方回复</div><div class="fb-card"><div class="body">${esc(f.reply)}</div><p class="fine" style="margin-top:8px">${esc(f.replied_by || "")} · ${dt(f.updated_at)}</p></div>` : ""}
 
-        <div class="section-title">处理</div>
+        <fieldset ${state.role === "viewer" ? "hidden disabled" : ""} style="border:0;padding:0;margin:0"><div class="section-title">处理</div>
         <label class="field"><span class="field-label">回复内容（会显示在客户后台）</span>
           <textarea id="fbReply" placeholder="例如：已修复，请在设置里重新选择表盘即可">${esc(f.reply || "")}</textarea>
         </label>
@@ -545,10 +557,11 @@
             ${Object.keys(FB_STATUS).map((k) => `<option value="${k}" ${f.status === k ? "selected" : ""}>${FB_STATUS[k][0]}</option>`).join("")}
           </select>
         </label>
+        </fieldset>
       </div>
       <div class="drawer-foot">
         <button class="btn btn-quiet" data-close>关闭</button>
-        <button class="btn btn-primary" id="fbSave">回复并保存</button>
+        <button class="btn btn-primary" id="fbSave" ${state.role === "viewer" ? "hidden" : ""}>回复并保存</button>
       </div>`;
 
     mountDrawer(html, () => {
@@ -592,7 +605,10 @@
   /* ---------------- 设置 ---------------- */
   async function renderSettings() {
     const meta = state.meta || (state.meta = await api("/api/v1/mch/meta"));
-    const st = await api("/api/v1/admin/state").catch(() => ({}));
+    const devices = (await api("/api/v1/mch/device-options")).items;
+    const requested = new URLSearchParams(location.search).get("mac");
+    const target = devices.find((d) => d.mac === requested) || devices[0];
+    const st = target ? await api("/api/v1/admin/state?mac=" + encodeURIComponent(target.mac)) : {};
 
     $("#view").innerHTML = `
       <div class="split">
@@ -617,6 +633,8 @@
           <div class="card-head"><div><h2>运行参数</h2><p>只读</p></div></div>
           <div class="kv">
             <div class="kv-row"><span class="k">后台地址</span><span class="v mono">${esc(st.backend_url || location.origin + "/api/v1")}</span></div>
+            <div class="kv-row"><label class="k" for="settingsDevice">查看设备</label>
+              <select id="settingsDevice" class="select-inline">${devices.map((d) => `<option value="${esc(d.mac)}" ${target.mac === d.mac ? "selected" : ""}>${esc(d.name)} · ${esc(d.mac)}</option>`).join("")}</select></div>
             <div class="kv-row"><span class="k">设备固件</span><span class="v mono">${esc((st.device && st.device.fw) || "—")}</span></div>
             <div class="kv-row"><span class="k">设备在线</span><span class="v">${st.device_online ? badge("在线", "ok") : badge("离线", "muted")}</span></div>
             <div class="kv-row"><span class="k">数据存储</span><span class="v mono">data/app.db · state.json</span></div>
@@ -646,6 +664,11 @@
         </form>
       </div>`;
 
+    $("#settingsDevice").addEventListener("change", (e) => {
+      const url = new URL(location.href);
+      url.searchParams.set("mac", e.target.value);
+      location.href = url.toString();
+    });
     const pf = $("#pwForm");
     if (pf) pf.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -737,6 +760,9 @@
     const me = await api("/api/v1/auth/me").catch(() => ({ authed: false, demo: false }));
     if (!me.authed && !me.demo) { location.href = "/admin/login.html"; return; }
     if (me.authed && !me.is_admin && !me.demo) { location.href = "/admin/login.html"; return; }
+    state.role = me.demo ? "owner" : me.account.role;
+    state.allowedViews = me.merchant_views || [];
+    $$(".nav-item").forEach((b) => { b.hidden = !state.allowedViews.includes(b.dataset.view); });
     if (me.demo) {
       $("#modePill").innerHTML = '<span class="dot on"></span>演示模式';
     } else if (me.account) {

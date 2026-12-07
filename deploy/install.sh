@@ -11,17 +11,15 @@ PORT=18910
 
 echo "== 1/5 同步代码到 $APP_DIR =="
 install -d -o lenovo -g lenovo "$APP_DIR"
-if command -v rsync >/dev/null; then
-  rsync -a --delete \
-    --exclude '__pycache__' --exclude '*.pyc' \
-    --exclude 'events.log' --exclude 'server.log' \
-    "$SRC/backend/" "$APP_DIR/"
-else
-  cp -a "$SRC/backend/." "$APP_DIR/"
-  rm -rf "$APP_DIR/__pycache__" "$APP_DIR/core/__pycache__"
+install -d -o lenovo -g lenovo "$APP_DIR/data" "$APP_DIR/core"
+bash "$SRC/deploy/install-code.sh" "$SRC/backend" "$APP_DIR"
+if [[ ! -x "$APP_DIR/venv/bin/python" ]]; then
+  [[ ! -e "$APP_DIR/venv" ]] || { echo '现有 venv 无法使用，请先修复'; exit 1; }
+  runuser -u lenovo -- python3 -m venv "$APP_DIR/venv"
 fi
-chown -R lenovo:lenovo "$APP_DIR"
-install -d -o lenovo -g lenovo "$APP_DIR/data"
+if ! runuser -u lenovo -- "$APP_DIR/venv/bin/python" -c 'import pg8000' 2>/dev/null; then
+  runuser -u lenovo -- "$APP_DIR/venv/bin/python" -m pip install pg8000
+fi
 
 echo "== 2/5 安装 systemd 单元 =="
 install -m 0644 "$SRC/deploy/altermater.service" /etc/systemd/system/altermater.service
@@ -35,6 +33,7 @@ if [ -f "$SRC/deploy/nginx-altermater.conf" ] && command -v nginx >/dev/null; th
 fi
 
 echo "== 每日备份 =="
+install -m 0644 "$SRC/deploy/altermater_backup.py" /usr/local/bin/altermater_backup.py
 install -m 0755 "$SRC/deploy/altermater-backup.sh" /usr/local/bin/altermater-backup.sh
 install -m 0644 "$SRC/deploy/altermater-backup.service" /etc/systemd/system/altermater-backup.service
 install -m 0644 "$SRC/deploy/altermater-backup.timer"   /etc/systemd/system/altermater-backup.timer

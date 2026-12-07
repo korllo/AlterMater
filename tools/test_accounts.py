@@ -1,0 +1,139 @@
+"""Account and device-access regression tests. Run with python tools/test_accounts.py."""
+
+import http.client
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+
+
+class AccountTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        os.environ.update(ALTERMATER_DATA=cls.tmp.name, ALTERMATER_DB="sqlite")
+        import api_auth
+        import app_db
+        import auth
+        import server
+        from core import store
+
+        cls.db, cls.auth, cls.policy = app_db, auth, api_auth
+        store.configure(Path(cls.tmp.name) / "runtime")
+        # The HTTP fixtures use loopback, including the LAN address in /admin/state.
+        server._lan_ip = lambda: "127.0.0.1"
+
+        class QuietHandler(server.Handler):
+            def log_message(self, *args):
+                pass
+
+        cls.http = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        cls.worker = threading.Thread(target=cls.http.serve_forever, daemon=True)
+        cls.worker.start()
+        cls.addClassCleanup(cls.db.set_demo, False)
+        cls.addClassCleanup(cls.http.server_close)
+        cls.addClassCleanup(cls.worker.join)
+        cls.addClassCleanup(cls.http.shutdown)
+
+    def account(self, role, label):
+        account = self.db.create_account(label + "@example.invalid", "", label, role=role)
+        return account["id"], self.session(account["id"])
+
+    def session(self, account_id):
+        token = self.auth.new_token()
+        self.db.create_session(account_id, token)
+        return token
+
+    def request(self, method, path, token=None, body=None, status=200):
+        conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
+        try:
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Cookie"] = self.auth.COOKIE + "=" + token
+            conn.request(method, "/api/v1/" + path, json.dumps(body) if body is not None else None, headers)
+            response = conn.getresponse()
+            payload = json.loads(response.read())
+            self.assertEqual(response.status, status, (path, payload.get("error")))
+            return payload, response.getheader("Allow")
+        finally:
+            conn.close()
+
+    def test_demo_with_pg_configured(self):
+        original = self.db.BACKEND
+        try:
+            self.db.BACKEND = "postgres"
+            self.db.set_demo(True)
+            self.assertEqual(self.db.db().__class__.__module__, "sqlite3")
+            self.assertEqual(self.db.accounts(size=50)["total"], 12)
+        finally:
+            self.db.BACKEND = original
+            self.db.set_demo(False)
+        self.assertIsNone(self.db.by_email(self.db.NAMES[0][0]))
+
+    def test_binding_and_target_selection(self):
+        _, owner = self.account("owner", "devices-admin")
+        _, buyer = self.account("customer", "screens")
+        self.assertEqual(self.request("GET", "portal/bind", status=405)[1], "POST")
+        self.assertEqual(self.request("POST", "device/bindcode", status=405)[1], "GET")
+        self.assertEqual(self.request("GET", "portal/me", buyer)[0]["devices"], [])
+        targets = {"02:00:00:00:00:01": 29, "02:00:00:00:00:02": 68}
+        for mac, volume in targets.items():
+            self.db.touch_device(mac, "fixture")
+            pair, _ = self.request("GET", "device/bindcode?mac=" + mac, owner)
+            bound, _ = self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+            self.assertEqual(bound["device"]["mac"], mac)
+            self.assertNotIn("bind_code", bound["device"])
+            self.request("POST", "admin/chime?mac=" + mac, buyer, {"volume": volume})
+        for mac, volume in targets.items():
+            state, _ = self.request("GET", "admin/state?mac=" + mac, buyer)
+            self.assertEqual(state["device"]["mac"], mac)
+            self.assertEqual(state["chime"]["volume"], volume)
+            self.assertNotIn("cmd", state)
+
+    def test_sessions_and_account_fields(self):
+        _, owner = self.account("owner", "sessions-admin")
+        aid, buyer = self.account("customer", "sessions-customer")
+        other = self.session(aid)
+        me, _ = self.request("GET", "portal/me", buyer)
+        self.assertFalse({"password_hash", "notes"} & me.keys())
+        self.assertEqual(sum(bool(s["current"]) for s in me["sessions"]), 1)
+        for s in me["sessions"]:
+            self.assertNotIn("token", s)
+        for path in ("mch/accounts", "mch/sessions", "mch/devices"):
+            payload, _ = self.request("GET", path, owner)
+            for item in payload["items"]:
+                self.assertFalse({"password_hash", "token", "bind_code"} & item.keys())
+        detail, _ = self.request("GET", "mch/accounts/" + str(aid), owner)
+        self.assertNotIn("password_hash", detail)
+        self.assertTrue(all("token" not in s for s in detail["sessions"]))
+        sid = next(s["id"] for s in me["sessions"] if not s["current"])
+        self.request("POST", "portal/sessions/revoke", buyer, {"session_id": sid})
+        self.assertFalse(self.request("GET", "auth/me", other)[0]["authed"])
+        self.assertTrue(self.request("GET", "auth/me", buyer)[0]["authed"])
+        for status in ("suspended", "active"):
+            self.request("POST", "mch/accounts/update", owner, {"id": aid, "status": status})
+            self.assertFalse(self.request("GET", "auth/me", buyer)[0]["authed"])
+
+    def test_roles(self):
+        self.request("GET", "portal/me", status=401)
+        _, viewer = self.account("viewer", "readonly")
+        for path in ("overview", "accounts", "devices", "sessions", "feedback", "usage"):
+            self.request("GET", "mch/" + path, viewer)
+        for path in ("accounts/update", "feedback/update", "firmware/push"):
+            self.assertFalse(self.policy.merchant_allowed("viewer", "POST", path))
+        self.assertTrue(self.policy.merchant_allowed("support", "POST", "feedback/update"))
+        self.assertFalse(self.policy.merchant_allowed("support", "POST", "accounts/update"))
+        self.assertFalse(self.policy.merchant_allowed("support", "GET", "usage"))
+        for role in ("viewer", "support"):
+            self.assertFalse(self.policy.device_allowed(role, "POST", "timezone", {}))
+
+
+if __name__ == "__main__":
+    unittest.main()

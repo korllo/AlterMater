@@ -4,7 +4,7 @@
  *
  * 序列来源：espressif/esp_codec_dev · device/es8311（Apache-2.0）。
  * 与旧 esp-bsp 的三处关键差异，都踩过：
- *   1. 模拟上电 REG0D 写 0xFA（旧版 0x01），否则 DAC 输出级不起来
+ *   1. 本机正常播放用 REG0D=0x01（实机 29% 音量验证）
  *   2. 时钟系数 pre_multi=2x / dac_osr=0x20（旧版 1x / 0x10）
  *   3. DAC 静音在 REG31 的 bit5/bit6，复位默认 0xBF 就是"静音"
  *
@@ -41,12 +41,11 @@ inline bool present(int sda = 40, int scl = 39) {
 }
 
 // ---- 音量 / 静音 ----
-// REG32：0 = -95dB（等于静音），255 ≈ 0dB。官方换算 vol*256/100-1。
+// REG32 每步 0.5 dB，0xBF 为 0 dB。界面百分比表示相对满音量的幅度。
 inline void volume(int pct) {
-  if (pct < 0) pct = 0;
-  if (pct > 100) pct = 100;
-  uint8_t v = (pct == 0) ? 0 : (uint8_t)(pct * 256 / 100 - 1);
-  write(0x32, v);
+  pct = constrain(pct, 0, 100);
+  const uint8_t gain = pct ? 0xBF + lroundf(40.0f * log10f(pct / 100.0f)) : 0;
+  write(0x32, gain);
 }
 
 // REG31 的 bit5/bit6 是 DAC 静音位，复位默认 0xBF 里 bit5=1

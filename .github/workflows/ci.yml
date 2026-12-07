@@ -18,6 +18,11 @@ jobs:
       - name: Syntax check
         run: python -m compileall -q backend
 
+      - name: Device and account regressions
+        run: |
+          python tools/test_device_runtime.py
+          python tools/test_accounts.py
+
       - name: Import & boot smoke test
         working-directory: backend
         run: |

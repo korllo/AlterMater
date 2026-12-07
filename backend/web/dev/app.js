@@ -16,6 +16,13 @@
   const DAY_ZH = ["一", "二", "三", "四", "五", "六", "日"];
   const DAY_EN = ["M", "T", "W", "T", "F", "S", "S"];
 
+  let targetMac = "";
+  function deviceUrl(path) {
+    const url = new URL(path, location.origin);
+    url.searchParams.set("mac", targetMac);
+    return url;
+  }
+
   let S = null;          // 后台状态
   let I = null;          // i18n 载荷（web + device）
   let UI = {};           // 当前界面文案表
@@ -51,7 +58,7 @@
 
   async function post(url, body) {
     try {
-      const r = await fetch(url, {
+      const r = await fetch(deviceUrl(url), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body || {}),
@@ -578,7 +585,7 @@
     if (!q) { box.innerHTML = ""; return; }
     box.innerHTML = `<div class="list-empty">${t("c_loading")}</div>`;
     try {
-      const r = await fetch("/api/v1/admin/market/search?q=" + encodeURIComponent(q));
+      const r = await fetch(deviceUrl("/api/v1/admin/market/search?q=" + encodeURIComponent(q)));
       const d = await r.json();
       const items = (d.items || []).slice(0, 5);
       if (!items.length) { box.innerHTML = `<div class="list-empty">${t("c_none")}</div>`; return; }
@@ -688,8 +695,9 @@
   /* ---------------- 拉取 ---------------- */
   async function poll(force) {
     try {
-      const r = await fetch("/api/v1/admin/state", { cache: "no-store" });
+      const r = await fetch(deviceUrl("/api/v1/admin/state"), { cache: "no-store" });
       const d = await r.json();
+      if (!r.ok) throw new Error(d.error || String(r.status));
       const prevLocale = S && S.locale;
       S = d;
       serverMs = (d.server_time || Math.floor(Date.now() / 1000)) * 1000;
@@ -794,7 +802,24 @@
 
   /* ---------------- 启动 ---------------- */
   async function boot() {
-    const qs = new URLSearchParams(location.search).get("view");
+    const params = new URLSearchParams(location.search);
+    try {
+      const response = await fetch("/api/v1/mch/device-options");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      const picker = $("#targetDevice");
+      picker.replaceChildren(...data.items.map((d) => new Option(d.name + " · " + d.mac, d.mac)));
+      const selected = data.items.find((d) => d.mac === params.get("mac")) || data.items[0];
+      if (!selected) { toast("等待设备首次连接", true); return; }
+      targetMac = selected.mac;
+      picker.value = targetMac;
+      picker.addEventListener("change", () => {
+        const url = new URL(location.href);
+        url.searchParams.set("mac", picker.value);
+        location.href = url.toString();
+      });
+    } catch (err) { toast(err.message, true); return; }
+    const qs = params.get("view");
     view = qs || localStorage.getItem("tfx1.view") || "overview";
     bind();
     await poll(true);

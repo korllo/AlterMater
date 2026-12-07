@@ -18,10 +18,10 @@
   const state = {
     view: "device",
     accountId: null,
+    mac: null,
     me: null,
     dev: null,       // /api/v1/admin/state
     i18n: null,
-    pending: {},
   };
 
   function localParts() {
@@ -44,12 +44,28 @@
   async function loadAccount() {
     const me = await api("/api/v1/portal/me?account=" + state.accountId);
     state.me = me;
+    const devices = me.devices || [];
+    const requested = new URLSearchParams(location.search).get("mac");
+    const selected = devices.find((d) => d.mac === (state.mac || requested)) || devices[0];
+    state.mac = selected ? selected.mac : null;
+    const picker = $("#targetDevice");
+    picker.replaceChildren(...devices.map((d) => new Option(d.name + " · " + d.mac, d.mac)));
+    picker.value = state.mac || "";
+    picker.hidden = devices.length < 2;
+
     if (me.name) document.title = me.name + " 的屏幕 · 小屏";
   }
 
   async function loadDevice() {
-    state.dev = await api("/api/v1/admin/state");
-    if (!state.i18n) {
+    if (!state.mac) {
+      state.dev = null;
+      $("#devDot").className = "dot off";
+      $("#devText").textContent = "尚未绑定";
+      return;
+    }
+    const previousLocale = state.dev && state.dev.locale;
+    state.dev = await api("/api/v1/admin/state?mac=" + encodeURIComponent(state.mac));
+    if (!state.i18n || previousLocale !== state.dev.locale) {
       state.i18n = await api("/api/v1/i18n?locale=" + (state.dev.locale || "zh-CN"));
     }
     const on = !!state.dev.device_online;
@@ -58,9 +74,18 @@
   }
 
   async function post(url, body) {
-    const d = await api(url, { method: "POST", body: body || {} });
-    await loadDevice();
+    if (!state.mac) throw new Error("请先选择设备");
+    const d = await api(url + "?mac=" + encodeURIComponent(state.mac), { method: "POST", body: body || {} });
+    try {
+      await loadDevice();
+    } catch (e) {
+      throw new Error("操作已提交，读取最新状态失败 · " + e.message);
+    }
     return d;
+  }
+
+  function showError(err) {
+    toast(err.message || "操作失败", true);
   }
 
   /* ---------------- 设备概览 ---------------- */
@@ -68,7 +93,7 @@
     $("#view").innerHTML = `
       <div class="card" style="max-width:520px;margin:0 auto">
         <div class="card-head"><div><h2>绑定你的屏幕</h2>
-          <p>设备背面或首次开机时显示的 6 位码，输进来即可</p></div></div>
+          <p>输入随设备提供的 6 位绑定码</p></div></div>
         <label class="field"><span class="field-label">绑定码</span>
           <input type="text" id="bindCode" placeholder="例如 K7QP2M" maxlength="6"
                  style="font-family:var(--mono);font-size:20px;letter-spacing:.28em;text-align:center;text-transform:uppercase">
@@ -87,17 +112,18 @@
       const code = ($("#bindCode").value || "").trim().toUpperCase();
       if (code.length !== 6) { toast("绑定码是 6 位", true); return; }
       try {
-        await api("/api/v1/portal/bind", {
+        const result = await api("/api/v1/portal/bind", {
           method: "POST", body: { code, name: $("#bindName").value.trim() },
         });
         toast("绑定成功");
-        await loadAccount();
-        await route();
+        const url = new URL(location.href);
+        url.searchParams.set("mac", result.device.mac);
+        location.href = url.toString();
       } catch (e) { toast(e.message, true); }
     });
     $("#bindCode").addEventListener("input", (e) => { e.target.value = e.target.value.toUpperCase(); });
     $("#bindHelp").addEventListener("click", () => {
-      toast("长按设备背面触摸键 3 秒，屏幕会显示绑定码");
+      toast("请向商家提供设备标签上的 MAC 地址，领取绑定码");
     });
   }
 
@@ -106,7 +132,7 @@
     if (!(me.devices && me.devices.length)) { renderBind(me); return; }
     const d = state.dev || {};
     const dev = d.device || {};
-    const bound = (state.me && state.me.devices && state.me.devices[0]) || {};
+    const bound = me.devices.find((item) => item.mac === state.mac) || {};
     const mac = dev.mac || bound.mac || "—";
     const fw = dev.fw || bound.fw || "—";
     const rssi = dev.rssi || bound.rssi || 0;
@@ -141,6 +167,7 @@
             <div class="actions-row" style="margin-top:12px">
               <button class="btn btn-quiet btn-sm" id="btnRefresh">刷新画面</button>
               <button class="btn btn-quiet btn-sm" id="btnSelftest">屏幕自检</button>
+              <button class="btn btn-quiet btn-sm" id="bindAnother">绑定另一台</button>
               <button class="btn btn-quiet btn-sm" id="btnReboot">重启设备</button>
             </div>
             <p class="fine" style="margin-top:10px">自检会显示 8 秒白框与四角标记，用来确认屏幕完整无裁切。</p>
@@ -172,11 +199,12 @@
     });
     $("#btnRefresh").addEventListener("click", () => { drawPreview(); toast("已刷新"); });
     $("#btnSelftest").addEventListener("click", () => {
-      post("/api/v1/admin/command", { cmd: "SELFTEST" }).then(() => toast("自检已触发，看屏幕 8 秒")).catch(() => {});
+      post("/api/v1/admin/command", { cmd: "SELFTEST" }).then(() => toast("自检已触发，看屏幕 8 秒")).catch(showError);
     });
+    $("#bindAnother").addEventListener("click", () => renderBind(me));
     $("#btnReboot").addEventListener("click", () => {
       if (!confirm("重启设备？大约需要 5 秒，设置不会丢。")) return;
-      post("/api/v1/admin/command", { cmd: "REBOOT" }).then(() => toast("已下发重启")).catch(() => {});
+      post("/api/v1/admin/command", { cmd: "REBOOT" }).then(() => toast("已下发重启")).catch(showError);
     });
 
     const todos = (d.todos || []).filter((x) => !x.done).length;
@@ -239,7 +267,7 @@
       </div>`;
 
     $$("#pg .chip").forEach((b) => b.addEventListener("click", () =>
-      post("/api/v1/admin/page", { page: b.dataset.p }).then(renderDisplay).catch(() => {})));
+      post("/api/v1/admin/page", { page: b.dataset.p }).then(renderDisplay).catch(showError)));
 
     // 表盘缩略图
     const base = Object.assign({}, d, { local: localParts(), pages: Object.assign({}, d.pages, { current: "clock" }) });
@@ -249,15 +277,24 @@
       el.addEventListener("click", () =>
         post("/api/v1/admin/face", { face: el.dataset.f })
           .then(() => { toast("已换表盘"); renderDisplay(); })
-          .catch(() => {}));
+          .catch(showError));
     });
 
     const br = $("#bright");
     br.addEventListener("input", () => { $("#brightVal").textContent = br.value + "%"; });
-    br.addEventListener("change", () => post("/api/v1/admin/patch", { settings: { brightness: +br.value } }).catch(() => {}));
+    br.addEventListener("change", async () => {
+      br.disabled = true;
+      try {
+        await post("/api/v1/admin/patch", { settings: { brightness: +br.value } });
+      } catch (err) {
+        br.value = state.dev.settings.brightness;
+        if ($("#bright") === br) $("#brightVal").textContent = br.value + "%";
+        showError(err);
+      } finally { br.disabled = false; }
+    });
     $("#night").addEventListener("click", () => {
       const on = $("#night").getAttribute("aria-checked") === "true";
-      post("/api/v1/admin/patch", { settings: { night_mode: !on } }).then(renderDisplay).catch(() => {});
+      post("/api/v1/admin/patch", { settings: { night_mode: !on } }).then(renderDisplay).catch(showError);
     });
 
   }
@@ -305,23 +342,23 @@
 
     $$("#todos [data-t]").forEach((cb) => cb.addEventListener("change", () => {
       const next = todos.map((t, i) => (i === +cb.dataset.t ? Object.assign({}, t, { done: cb.checked }) : t));
-      post("/api/v1/admin/todos", { todos: next }).then(renderContent).catch(() => {});
+      post("/api/v1/admin/todos", { todos: next }).then(renderContent).catch((err) => { cb.checked = !cb.checked; showError(err); });
     }));
     const add = () => {
       const v = $("#newTodo").value.trim();
       if (!v) return;
       const next = todos.concat([{ id: Date.now() % 100000, text: v, done: false }]);
-      post("/api/v1/admin/todos", { todos: next }).then(() => { toast("已添加"); renderContent(); }).catch(() => {});
+      post("/api/v1/admin/todos", { todos: next }).then(() => { toast("已添加"); renderContent(); }).catch(showError);
     };
     $("#addTodo").addEventListener("click", add);
     $("#newTodo").addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
 
     $$("#tmPreset [data-m]").forEach((b) => b.addEventListener("click", () =>
       post("/api/v1/admin/timer", { action: "start", total_sec: +b.dataset.m * 60, label: "专注" })
-        .then(() => { toast("开始 " + b.dataset.m + " 分钟"); renderContent(); }).catch(() => {})));
-    $("#tmPause").addEventListener("click", () => post("/api/v1/admin/timer", { action: "pause" }).then(renderContent).catch(() => {}));
-    $("#tmResume").addEventListener("click", () => post("/api/v1/admin/timer", { action: "resume" }).then(renderContent).catch(() => {}));
-    $("#tmReset").addEventListener("click", () => post("/api/v1/admin/timer", { action: "reset" }).then(renderContent).catch(() => {}));
+        .then(() => { toast("开始 " + b.dataset.m + " 分钟"); renderContent(); }).catch(showError)));
+    $("#tmPause").addEventListener("click", () => post("/api/v1/admin/timer", { action: "pause" }).then(renderContent).catch(showError));
+    $("#tmResume").addEventListener("click", () => post("/api/v1/admin/timer", { action: "resume" }).then(renderContent).catch(showError));
+    $("#tmReset").addEventListener("click", () => post("/api/v1/admin/timer", { action: "reset" }).then(renderContent).catch(showError));
 
     if (tm) {
       const r = Math.max(0, tm.live_remain != null ? tm.live_remain : tm.remain_sec);
@@ -363,15 +400,15 @@
       </div>`;
 
     const bind = (id, fn) => $$("#" + id + " button").forEach((b) => b.addEventListener("click", () => fn(b.dataset.k)));
-    bind("lang", (k) => post("/api/v1/admin/locale", { locale: k }).then(() => { state.i18n = null; return loadDevice(); }).then(renderPrefs).catch(() => {}));
-    bind("time", (k) => post("/api/v1/admin/patch", { time_format: k }).then(renderPrefs).catch(() => {}));
-    bind("scheme", (k) => post("/api/v1/admin/patch", { settings: { color_scheme: k } }).then(renderPrefs).catch(() => {}));
+    bind("lang", (k) => post("/api/v1/admin/locale", { locale: k }).then(renderPrefs).catch(showError));
+    bind("time", (k) => post("/api/v1/admin/patch", { time_format: k }).then(renderPrefs).catch(showError));
+    bind("scheme", (k) => post("/api/v1/admin/patch", { settings: { color_scheme: k } }).then(renderPrefs).catch(showError));
     $("#cityGo").addEventListener("click", () => {
       const v = $("#city").value.trim();
       if (!v) return;
       post("/api/v1/admin/location", { city: v })
-        .then((r) => { toast((r.location && r.location.city) || v); state.i18n = null; return loadDevice(); })
-        .then(renderPrefs).catch((e) => toast("没找到这个城市", true));
+        .then((r) => { toast((r.location && r.location.city) || v); })
+        .then(renderPrefs).catch(showError);
     });
   }
 
@@ -440,8 +477,8 @@
     $("#chimeOn").addEventListener("click", () => {
       const on = $("#chimeOn").getAttribute("aria-checked") === "true";
       post("/api/v1/admin/chime", { enabled: !on })
-        .then(() => { toast(on ? "已关闭整点报时" : "已开启整点报时"); return loadDevice(); })
-        .then(renderChime).catch(() => toast("保存失败", true));
+        .then(() => toast(on ? "已关闭整点报时" : "已开启整点报时"))
+        .then(renderChime).catch(showError);
     });
     $$("#presets .chip").forEach((b) => b.addEventListener("click", () => {
       const id = b.dataset.p;
@@ -451,14 +488,23 @@
           $("#presetHint").textContent = hint;
           $$("#presets .chip").forEach((x) => x.classList.toggle("on", x === b));
           toast("已切换并试听");
-        }).catch(() => toast("保存失败", true));
+        }).catch(showError);
     }));
     const vol = $("#chimeVol");
     vol.addEventListener("input", () => { $("#chimeVolVal").textContent = vol.value + "%"; });
-    vol.addEventListener("change", () =>
-      post("/api/v1/admin/chime", { volume: +vol.value }).then(() => toast("音量已更新")).catch(() => {}));
+    vol.addEventListener("change", async () => {
+      vol.disabled = true;
+      try {
+        await post("/api/v1/admin/chime", { volume: +vol.value });
+        toast("音量已更新");
+      } catch (err) {
+        vol.value = (state.dev.chime || ch).volume;
+        if ($("#chimeVol") === vol) $("#chimeVolVal").textContent = vol.value + "%";
+        showError(err);
+      } finally { vol.disabled = false; }
+    });
     $("#chimeTest").addEventListener("click", () =>
-      post("/api/v1/admin/chime", { test: true }).then(() => toast("已发送试听")).catch(() => {}));
+      post("/api/v1/admin/chime", { test: true }).then(() => toast("已发送试听")).catch(showError));
   }
 
   function renderProfile() {
@@ -517,8 +563,8 @@
             <div class="kv-row">
               <span class="k">${esc(s.region || "—")}<br><span class="mono" style="font-size:10.5px">${esc(s.ip)}</span></span>
               <span class="v">${esc(s.ua || "")}<br>
-                <span class="fine">${ago(s.last_active)}</span>
-                ${s.current ? "" : ` · <span class="link" data-revoke="${s.id}">退出</span>`}
+                <span class="fine">${ago(s.last_active)}${s.current ? " · 本次登录" : s.active ? "" : " · 已结束"}</span>
+                ${s.current || !s.active ? "" : ` · <span class="link" data-revoke="${s.id}">退出</span>`}
               </span>
             </div>`).join("") : `<div class="empty">暂无记录</div>`}
         </div>
@@ -659,9 +705,9 @@
         ${list.length ? list.map((f) => `
           <div class="ticket">
             <div class="h">
-              <span class="badge ${(kindMap[f.kind] || ["", "muted"])[1]}">${(kindMap[f.kind] || [f.kind])[0]}</span>
+              <span class="badge ${(kindMap[f.kind] || ["", "muted"])[1]}">${esc((kindMap[f.kind] || [f.kind])[0])}</span>
               <b>${esc(f.title)}</b>
-              <span class="badge ${(statusMap[f.status] || ["", "muted"])[1]}">${(statusMap[f.status] || [f.status])[0]}</span>
+              <span class="badge ${(statusMap[f.status] || ["", "muted"])[1]}">${esc((statusMap[f.status] || [f.status])[0])}</span>
               <span class="fine" style="margin-left:auto">${date(f.created_at)}</span>
             </div>
             <div class="body">${esc(f.body || "")}</div>
@@ -727,8 +773,12 @@
     $("#title").textContent = TITLES[state.view][0];
     $("#subtitle").textContent = TITLES[state.view][1];
     try {
-      await loadDevice();
       await loadAccount();
+      await loadDevice();
+      if (!state.mac && ["device", "display", "content", "prefs", "chime"].includes(state.view)) {
+        renderBind(state.me);
+        return;
+      }
       (RENDER[state.view] || renderDevice)();
     } catch (e) {
       $("#view").innerHTML = `<div class="card"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`;
@@ -755,7 +805,7 @@
     $$(".nav-item").forEach((b) => b.addEventListener("click", () => { location.hash = "#" + b.dataset.view; }));
     window.addEventListener("hashchange", route);
 
-    try {
+    if (who.demo) try {
       const d = await api("/api/v1/portal/accounts");
       const sel = $("#who");
       sel.innerHTML = d.items.map((a) =>
@@ -766,7 +816,11 @@
       });
     } catch (e) { /* ignore */ }
 
-    try { await loadAccount(); } catch (e) { /* ignore */ }
+    $("#targetDevice").addEventListener("change", (e) => {
+      const url = new URL(location.href);
+      url.searchParams.set("mac", e.target.value);
+      location.href = url.toString();
+    });
     await route();
 
     // 秒针走动：设备页/表盘缩略图每秒重画
@@ -776,7 +830,7 @@
     setInterval(async () => {
       try {
         await loadDevice();
-        if (state.view === "device") {
+        if (state.dev && state.view === "device") {
           drawPreview();
           const cur = (state.dev.pages && state.dev.pages.current) || "clock";
           $$("#quick .chip").forEach((b) => b.classList.toggle("on", b.dataset.p === cur));

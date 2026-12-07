@@ -28,8 +28,8 @@ inline void verdict(const char *name, bool ok, const char *detail = "") {
 }
 
 // 单音（自检用），不走预设那套包络
-inline void tone(float f, uint16_t ms, float amp = 0.9f) {
-  if (!i2s_bus::g_ready) return;
+inline bool tone(float f, uint16_t ms, float amp = 0.9f) {
+  if (!i2s_bus::g_ready) return false;
   const int total = AUDIO_RATE * ms / 1000;
   int16_t buf[256];
   for (int i = 0; i < total; i += 256) {
@@ -38,16 +38,18 @@ inline void tone(float f, uint16_t ms, float amp = 0.9f) {
       float t = (float)(i + k) / AUDIO_RATE;
       buf[k] = (int16_t)(sinf(2 * PI * f * t) * amp * 30000);
     }
-    i2s_bus::writeMono(buf, n);
+    if (!i2s_bus::writeMono(buf, n)) return false;
   }
+  return true;
 }
 
 // 响 n 声：第几段响几声，人耳不用看表就能记住
-inline void beeps(int n, float f = 700.0f) {
+inline bool beeps(int n, float f = 700.0f) {
   for (int i = 0; i < n; i++) {
-    tone(f, 320, 0.95f);
+    if (!tone(f, 320, 0.95f)) return false;
     delay(240);
   }
+  return true;
 }
 
 
@@ -85,15 +87,17 @@ inline void powerScan() {
 
 // 持续放音（拍照/量电压用）。在独立任务里跑，串口和界面不受影响。
 inline volatile bool g_holdRun = false;
+inline volatile bool g_holdActive = false;
 inline volatile unsigned long g_holdUntil = 0;
 
 inline void holdTask(void *) {
   es8311::volume(100);
   es8311::mute(false);
   digitalWrite(PIN_PA_EN, HIGH);
-  while (g_holdRun && millis() < g_holdUntil) tone(700.0f, 400, 0.95f);
+  while (g_holdRun && millis() < g_holdUntil && tone(700.0f, 400, 0.95f)) {}
   digitalWrite(PIN_PA_EN, LOW);
   g_holdRun = false;
+  g_holdActive = false;
   Serial.println("HOLD: 结束");
   vTaskDelete(nullptr);
 }
@@ -103,13 +107,16 @@ inline void holdStart(int seconds, float freq_hz) {
   if (g_holdRun) { g_holdUntil = millis() + (unsigned long)seconds * 1000UL; return; }
   (void)freq_hz;
   g_holdRun = true;
+  g_holdActive = true;
   g_holdUntil = millis() + (unsigned long)seconds * 1000UL;
-  xTaskCreatePinnedToCore(holdTask, "hold", 4096, nullptr, 1, nullptr, 0);
+  if (xTaskCreatePinnedToCore(holdTask, "hold", 4096, nullptr, 1, nullptr, 0) != pdPASS) {
+    g_holdRun = false;
+    g_holdActive = false;
+  }
 }
 
 inline void holdStop() {
   g_holdRun = false;
-  digitalWrite(PIN_PA_EN, LOW);
 }
 
 inline void run() {
@@ -185,11 +192,11 @@ inline void run() {
     digitalWrite(PIN_PA_EN, st.pa ? HIGH : LOW);
     delay(40);
     Serial.printf("STAGE %d 声｜%s\n", st.n, st.label);
-    beeps(st.n);
+    verdict(st.label, beeps(st.n), "PCM TX");
     delay(900);
   }
   digitalWrite(PIN_PA_EN, LOW);
-  es8311::write(0x0D, 0xFB);
+  es8311::write(0x0D, 0x01);  // 自检结束后恢复正常播放所需的模拟供电。
 
   // 7. 顺带看 ADC 是否还在出数据（能出说明时钟链路是通的）
   es8311::write(0x0E, 0x02);
@@ -205,8 +212,7 @@ inline void run() {
 
   Serial.printf("===== %d/%d PASS =====\n", g_pass, g_total);
   if (g_pass == g_total) {
-    Serial.println("结论：电气链路全部通过。若仍无声，问题在 codec 之后的模拟部分");
-    Serial.println("      （功放 NS4150B / 喇叭 / 耦合电容），需硬件确认。");
+    Serial.println("I2C、寄存器与 I2S 初始化通过。扬声器输出以实际试听为准。");
   } else {
     Serial.println("结论：见上面 FAIL 项。");
   }
