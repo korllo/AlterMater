@@ -32,6 +32,15 @@ static void clockAndSync() {
   assert(!newer("tfx1-0.4.1junk", "tfx1-0.3.6"));
   assert(uuid("ca5edf05-75d3-42c3-aa8a-f02b1b76faf1") && !uuid("xyz"));
 
+  StaticJsonDocument<256> weather;
+  weather["temp"]=nullptr; weather["humidity"]=0; weather["low"]=-3;
+  weather["aqi"]=true;
+  assert(weatherNumber(weather.as<JsonObjectConst>(),"temp")==INT_MIN);
+  assert(weatherNumber(weather.as<JsonObjectConst>(),"high")==INT_MIN);
+  assert(weatherNumber(weather.as<JsonObjectConst>(),"humidity")==0);
+  assert(weatherNumber(weather.as<JsonObjectConst>(),"low")==-3);
+  assert(weatherNumber(weather.as<JsonObjectConst>(),"aqi")==INT_MIN);
+
   StaticJsonDocument<1024> todoDoc;
   assert(openTodoCount(todoDoc.as<JsonArrayConst>()) == -1);
   JsonArray todos = todoDoc.to<JsonArray>();

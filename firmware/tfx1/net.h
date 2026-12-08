@@ -16,6 +16,9 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <time.h>
+#include <esp_sntp.h>
+#include <esp_timer.h>
+#include "sync_http.h"
 #include <sys/time.h>
 #include "config.h"
 
@@ -34,6 +37,18 @@
 // setCACertBundle updates library-global state: configure all clients before
 // starting either task, never replace the bundle during a TLS handshake.
 extern const uint8_t caBundle[] asm("_binary_x509_crt_bundle_start");
+// Keep the TLS validity clock independent of configurable LAN snapshot timestamps.
+static portMUX_TYPE clockMux=portMUX_INITIALIZER_UNLOCKED;
+static int64_t sntpBase=0;
+inline void networkTimeSample(struct timeval *tv) {
+  if(!tv || tv->tv_sec<=1600000000) return;
+  int64_t base=tv->tv_sec-esp_timer_get_time()/1000000;
+  portENTER_CRITICAL(&clockMux); sntpBase=base; portEXIT_CRITICAL(&clockMux);
+}
+inline time_t certificateTime() {
+  portENTER_CRITICAL(&clockMux); int64_t base=sntpBase; portEXIT_CRITICAL(&clockMux);
+  return base ? time_t(base+esp_timer_get_time()/1000000) : 0;
+}
 class DeviceTLSClient : public WiFiClientSecure {
   static uint64_t stamp(int year, int month, int day, int hour, int minute, int second) {
     return (((((uint64_t)year * 100 + month) * 100 + day) * 100 + hour) * 100 + minute) * 100 + second;
@@ -46,7 +61,7 @@ public:
   int connect(const char *host, uint16_t port) override {
     // The bundled SDK enables CA/hostname verification but compiles mbedTLS
     // without HAVE_TIME_DATE. Check the peer chain's validity periods here.
-    time_t now = time(nullptr);
+    time_t now = certificateTime();
     struct tm utc{};
     if (now < 1600000000 || !gmtime_r(&now, &utc)) return 0;
     if (!WiFiClientSecure::connect(host, port)) return 0;
@@ -78,7 +93,6 @@ inline void setupTLS() {
 }
 
 bool g_needRender = false;
-unsigned long g_stallMs = 0;
 volatile bool g_portalActive = false;
 bool g_retrySavedWiFi = false;
 String g_apSsid, g_apPassword;
@@ -164,10 +178,10 @@ struct AppState {
   String title, detail;
   int brightness = 60, volume = 50;
   String city = "";
-  int temp = 0;
+  int temp = INT_MIN;
   String wtext;
-  int wlow = 0, whigh = 0;
-  int humidity = 0, aqi = 0;
+  int wlow = INT_MIN, whigh = INT_MIN;
+  int humidity = INT_MIN, aqi = INT_MIN;
   String obsTime;
   TodoItem todos[4];
   int todoCount = 0, todoOpenCount = -1;
@@ -670,6 +684,7 @@ inline void startPortal(bool retrySavedWiFi = false) {
 
 inline void startNetworkClock() {
   // SNTP runs asynchronously; TLS clients reject handshakes until UTC is usable.
+  sntp_set_time_sync_notification_cb(networkTimeSample);
   configTime(0, 0, NTP_SERVER2, "pool.ntp.org", "time.cloudflare.com");
 }
 
@@ -695,8 +710,7 @@ inline bool connectWiFi() {
   unsigned long started = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - started < WIFI_TIMEOUT_MS) delay(100);
   if (WiFi.status() != WL_CONNECTED) return false;
-  startNetworkClock();
-  return true;
+  return true; // netTask starts SNTP on the first association.
 }
 
 inline void stopSetup() {
@@ -894,8 +908,44 @@ template<size_t N> inline void copyAlertField(char (&dest)[N], const char *src) 
   dest[len] = 0;
 }
 
+struct SyncAllocator {
+  void *allocate(size_t n) {
+    void *p=heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+  }
+  void deallocate(void *p) {free(p);}
+  void *reallocate(void *p,size_t n) {return realloc(p,n);}
+};
+
+struct SyncResult {
+  const char *io="none", *json="unread";
+  int status=0, expected=-1;
+  unsigned request=0, bytes=0, ms=0;
+};
+static SyncResult lastSync,lastError,lastFull;
+static unsigned syncPasses=0,syncFailures=0;
+static std::atomic<const char*> syncPhase{"idle"};
+static const char *otaDecision="unseen";
+inline void printNetworkStatus() {
+  AppGuard lk;
+  Serial.printf("NET:STATUS wifi=%d utc=%d phase=%s io=%s http=%d req=%u len=%d rx=%u ms=%u json=%s "
+                "ok=%u fail=%u last_err=%s err_http=%d err_rx=%u err_json=%s full_rx=%u "
+                "ota=%s receipt=%d busy=%d\n",
+    int(WiFi.status()==WL_CONNECTED),int(certificateTime()!=0),syncPhase.load(),lastSync.io,
+    lastSync.status,lastSync.request,lastSync.expected,lastSync.bytes,lastSync.ms,lastSync.json,
+    syncPasses,syncFailures,lastError.io,lastError.status,lastError.bytes,lastError.json,lastFull.bytes,
+    otaDecision,int(g_bootUpgrade.length()!=0),int(g_busyId.length()!=0));
+}
+
 inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst metadata) {
-  if (g_bootUpgrade.length()) return;
+  const bool ota=cmd.startsWith("OTA:");
+  if (g_bootUpgrade.length()) {if(ota) otaDecision="prior_receipt"; return;}
+  if(ota) {
+    if(id.isEmpty()) {otaDecision="missing_id"; return;}
+    if(id==g_ack) {otaDecision="already_acked"; return;}
+    if(g_updating || g_busyId.length() || g_otaSpec.length()) {otaDecision="busy"; return;}
+    if(g_retryCommandAt && (int32_t)(millis()-g_retryCommandAt)<0) {otaDecision="backoff"; return;}
+  }
   if (id.length() && (id == g_ack || g_busyId.length() ||
       (g_retryCommandAt && (int32_t)(millis() - g_retryCommandAt) < 0))) return;
   g_retryCommandAt = 0;
@@ -939,8 +989,8 @@ inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst m
     if (queueAudio(AudioKind::Dynamic, 1, app.volume, "", id, cmd.substring(wide ? 8 : 6),
                    wide ? speech::Format::MuLaw16 : speech::Format::Pcm8, &card, AudioUse::Weather)) g_busyId = id;
     return;
-  } else if (cmd.startsWith("OTA:")) {
-    if (id.isEmpty() || g_updating || g_busyId.length() || g_otaSpec.length()) return;
+  } else if (ota) {
+    otaDecision="accepted";
     g_otaSpec = cmd; // keep even an empty/malformed spec for a correlated failure report
     g_busyId = id;
     return;
@@ -952,20 +1002,22 @@ inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst m
 }
 
 // 解析并应用一次同步载荷（短轮询与长轮询共用）
-inline bool applySyncBody(String &body, bool &changed) {
+inline bool applySyncBody(const char *body, bool &changed, SyncResult &result) {
   // 静态文档只分配一次，避免每秒 malloc 造成堆碎片
-  static DynamicJsonDocument doc(24576);
+  static BasicJsonDocument<SyncAllocator> doc(49152);
   doc.clear();
-  DeserializationError err = deserializeJson(doc, body);
+  DeserializationError err = deserializeJson(doc, body,result.bytes);
   if (err || !device_policy::validSnapshot(doc.as<JsonObjectConst>())) {
-    LOGF("[sync] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
+    result.json=err ? err.c_str() : "schema";
+    LOGF("[sync] JSON 失败: %s  body=%u B\n", err.c_str(), result.bytes);
     return false;
   }
 
+  result.json="accepted";
   app.rev = doc["rev"] | app.rev;
 
   long st = doc["server_time"] | 0;
-  if (st > 1600000000L) {
+  if (st > 1600000000L && labs(st-time(nullptr))>1) {
     struct timeval tv = {(time_t)st, 0};
     settimeofday(&tv, nullptr);      // 系统时间统一用 UTC
   }
@@ -1012,12 +1064,12 @@ inline bool applySyncBody(String &body, bool &changed) {
   JsonObject w = doc["weather"];
   if (!w.isNull()) {
     app.city = String((const char*)(w["city"] | ""));
-    app.temp = w["temp"] | 0;
+    app.temp = device_policy::weatherNumber(w, "temp");
     app.wtext = String((const char*)(w["text"] | ""));
-    app.wlow = w["low"] | 0;
-    app.whigh = w["high"] | 0;
-    app.humidity = w["humidity"] | 0;
-    app.aqi = w["aqi"] | 0;
+    app.wlow = device_policy::weatherNumber(w, "low");
+    app.whigh = device_policy::weatherNumber(w, "high");
+    app.humidity = device_policy::weatherNumber(w, "humidity");
+    app.aqi = device_policy::weatherNumber(w, "aqi");
     app.wunit = String((const char*)(w["unit"] | "C"));
     app.obsTime = String((const char*)(w["obs_time"] | ""));
   }
@@ -1111,6 +1163,8 @@ inline bool applySyncBody(String &body, bool &changed) {
   JsonArray cmds = doc["cmd"];
   if (!cmds.isNull()) {
     const char *id = doc["cmd_id"] | "";
+    if(cmds.size() && cmds[0].is<const char*>() && !strncmp(cmds[0].as<const char*>(),"OTA:",4) &&
+        (!device_policy::uuid(id) || cmds.size()!=1)) otaDecision="bad_envelope";
     if (!doc.containsKey("cmd_id") || (device_policy::uuid(id) && cmds.size() == 1)) {
       for (JsonVariant item : cmds) {
         if (item.is<const char*>()) acceptCommand(item.as<String>(), id,
@@ -1136,11 +1190,6 @@ struct KaClient {
 };
 
 static KaClient ka;
-
-// 单次请求的整体预算：超过就丢连接，绝不让主循环陪着等
-#ifndef KA_BUDGET_MS
-#define KA_BUDGET_MS 6000
-#endif
 
 inline void kaClose() {
   if (ka.c) {
@@ -1177,7 +1226,7 @@ inline bool kaEnsure(const String &host, int port, bool tls) {
     static WiFiClient plain;
     ka.c = &plain;
   }
-  ka.c->setTimeout(1);
+  ka.c->setTimeout(5);
   if (!ka.c->connect(host.c_str(), (uint16_t)port)) { kaClose(); return false; }
   ka.host = host;
   ka.port = port;
@@ -1187,67 +1236,51 @@ inline bool kaEnsure(const String &host, int port, bool tls) {
 }
 
 // 返回 HTTP 状态码（0 = 网络层失败），body 写入 out
-inline int kaGet(const String &url, String &out) {
-  String host, path;
-  int port = 443;
-  bool tls = true;
-  if (!kaSplit(url, host, port, path, tls)) return -1;
+inline bool kaGet(const String &url,char *out,SyncResult &result,uint32_t firstByteMs) {
+  String host,path; int port; bool tls;
+  if(!kaSplit(url,host,port,path,tls)) {result.io="url"; return false;}
+  if(tls && !certificateTime()) {result.io="await_utc"; return false;}
+  syncPhase="connect";
+  if(!kaEnsure(host,port,tls)) {result.io="connect"; return false;}
+  ++ka.uses;
+  String req="GET "+path+" HTTP/1.1\r\nHost: "+host;
+  if(port!=(tls ? 443 : 80)) req+=":"+String(port);
+  req+="\r\nUser-Agent: AlterMater/" FW_VERSION "\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n";
+  String key=trustedDeviceKey(url);
+  if(key.length()) req+="X-TFX-Device-Key: "+key+"\r\n";
+  req+="\r\n";
+  result.request=req.length();
+  syncPhase="write";
+  if(ka.c->print(req)!=req.length()) {result.io="write"; kaClose(); return false;}
 
-  for (int attempt = 0; attempt < 2; attempt++) {
-    if (!kaEnsure(host, port, tls)) { delay(120); continue; }
-    ka.uses++;
-
-    unsigned long started = millis();
-    String req = "GET " + path + " HTTP/1.1\r\nHost: " + host +
-                 "\r\nUser-Agent: AlterMater/" FW_VERSION +
-                 "\r\nAccept: */*\r\nConnection: keep-alive\r\n";
-    String key=trustedDeviceKey(url);
-    if(key.length()) req += "X-TFX-Device-Key: "+key+"\r\n";
-    req += "\r\n";
-    if (ka.c->print(req) == 0) { kaClose(); continue; }
-
-    // 状态行
-    String line = ka.c->readStringUntil('\n');
-    if (!line.startsWith("HTTP/")) { kaClose(); continue; }
-    int sp = line.indexOf(' ');
-    int code = (sp > 0) ? line.substring(sp + 1).toInt() : 0;
-
-    // 头
-    int clen = -1;
-    bool chunked = false;
-    for (int i = 0; i < 24; i++) {
-      if (millis() - started > KA_BUDGET_MS) { kaClose(); return 0; }
-      String h = ka.c->readStringUntil('\n');
-      if (h.length() == 0 || h == "\r") break;
-      String hl = h;
-      hl.toLowerCase();
-      if (hl.startsWith("content-length:")) clen = hl.substring(15).toInt();
-      else if (hl.indexOf("transfer-encoding:") == 0 && hl.indexOf("chunked") > 0) chunked = true;
-    }
-
-    out = "";
-    if (code == 200 || code == 204) {
-      if (clen >= 0) {
-        if (clen > 32768 || !out.reserve(clen)) { kaClose(); return 0; }
-        char buf[512];
-        int left = clen;
-        while (left > 0) {
-          if (millis() - started > KA_BUDGET_MS) { kaClose(); return 0; }
-          int want = left > (int)sizeof(buf) ? (int)sizeof(buf) : left;
-          int n = ka.c->readBytes(buf, want);
-          if (n <= 0) { kaClose(); return 0; }   // 读到一半断了：当作失败
-          out.concat(buf, n);
-          left -= n;
-        }
-      } else if (chunked) {
-        kaClose();                                // 不用 chunked，遇到就重连
-        return 0;
+  sync_http::Response response;
+  const uint32_t start=millis();
+  sync_http::Budget budget{start,start,firstByteMs};
+  char data[768];
+  syncPhase="read";
+  while(!response.done()) {
+    if(budget.expired(millis())) {response.fail("timeout"); break;}
+    int available=ka.c->available();
+    if(available>0) {
+      int n=ka.c->read(reinterpret_cast<uint8_t*>(data),min(available,int(sizeof data)));
+      if(n<0) {response.fail("read"); break;}
+      if(n>0) {
+        budget.advanced(millis());
+        if(!response.feed(data,n,[&](const char *p,size_t count){
+          memcpy(out+response.bytes,p,count);
+          return true;
+        })) break;
+        continue;
       }
     }
-    if (code != 200) kaClose();
-    return code;
+    if(!ka.c->connected()) {response.eof(); break;}
+    delay(3);
   }
-  return 0;
+  result.status=response.code; result.expected=response.length; result.bytes=response.bytes;
+  bool ok=response.done() && response.code==200;
+  result.io=!response.done() ? response.error : ok ? "ok" : "http";
+  if(!ok || response.close) kaClose();
+  return ok;
 }
 
 inline String syncUrl(const char *endpoint) {
@@ -1264,23 +1297,30 @@ inline String syncUrl(const char *endpoint) {
 }
 
 inline bool syncOnce() {
-  String body;
-  unsigned long t0 = millis();
+  static char *body=nullptr;
+  if(!body) body=static_cast<char*>(SyncAllocator().allocate(sync_http::maxBody));
+  if(!body) {
+    AppGuard lk; lastSync=SyncResult{}; lastSync.io="memory"; lastError=lastSync; ++syncFailures;
+    return false;
+  }
+  uint32_t t0=millis();
+  SyncResult result;
 #if USE_LONG_POLL
-  HTTPClient http;
-  http.setConnectTimeout(6000);
-  http.setTimeout(35000);
-  if (!httpBeginEx(http, syncUrl("/device/wait") + "&t=25", true)) return false;
-  int code = http.GET();
-  if (code == 200) body = http.getString();
-  http.end();
-  if (code != 200) { tlsClientLong().stop(); return false; }
+  String url=syncUrl("/device/wait")+"&t=25";
+  bool received=kaGet(url,body,result,35000);
 #else
-  if (kaGet(syncUrl("/device/sync"), body) != 200) return false;
+  bool received=kaGet(syncUrl("/device/sync"),body,result,12000);
 #endif
+  syncPhase="apply";
   AppGuard lk;
-  bool changed = false;
-  if (!applySyncBody(body, changed)) return false;
+  bool changed=false;
+  bool applied=received && applySyncBody(body,changed,result);
+  result.ms=millis()-t0;
+  lastSync=result;
+  syncPhase="idle";
+  if(!applied) {lastError=result; ++syncFailures; return false;}
+  ++syncPasses;
+  if(changed) lastFull=result;
   g_needRender |= changed || !app.online;
   app.online = true;
   app.lastOkMs = millis();
@@ -1289,11 +1329,13 @@ inline bool syncOnce() {
 }
 
 inline bool serviceUpgrade();
+inline void finishUpgradeReport();
 inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
                             int code,int percent,bool fromUpdater=false);
 inline void netTask(void *) {
   unsigned long lastAssociation = 0, failedAt = 0, backoff = 0;
   bool hadLink = false;
+  uint32_t lastStallReport=0;
   device_policy::BootReport boot;
   for (;;) {
     if (g_portalActive) { delay(100); continue; }
@@ -1306,7 +1348,9 @@ inline void netTask(void *) {
       kaClose();
       WiFi.reconnect();
     }
+    if(connected) finishUpgradeReport();
     if (connected && syncOnce()) {
+      if(serviceUpgrade()) continue;
       boot.afterSync(millis(),[](){
         String page;
         { AppGuard lk; page=app.page; }
@@ -1314,9 +1358,15 @@ inline void netTask(void *) {
         return postDeviceEvent("boot",page,nullptr,nullptr,0,-1,true);
       });
       if (failedAt) {
-        AppGuard lk;
-        g_stallMs = millis() - failedAt;
-        failedAt = 0;
+        uint32_t now=millis(), stalled=now-failedAt;
+        failedAt=0;
+        if(stalled>5000 && (!lastStallReport || now-lastStallReport>=60000)) {
+          lastStallReport=now;
+          String page;
+          { AppGuard lk; page=app.page; }
+          kaClose();
+          postDeviceEvent("net_stall_"+String(stalled/1000),page,nullptr,nullptr,0,-1,true);
+        }
       }
       backoff = 0;
       if (syncMarket()) { AppGuard lk; g_needRender = true; }
@@ -1555,7 +1605,7 @@ inline void finishUpgradeReport() {
   if(!device_ota::read(g_bootUpgrade.c_str(),FW_VERSION,result)) {
     // Old firmware could leave a version-only marker after it acknowledged
     // the command. It no longer contains a reliable command identity.
-    if(erase()) g_bootUpgrade="";
+    if(erase()) {AppGuard lk; g_bootUpgrade="";}
     return;
   }
   if(result.code==device_ota::Ok) {
@@ -1566,8 +1616,13 @@ inline void finishUpgradeReport() {
   }
   if(device_ota::finish(result,[](const device_ota::Receipt &r){
     String type=r.code ? String("ota_fail_")+r.code : String("ota_ok");
-    return postDeviceEvent(type,app.page,r.id,r.version,r.code,r.code?-1:100);
-  },[](const char *id){return g_ack==id || persistAck(id);},erase)) g_bootUpgrade="";
+    String page;
+    { AppGuard lk; page=app.page; }
+    kaClose();
+    return postDeviceEvent(type,page,r.id,r.version,r.code,r.code?-1:100,true);
+  },[](const char *id){AppGuard lk; return g_ack==id || persistAck(id);},erase)) {
+    AppGuard lk; g_bootUpgrade="";
+  }
 }
 
 inline time_t localEpoch() { return time(nullptr) + app.tzOffset; }

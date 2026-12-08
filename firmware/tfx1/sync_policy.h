@@ -1,7 +1,12 @@
 #pragma once
 #include <ArduinoJson.h>
+#include <limits.h>
 
 namespace device_policy {
+
+inline int weatherNumber(JsonObjectConst weather, const char *key) {
+  return weather[key].is<int>() ? weather[key].as<int>() : INT_MIN;
+}
 
 // Snapshots carry the complete array. Only the first four labels need RAM.
 inline int openTodoCount(JsonArrayConst todos) {

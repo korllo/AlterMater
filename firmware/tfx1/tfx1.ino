@@ -123,6 +123,7 @@ void handleCommand(String cmd) {
   String raw = cmd;        // 反序列化/串口原始大小写，URL 必须保留
   cmd.toUpperCase();
 
+  if (cmd == "NET:STATUS") { printNetworkStatus(); return; }
   if (cmd == "PING") { Serial.println("PONG:TFX1"); return; }
   if (cmd == "STATUS") {
     Serial.printf("STATUS:%s,REV:%d,PAGE:%s,FACE:%s,TOUCH:%ld,BASE:%ld,IP:%s,BACKEND:%s\n",
@@ -373,12 +374,6 @@ void loop() {
     }
     if (g_reboot) ESP.restart();
 
-    finishUpgradeReport();
-
-    if (!g_updating && g_stallMs > 5000 && app.online) {
-      postEvent("net_stall_" + String(g_stallMs / 1000), app.page);
-      g_stallMs = 0;
-    }
 
     static device_policy::HourlyClock hourly;
     time_t utc = time(nullptr);

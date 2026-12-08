@@ -354,7 +354,7 @@ inline void pageWeather() {
   spr.setTextColor(C_DIM, C_BG);
   DT(app.city.length() ? app.city : "—", 16, 14);
 
-  if (app.aqi > 0) {
+  if (app.aqi >= 0) {
     char aq[16];
     snprintf(aq, sizeof(aq), "AQI %d", app.aqi);
     int w = spacedWidth(sanitize(aq)) + 16;
@@ -366,26 +366,30 @@ inline void pageWeather() {
     DT(aq, 216, 14);
   }
 
-  char buf[8];
-  snprintf(buf, sizeof(buf), "%d", app.temp);
-  int tw = drawBigTime(buf, 108, 62, 64, C_RUN);
-  datum(ML_DATUM);
-  spr.setTextColor(C_RUN, C_BG);
-  DT(app.wunit == "F" ? "°F" : "°", 108 + tw / 2 + 6, 76);
+  if(app.temp==INT_MIN) {
+    spr.fillRoundRect(98,88,44,5,2,C_DIM);
+  } else {
+    char buf[12];
+    snprintf(buf,sizeof(buf),"%d",app.temp);
+    int tw=drawBigTime(buf,108,62,64,C_RUN);
+    datum(ML_DATUM);
+    spr.setTextColor(C_RUN,C_BG);
+    DT(app.wunit=="F" ? "°F" : "°",108+tw/2+6,76);
+  }
 
   datum(MC_DATUM);
   spr.setTextColor(C_TXT, C_BG);
   DT(app.wtext, 120, 152);
 
-  if (app.humidity > 0) {
+  if (app.humidity >= 0) {
     char hb[32];
     snprintf(hb, sizeof(hb), "%s %d%%", LL("humidity", ""), app.humidity);
     spr.setTextColor(C_DIM, C_BG);
     DT(hb, 120, 178);
   }
 
-  char lh[24];
-  snprintf(lh, sizeof(lh), "%d° / %d°", app.wlow, app.whigh);
+  String lh=(app.wlow==INT_MIN ? String("—") : String(app.wlow)+"°") + " / " +
+            (app.whigh==INT_MIN ? String("—") : String(app.whigh)+"°");
   datum(BL_DATUM);
   spr.setTextColor(C_DIM, C_BG);
   DT(lh, 16, 218);
@@ -720,7 +724,7 @@ inline void drawClockFace() {
     snprintf(date,sizeof date,"%d月%d日 %s",lt.tm_mon+1,lt.tm_mday,weekdays[lt.tm_wday]);
 
   char weather[10]="--", utility[12]="--";
-  bool hasWeather=app.obsTime.length() || app.wtext.length();
+  bool hasWeather=app.temp!=INT_MIN;
   if (hasWeather) snprintf(weather,sizeof weather,"%d",app.temp);
   const char *unit=hasWeather ? (app.wunit=="F" ? "°F" : "°C") : "";
   const char *weatherLabel=app.city.length() ? app.city.c_str() : (app.localeEn ? "Weather":"天气");
