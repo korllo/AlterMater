@@ -1,0 +1,164 @@
+"""Run real buyer, merchant and developer pages with fake users and devices, in isolated Chrome."""
+import html
+import json
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from test_firmware_web import CHROME, WEB
+
+
+FIXTURE = """
+const A='02:00:00:00:00:01', B='02:00:00:00:00:02';
+const devices=[{mac:A,name:'Desk A',fw:'tfx1-0.4.1'},{mac:B,name:'Desk B · North-east distribution facility front desk',fw:'tfx1-0.4.2'}];
+const calls=[], names=['flip','analog','rings','minimal','modular','pixel'];
+let hold, resume, gate = path => new Promise(r=>{resume=r});
+const account={id:9,name:'Buyer',company:'Studio',email:'buyer@example.invalid',devices};
+const st={locale:'zh-CN',device:{...devices[1],page:'clock',page_layout:true,reminders:true},device_online:true,
+  pages:{current:'clock',display_order:['clock','weather','todo']},face:'flip',faces:names.map(id=>({id,name:id})),
+  settings:{brightness:55},location:{utc_offset:0},alarms:[],timers:[],todos:[],quiet:{},server_time:1800000000};
+const q=s=>document.querySelector(s), qa=s=>Array.from(document.querySelectorAll(s)), sleep=n=>new Promise(r=>setTimeout(r,n));
+const wait=async(predicate,what)=>{for(let i=0;i<120;i++){if(predicate())return;await sleep(20)}throw Error('Timeout: '+what)};
+const check=(value,msg)=>{if(!value)throw Error(msg)};
+const change=el=>el.dispatchEvent(new Event('change',{bubbles:true}));
+window.confirm=()=>true;
+window.fetch=async(input,opts={})=>{
+ const u=new URL(input,'http://fixture.invalid'),p=u.pathname, mac=u.searchParams.get('mac');
+ const body=opts.body?JSON.parse(opts.body):null;calls.push({p,body,mac});
+ if(hold===p){hold='';await gate()}
+ let data={},status=200;
+ if(p==='/api/v1/auth/me')data={authed:!scenario.includes('login'),is_admin:true,need_setup:scenario==='adminlogin',
+   mail:false,account:{id:9,role:'owner',email:account.email},merchant_views:['devices','accounts','settings']};
+ else if(p==='/api/v1/portal/me')data={...account,devices:scenario==='bind'||(scenario==='bindsuccess'&&!new URLSearchParams(location.search).has('mac'))?[]:devices};
+ else if(p==='/api/v1/admin/state')data=st;
+ else if(p==='/api/v1/i18n')data={web:{},device:{}};
+ else if(p==='/api/v1/admin/firmware')data={firmware:{current:st.device.fw,status:'up_to_date',can_update:false}};
+ else if(p==='/api/v1/admin/face')st.face=body.face;
+ else if(p==='/api/v1/admin/pages')st.pages.display_order=body.display_order;
+ else if(p==='/api/v1/admin/alarm'&&body.action==='add')st.alarms.push({id:11,...body});
+ else if(p==='/api/v1/admin/alarm')st.alarms=[];
+ else if(p==='/api/v1/portal/profile')Object.assign(account,body);
+ else if(p==='/api/v1/portal/bind'&&scenario==='bindsuccess')data={ok:true,device:devices[1]};
+ else if(p==='/api/v1/portal/bind'){status=400;data={ok:false,error:'绑定码已失效'};}
+ else if(p==='/api/v1/mch/device-options')data={items:devices};
+ else if(p==='/api/v1/mch/meta')data={plans:{}};
+ else if(p==='/api/v1/mch/devices'||p==='/api/v1/mch/accounts')data={items:[],total:0,page:1,size:12};
+ else if(p==='/api/v1/auth/setup-admin'){status=403;data={error:'请在服务器本机完成首次设置'};}
+ else if(p==='/api/v1/auth/login'){status=401;data={error:'密码错误'};}
+ else throw Error('Unexpected fixture request '+p);
+ return new Response(JSON.stringify(data),{status});
+};
+"""
+
+CASES = {
+    'controls': ('portal/index.html', '?mac=02:00:00:00:00:02#display', """
+      await wait(()=>q('#savePages'),'display');check(document.documentElement.scrollWidth<=innerWidth+1,'no document overflow '+document.documentElement.scrollWidth);check(q('#targetDevice').value===B,'selected B');
+      check(qa('#faces canvas').length===6&&qa('#faces canvas').every(c=>c.getContext('2d').getImageData(0,0,1,1).data[3]===255),'six faces rendered');
+      const bounds=q('#savePages').getBoundingClientRect();check(bounds.left>=0&&bounds.right<=innerWidth,'save within real viewport');
+      q('[data-f="minimal"]').click();await wait(()=>q('[data-f="minimal"][aria-pressed=true]'),'face persistence');
+      q('#pageCatalog [data-page="timer"]').click();q('#savePages').click();
+      await wait(()=>q('#pg [data-p="timer"]'),'saved page switch');
+      check(calls.find(c=>c.p.endsWith('/pages')).body.expected_order.join()==='clock,weather,todo','prior order submitted');
+      location.hash='#content';await wait(()=>q('#alarmForm'),'alarm form');
+      q('#alarmTime').value='08:15';q('#alarmLabel').value='Desk reminder';q('#alarmForm').requestSubmit();
+      await wait(()=>q('[data-alarm-remove]'),'alarm added');check(st.alarms[0].time==='08:15','alarm time');
+      q('[data-alarm-remove]').click();await wait(()=>!q('[data-alarm-remove]'),'alarm removed');
+      check(calls.filter(c=>c.p.startsWith('/api/v1/admin/')).every(c=>c.mac===B),'all requests scoped to B');
+      location.hash='#profile';await wait(()=>q('#pEmail'),'profile');check(q('#pEmail').readOnly,'immutable login email');
+      q('#pName').value='New name';q('#pSave').click();await wait(()=>account.name==='New name','profile saved');
+      check(!('email' in calls.find(c=>c.p.endsWith('/profile')).body),'no login change submitted');
+    """),
+    'stale_buyer': ('portal/index.html', '?mac=removed#device', """
+      await wait(()=>q('#view').textContent.includes('当前设备不在'),'target missing');
+      check(!q('#deviceFirmware')&&!calls.some(c=>c.p.startsWith('/api/v1/admin/')),'no fallback device controls');
+      check(!q('#targetDevice').hidden&&q('#targetDevice').value==='','explicit selection required');
+    """),
+    'stale_dev': ('dev/index.html', '?mac=removed', """
+      await wait(()=>q('#targetDevice').options.length===3,'developer selection');
+      check(q('#targetDevice').value===''&&!calls.some(c=>c.p.startsWith('/api/v1/admin/')),'developer no fallback');
+    """),
+    'stale_gallery': ('dev/faces.html', '?mac=removed', """
+      await wait(()=>q('#grid').textContent.includes('不在'),'gallery unavailable state');
+      check(!calls.some(c=>c.p.startsWith('/api/v1/admin/')),'no other device preview');
+    """),
+    'bindsuccess': ('portal/index.html', '#device', """
+      if(!new URLSearchParams(location.search).has('mac')){
+        await wait(()=>q('#bindCode'),'unbound account');q('#bindCode').value='ab1234';q('#bindForm').requestSubmit();
+        await new Promise(()=>{});
+      }
+      await wait(()=>q('#deviceFirmware'),'bound overview');
+      check(q('#targetDevice').value===B&&calls.filter(c=>c.p.startsWith('/api/v1/admin/')).every(c=>c.mac===B),'newly bound device selected');
+    """),
+    'late_buyer': ('portal/index.html', '?mac=02:00:00:00:00:02#display', """
+      await wait(()=>q('[data-f="minimal"]'),'faces');hold='/api/v1/admin/face';
+      q('[data-f="minimal"]').click();await wait(()=>resume,'face request');
+      location.hash='#profile';await wait(()=>q('#pSave'),'new account view');resume();await sleep(150);
+      check(q('#pSave')&&!q('#faces'),'profile must survive earlier device mutation');
+    """),
+    'bind': ('portal/index.html', '#device', """
+      await wait(()=>q('#bindGo'),'binding form');q('#bindCode').value='ab1234';hold='/api/v1/portal/bind';
+      q('#bindGo').click();q('#bindGo').click();await wait(()=>resume,'binding request');
+      check(q('#bindGo').disabled,'binding disabled while pending');
+      check(calls.filter(c=>c.p.endsWith('/bind')).length===1,'single bind');
+      resume();await wait(()=>!q('#bindGo').disabled&&q('#toasts').textContent.includes('失效'),'can correct binding code');
+      check(calls.find(c=>c.p.endsWith('/bind')).body.code==='AB1234','normalized binding code');
+    """),
+    'merchant': ('admin/index.html', '?mac=removed#settings', """
+      await wait(()=>q('#settingsDevice'),'merchant settings');check(q('#settingsDevice').value===''&&!calls.some(c=>c.p.endsWith('/state')),'no other device selected');
+      hold='/api/v1/mch/devices';location.hash='#devices';await wait(()=>resume,'device list request');
+      location.hash='#accounts';await wait(()=>q('#accQ'),'merchant accounts');resume();await sleep(120);
+      check(q('#accQ')&&!q('#devQ'),'slow device page did not replace accounts');
+    """),
+    'login': ('portal/login.html', '', """
+      await wait(()=>q('#password').autocomplete==='current-password','login mode');check(q('#toReset').hidden,'no unusable email reset');
+      q('[data-t="register"]').click();check(q('#password').autocomplete==='new-password','registration mode');
+      q('[data-t="login"]').click();q('#email').value='buyer@example.invalid';q('#password').value='wrong-pass';
+      q('#form').requestSubmit();await wait(()=>q('#msg').textContent==='密码错误','login error');
+    """),
+    'adminlogin': ('admin/login.html', '', """
+      await wait(()=>!q('#confirmField').hidden,'first admin signup');
+      check(q('#hint').textContent.includes('服务器本机'),'local bootstrap instruction');
+      q('#password').value='example-secret';q('#confirm').value='example-secret';q('#form').requestSubmit();
+      await wait(()=>q('#msg').textContent.includes('服务器本机'),'bootstrap rejected feedback');
+    """),
+}
+
+
+class CustomerFlowsTest(unittest.TestCase):
+    @unittest.skipUnless(Path(CHROME).is_file(), "set CHROME_BIN to run customer UI checks")
+    def test_flows(self):
+        for name, (relative, route, actions) in CASES.items():
+            for width in (390, 1200):
+                with self.subTest(scenario=name, width=width), tempfile.TemporaryDirectory() as tmp:
+                    entry = WEB / relative
+                    page = entry.read_text(encoding='utf8')
+                    def local(match):
+                        attr, path = match.groups()
+                        asset = WEB / path.lstrip('/') if path.startswith('/') else entry.parent / path
+                        return attr + asset.as_uri() + '"'
+                    page = re.sub(r'((?:src|href)=")([^"]+\.(?:js|css))"', local, page)
+                    setup = f'<script>const scenario={json.dumps(name)};{FIXTURE}</script>'
+                    test = ("<script>document.addEventListener('DOMContentLoaded',async()=>{try{"
+                            + f"check(innerWidth==={width},'viewport '+innerWidth);"
+                            + actions + ";parent.postMessage('PASS','*')"
+                            + "}catch(e){parent.postMessage('FAIL '+e.stack,'*')}});</script>")
+                    fixture = Path(tmp) / 'fixture.html'
+                    fixture.write_text(page.replace('<head>', '<head>' + setup).replace('</body>', test + '</body>'), encoding='utf8')
+                    shell = Path(tmp) / 'shell.html'
+                    shell.write_text(f"""<output id="result">pending</output>
+                        <script>addEventListener('message',e=>document.querySelector('output').textContent=e.data)</script>
+                        <iframe style="width:{width}px;height:900px;border:0" src="{html.escape(fixture.as_uri()+route)}"></iframe>""", encoding='utf8')
+                    args = [CHROME, '--headless=new', '--no-first-run', '--disable-background-networking', '--disable-gpu',
+                            '--host-resolver-rules=MAP * ~NOTFOUND', '--user-data-dir=' + str(Path(tmp) / 'profile'),
+                            '--virtual-time-budget=7000', '--dump-dom', shell.as_uri()]
+                    run = subprocess.run(args, capture_output=True, encoding='utf8', errors='replace', timeout=35)
+                    result = re.search(r'<output id="result">(.*?)</output>', run.stdout, re.S)
+                    self.assertIsNotNone(result, run.stderr[-500:])
+                    self.assertEqual(html.unescape(result[1]), 'PASS')
+
+
+if __name__ == '__main__':
+    unittest.main()
+

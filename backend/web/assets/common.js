@@ -99,5 +99,10 @@
     };
   }
 
-  g.UI = { $, $$, api, toast, esc, ago, date, dt, num, initials, csv, debounce };
+  function deviceTarget(devices, requested) {
+    if (requested == null || requested === "") return devices[0];
+    return devices.find(d => d.mac.toUpperCase() === requested.toUpperCase());
+  }
+
+  g.UI = { $, $$, api, toast, esc, ago, date, dt, num, initials, csv, debounce, deviceTarget };
 })(window);

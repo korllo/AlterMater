@@ -73,22 +73,25 @@
 
 
   /* ---------------- 数据 ---------------- */
-  async function loadAccount() {
+  async function loadAccount(version = routeVersion) {
     const me = await api("/api/v1/portal/me?account=" + state.accountId);
+    if (version !== routeVersion) return;
     state.me = me;
     const devices = me.devices || [];
     const requested = new URLSearchParams(location.search).get("mac");
-    const selected = devices.find((d) => d.mac === (state.mac || requested)) || devices[0];
+    const selected = window.UI.deviceTarget(devices, state.mac || requested);
     const nextMac = selected ? selected.mac : null;
     if (nextMac !== state.mac) {
+      state.dev = null;
       layoutDraft = layoutBase = null;
       layoutNotice = "";
     }
     state.mac = nextMac;
     const picker = $("#targetDevice");
     picker.replaceChildren(...devices.map((d) => new Option(d.name + " · " + d.mac, d.mac)));
+    if (devices.length && !selected) picker.prepend(new Option("请选择设备", ""));
     picker.value = state.mac || "";
-    picker.hidden = devices.length < 2;
+    picker.hidden = devices.length < 2 && !(devices.length && !selected);
 
     if (me.name) document.title = me.name + " 的屏幕 · 小屏";
   }
@@ -99,7 +102,7 @@
     if (!mac) {
       state.dev = null;
       $("#devDot").className = "dot off";
-      $("#devText").textContent = "尚未绑定";
+      $("#devText").textContent = state.me?.devices?.length ? "请选择设备" : "尚未绑定";
       return;
     }
     const device = await api("/api/v1/admin/state?mac=" + encodeURIComponent(mac));
@@ -135,7 +138,7 @@
   /* ---------------- 设备概览 ---------------- */
   function renderBind(me) {
     $("#view").innerHTML = `
-      <div class="card" style="max-width:520px;margin:0 auto">
+      <form id="bindForm" class="card" style="max-width:520px;margin:0 auto">
         <div class="card-head"><div><h2>绑定你的屏幕</h2>
           <p>输入随设备提供的 6 位绑定码</p></div></div>
         <label class="field"><span class="field-label">绑定码</span>
@@ -146,15 +149,19 @@
           <input type="text" id="bindName" placeholder="例如 前台柜台的屏">
         </label>
         <div class="actions-row" style="margin-top:14px">
-          <button class="btn btn-primary" id="bindGo">绑定</button>
-          <button class="btn btn-quiet" id="bindHelp">找不到码？</button>
+          <button type="submit" class="btn btn-primary" id="bindGo">绑定</button>
+          <button type="button" class="btn btn-quiet" id="bindHelp">找不到码？</button>
         </div>
         <p class="fine" style="margin-top:12px">绑定后这块屏就只属于你，其他账号看不到也改不了。</p>
-      </div>`;
+      </form>`;
 
-    $("#bindGo").addEventListener("click", async () => {
+    const submit = $("#bindGo");
+    $("#bindForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
       const code = ($("#bindCode").value || "").trim().toUpperCase();
       if (code.length !== 6) { toast("绑定码是 6 位", true); return; }
+      submit.disabled = true;
       try {
         const result = await api("/api/v1/portal/bind", {
           method: "POST", body: { code, name: $("#bindName").value.trim() },
@@ -163,7 +170,7 @@
         const url = new URL(location.href);
         url.searchParams.set("mac", result.device.mac);
         location.href = url.toString();
-      } catch (e) { toast(e.message, true); }
+      } catch (e) { submit.disabled = false; toast(e.message, true); }
     });
     $("#bindCode").addEventListener("input", (e) => { e.target.value = e.target.value.toUpperCase(); });
     $("#bindHelp").addEventListener("click", () => {
@@ -183,6 +190,7 @@
   }
 
   function renderDevice() {
+    if (state.view !== "device") return;
     const me = state.me || {};
     if (!(me.devices && me.devices.length)) { renderBind(me); return; }
     const d = state.dev || {};
@@ -390,7 +398,7 @@
       layoutNotice = "保存失败，草稿已保留 · " + e.message;
     } finally {
       savingLayout = false;
-      if (state.view === "display" && state.mac === mac) {
+      if (state.view === "display" && state.mac === mac && $("#pageLayoutEditor")) {
         paintPageEditor();
         updatePageButtons($("#pg"), state.dev);
         $("#clockFaces").hidden = !savedPages(state.dev).includes("clock");
@@ -399,6 +407,7 @@
   }
 
   function renderDisplay() {
+    if (state.view !== "display") return;
     const d = state.dev || {};
     const s = d.settings || {};
     const faces = d.faces || [];
@@ -432,13 +441,13 @@
         <div class="pref-row">
           <div><div class="lbl">亮度</div><div class="sub">白天 60% 左右比较舒服</div></div>
           <div style="display:flex;align-items:center;gap:10px">
-            <input type="range" id="bright" min="5" max="100" value="${s.brightness || 60}" style="width:180px">
+            <input type="range" id="bright" aria-label="屏幕亮度" min="5" max="100" value="${s.brightness || 60}" style="width:180px">
             <span class="fine mono" id="brightVal" style="width:38px;text-align:right">${s.brightness || 60}%</span>
           </div>
         </div>
         <div class="pref-row">
           <div><div class="lbl">夜间调光</div><div class="sub">22:00 后自动降到 15%，不刺眼</div></div>
-          <button class="switch" id="night" role="switch" aria-checked="${s.night_mode ? "true" : "false"}"><span></span></button>
+          <button class="switch" id="night" aria-label="夜间调光" role="switch" aria-checked="${s.night_mode ? "true" : "false"}"><span></span></button>
         </div>
       </div>`;
 
@@ -584,6 +593,7 @@
   }
 
   function renderContent() {
+    if (state.view !== "content") return;
     const d = state.dev || {};
     const todos = d.todos || [];
     const timers = d.timers || [];
@@ -653,6 +663,7 @@
 
   /* ---------------- 偏好 ---------------- */
   function renderPrefs() {
+    if (state.view !== "prefs") return;
     const d = state.dev || {};
     const s = d.settings || {};
     const loc = d.location || {};
@@ -858,6 +869,7 @@
   }
 
   function renderChime() {
+    if (state.view !== "chime") return;
     const d = state.dev || {};
     const ch = d.chime || { enabled: false, volume: 60, preset: "westminster" };
     const speech = !!d.device?.speech;
@@ -874,7 +886,7 @@
         </div>
         <div class="pref-row">
           <div><div class="lbl">整点报时</div><div class="sub">${voiceMode ? "按设备当地时间，用英文读出当前整点" : "按设备当地时间播放所选钟声"}</div></div>
-          <button class="switch" id="chimeOn" role="switch" aria-checked="${ch.enabled ? "true" : "false"}"><span></span></button>
+          <button class="switch" id="chimeOn" aria-label="整点报时" role="switch" aria-checked="${ch.enabled ? "true" : "false"}"><span></span></button>
         </div>
         <div class="pref-row" style="display:${voiceMode ? "none" : "block"}">
           <div class="lbl">钟声音色</div>
@@ -984,6 +996,7 @@
   }
 
   function renderProfile() {
+    if (state.view !== "profile") return;
     const a = state.me || {};
     $("#view").innerHTML = `
       <div class="card">
@@ -991,13 +1004,12 @@
         <div class="grid grid-2">
           <label class="field"><span class="field-label">姓名</span><input type="text" id="pName" value="${esc(a.name || "")}"></label>
           <label class="field"><span class="field-label">公司</span><input type="text" id="pCompany" value="${esc(a.company || "")}"></label>
-          <label class="field"><span class="field-label">邮箱</span><input type="email" id="pEmail" value="${esc(a.email || "")}"></label>
+          <label class="field"><span class="field-label">登录邮箱</span><input type="email" id="pEmail" readonly value="${esc(a.email || "")}"></label>
           <label class="field"><span class="field-label">账号 ID</span><input type="text" value="#${esc(a.id || "")}" disabled></label>
         </div>
         <div class="actions-row" style="margin-top:14px">
           <button class="btn btn-primary" id="pSave">保存资料</button>
         </div>
-        <p class="fine" style="margin-top:10px">改邮箱需要重新验证（本期未接邮件服务，先记录变更）。</p>
       </div>
 
       <div class="card">
@@ -1017,7 +1029,6 @@
             account: state.accountId,
             name: $("#pName").value.trim(),
             company: $("#pCompany").value.trim(),
-            email: $("#pEmail").value.trim(),
           },
         });
         await loadAccount();
@@ -1029,6 +1040,7 @@
 
   /* ---------------- 安全 ---------------- */
   function renderSecurity() {
+    if (state.view !== "security") return;
     const a = state.me || {};
     const ss = a.sessions || [];
     $("#view").innerHTML = `
@@ -1103,6 +1115,7 @@
 
   /* ---------------- 套餐 ---------------- */
   function renderPlan() {
+    if (state.view !== "plan") return;
     const a = state.me || {};
     const used = a.used_minutes || 0;
     const quota = a.quota_minutes || 1;
@@ -1141,6 +1154,7 @@
 
   /* ---------------- 反馈 ---------------- */
   function renderFeedback() {
+    if (state.view !== "feedback") return;
     const a = state.me || {};
     const list = a.feedback || [];
     const statusMap = { open: ["待处理", "warn"], replied: ["已回复", "ok"], closed: ["已关闭", "muted"] };
@@ -1211,6 +1225,7 @@
 
   /* ---------------- 帮助 ---------------- */
   function renderHelp() {
+    if (state.view !== "help") return;
     const faqs = [
       ["屏幕突然不亮了怎么办？", "先看设备是否通电；再在「设备概览」点一次「屏幕自检」，如果四角标记能显示，说明屏幕正常，只是亮度太低或进入了夜间调光。"],
       ["换了 Wi-Fi 之后屏幕连不上？", "长按设备背面触摸键 3 秒，屏幕会进入配网热点（名字形如 TF-X1-xxxx），手机连上后打开 192.168.4.1 重新填写 Wi-Fi。"],
@@ -1242,7 +1257,9 @@
     plan: renderPlan, feedback: renderFeedback, help: renderHelp,
   };
 
+  let routeVersion = 0;
   async function route() {
+    const version = ++routeVersion;
     const v = (location.hash || "#device").slice(1);
     state.view = TITLES[v] ? v : "device";
     $$(".nav-item").forEach((b) => b.classList.toggle("on", b.dataset.view === state.view));
@@ -1250,13 +1267,20 @@
     $("#subtitle").textContent = TITLES[state.view][1];
     try {
       await loadAccount();
-      await loadDevice();
+      if (version !== routeVersion) return;
+      if (["device", "display", "content", "prefs", "chime"].includes(state.view)) await loadDevice();
+      if (version !== routeVersion) return;
       if (!state.mac && ["device", "display", "content", "prefs", "chime"].includes(state.view)) {
-        renderBind(state.me);
+        if (state.me.devices?.length) {
+          $("#view").innerHTML = '<div class="card"><div class="empty"><b>当前设备不在账号列表中</b>请在上方选择要查看的设备。</div></div>';
+        } else {
+          renderBind(state.me);
+        }
         return;
       }
       (RENDER[state.view] || renderDevice)();
     } catch (e) {
+      if (version !== routeVersion) return;
       $("#view").innerHTML = `<div class="card"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`;
     }
   }

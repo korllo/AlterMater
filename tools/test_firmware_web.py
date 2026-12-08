@@ -72,7 +72,9 @@ document.addEventListener('DOMContentLoaded',async()=>{
   allow=true;fw('update').click();fw('update').click();
   await until(()=>fw('status').textContent.includes('等待设备'),'queued');
   check(posts.length===1&&posts[0][0]===B&&posts[0][1]==='{}','only one targeted POST');
-  set('installing',{progress:42});await until(()=>fw('progress').value===42,'polled progress');
+  set('installing',{delivery_confirmed:false});fw('refresh').click();
+  await until(()=>fw('status').textContent==='等待设备确认','offered update waits for device receipt');
+  set('installing',{progress:42,delivery_confirmed:true});await until(()=>fw('progress').value===42,'polled progress');
   check(!fw('progress').hidden && fw('update').hidden,'installation cannot be repeated');
   set('failed',{can_update:true,message:'下载超时'});
   await until(()=>fw('update').textContent==='重试更新','polling failed result');

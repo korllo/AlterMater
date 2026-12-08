@@ -78,8 +78,10 @@
   }
 
   /* ---------------- 路由 ---------------- */
+  let viewRequest = 0;
+  let drawerRequest = 0;
   function route() {
-    if (firmwareOpener) closeDrawer();
+    closeDrawer();
     const v = (location.hash || "#overview").slice(1);
     state.view = state.allowedViews.includes(v) ? v : "overview";
     $$(".nav-item").forEach((b) => b.classList.toggle("on", b.dataset.view === state.view));
@@ -90,7 +92,10 @@
 
   /* ---------------- 概览 ---------------- */
   async function renderOverview() {
+    if (state.view !== "overview") return;
+    const request = ++viewRequest;
     const d = await api("/api/v1/mch/overview");
+    if (request !== viewRequest) return;
     const k = d.kpi;
     const max = Math.max.apply(null, d.trend.map((t) => t.minutes).concat([1]));
 
@@ -172,9 +177,12 @@
 
   /* ---------------- 账号列表 ---------------- */
   async function renderAccounts() {
+    if (state.view !== "accounts") return;
+    const request = ++viewRequest;
     const s = state.accounts;
     const qs = new URLSearchParams({ q: s.q, status: s.status, plan: s.plan, page: s.page, size: 10 });
     const d = await api("/api/v1/mch/accounts?" + qs);
+    if (request !== viewRequest) return;
 
     $("#view").innerHTML = `
       <div class="card">
@@ -236,7 +244,11 @@
 
   /* ---------------- 账号抽屉 ---------------- */
   async function openAccount(id) {
-    const a = await api("/api/v1/mch/accounts/" + id);
+    const request = ++drawerRequest;
+    let a;
+    try { a = await api("/api/v1/mch/accounts/" + id); }
+    catch (e) { if (request === drawerRequest) toast(e.message, true); return; }
+    if (request !== drawerRequest) return;
     const usage = (a.usage || []).slice().reverse();
     const maxU = Math.max.apply(null, usage.map((u) => u.minutes).concat([1]));
     const quotaPct = Math.min(100, Math.round((a.used_minutes || 0) / (a.quota_minutes || 1) * 100));
@@ -333,9 +345,12 @@
 
   /* ---------------- 设备 ---------------- */
   async function renderDevices() {
+    if (state.view !== "devices") return;
+    const request = ++viewRequest;
     const s = state.devices;
     const qs = new URLSearchParams({ q: s.q, status: s.status, page: s.page, size: 12 });
     const d = await api("/api/v1/mch/devices?" + qs);
+    if (request !== viewRequest) return;
 
     $("#view").innerHTML = `
       <div class="card">
@@ -409,8 +424,11 @@
 
   /* ---------------- 会话 ---------------- */
   async function renderSessions() {
+    if (state.view !== "sessions") return;
+    const request = ++viewRequest;
     const s = state.sessions;
     const d = await api("/api/v1/mch/sessions?" + new URLSearchParams({ q: s.q, page: s.page, size: 12 }));
+    if (request !== viewRequest) return;
 
     $("#view").innerHTML = `
       <div class="card">
@@ -447,7 +465,10 @@
 
   /* ---------------- 使用统计 ---------------- */
   async function renderUsage() {
+    if (state.view !== "usage") return;
+    const request = ++viewRequest;
     const d = await api("/api/v1/mch/usage?days=14");
+    if (request !== viewRequest) return;
     const max = Math.max.apply(null, d.series.map((x) => x.minutes).concat([1]));
     const totalMin = d.series.reduce((a, b) => a + b.minutes, 0);
     const totalSw = d.series.reduce((a, b) => a + b.switches, 0);
@@ -483,9 +504,12 @@
 
   /* ---------------- 工单 ---------------- */
   async function renderFeedback() {
+    if (state.view !== "feedback") return;
+    const request = ++viewRequest;
     const s = state.feedback;
     const qs = new URLSearchParams({ status: s.status, kind: s.kind, q: s.q, page: s.page, size: 10 });
     const d = await api("/api/v1/mch/feedback?" + qs);
+    if (request !== viewRequest) return;
 
     $("#view").innerHTML = `
       <div class="card">
@@ -601,7 +625,10 @@
 
   /* ---------------- 审计 ---------------- */
   async function renderAudit() {
+    if (state.view !== "audit") return;
+    const request = ++viewRequest;
     const d = await api("/api/v1/mch/audit?page=" + state.audit.page + "&size=20");
+    if (request !== viewRequest) return;
     $("#view").innerHTML = `
       <div class="card">
         <div class="card-head"><div><h2>操作记录</h2><p>只增不改，按时间倒序</p></div>
@@ -624,11 +651,14 @@
 
   /* ---------------- 设置 ---------------- */
   async function renderSettings() {
+    if (state.view !== "settings") return;
+    const request = ++viewRequest;
     const meta = state.meta || (state.meta = await api("/api/v1/mch/meta"));
     const devices = (await api("/api/v1/mch/device-options")).items;
     const requested = new URLSearchParams(location.search).get("mac");
-    const target = devices.find((d) => d.mac === requested) || devices[0];
+    const target = window.UI.deviceTarget(devices, requested);
     const st = target ? await api("/api/v1/admin/state?mac=" + encodeURIComponent(target.mac)) : {};
+    if (request !== viewRequest) return;
 
     $("#view").innerHTML = `
       <div class="split">
@@ -654,9 +684,9 @@
           <div class="kv">
             <div class="kv-row"><span class="k">后台地址</span><span class="v mono">${esc(st.backend_url || location.origin + "/api/v1")}</span></div>
             <div class="kv-row"><label class="k" for="settingsDevice">查看设备</label>
-              <select id="settingsDevice" class="select-inline">${devices.map((d) => `<option value="${esc(d.mac)}" ${target.mac === d.mac ? "selected" : ""}>${esc(d.name)} · ${esc(d.mac)}</option>`).join("")}</select></div>
+              <select id="settingsDevice" class="select-inline">${!target ? `<option value="" selected>${devices.length ? "请选择设备" : "暂无设备"}</option>` : ""}${devices.map((d) => `<option value="${esc(d.mac)}" ${target?.mac === d.mac ? "selected" : ""}>${esc(d.name)} · ${esc(d.mac)}</option>`).join("")}</select></div>
             <div class="kv-row"><span class="k">设备固件</span><span class="v mono">${esc((st.device && st.device.fw) || "—")}</span></div>
-            <div class="kv-row"><span class="k">设备在线</span><span class="v">${st.device_online ? badge("在线", "ok") : badge("离线", "muted")}</span></div>
+            <div class="kv-row"><span class="k">设备在线</span><span class="v">${!target ? "—" : st.device_online ? badge("在线", "ok") : badge("离线", "muted")}</span></div>
             <div class="kv-row"><span class="k">数据存储</span><span class="v mono">data/app.db · state.json</span></div>
           </div>
           <div class="actions-row" style="margin-top:14px">
@@ -750,6 +780,7 @@
   }
 
   function closeDrawer() {
+    drawerRequest++;
     const s = $("#scrim"), d = $("#drawer");
     if (s) s.remove();
     if (d) d.remove();
@@ -762,6 +793,7 @@
 
   /* ---------------- 调度 ---------------- */
   async function render() {
+    const request = viewRequest + 1;
     try {
       switch (state.view) {
         case "overview": return await renderOverview();
@@ -774,6 +806,7 @@
         case "settings": return await renderSettings();
       }
     } catch (e) {
+      if (request !== viewRequest) return;
       $("#view").innerHTML = `<div class="card"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`;
       $("#backDot").className = "dot off";
       $("#backText").textContent = "后台连接异常";

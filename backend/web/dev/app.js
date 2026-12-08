@@ -811,15 +811,21 @@
       if (!response.ok) throw new Error(data.error);
       const picker = $("#targetDevice");
       picker.replaceChildren(...data.items.map((d) => new Option(d.name + " · " + d.mac, d.mac)));
-      const selected = data.items.find((d) => d.mac === params.get("mac")) || data.items[0];
-      if (!selected) { toast("等待设备首次连接", true); return; }
-      targetMac = selected.mac;
-      picker.value = targetMac;
+      const selected = window.UI.deviceTarget(data.items, params.get("mac"));
       picker.addEventListener("change", () => {
         const url = new URL(location.href);
         url.searchParams.set("mac", picker.value);
         location.href = url.toString();
       });
+      if (!selected) {
+        const notice = data.items.length ? "当前设备不在列表中，请重新选择" : "等待设备首次连接";
+        picker.prepend(new Option(notice, ""));
+        picker.value = "";
+        toast(notice, true);
+        return;
+      }
+      targetMac = selected.mac;
+      picker.value = targetMac;
     } catch (err) { toast(err.message, true); return; }
     const qs = params.get("view");
     view = qs || localStorage.getItem("tfx1.view") || "overview";

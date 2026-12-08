@@ -42,7 +42,8 @@
       const hasProgress = f.status === "installing" && Number.isInteger(f.progress) && f.progress >= 0 && f.progress <= 100;
       part("current").textContent = version(f.current || device.current);
       part("latest").textContent = version(f.latest);
-      const status = labels[f.status] || "更新状态";
+      const waitingForReceipt = f.status === "installing" && f.delivery_confirmed === false && !hasProgress;
+      const status = waitingForReceipt ? "等待设备确认" : labels[f.status] || "更新状态";
       say(status + (hasProgress ? " · " + f.progress + "%" : ""), f.message === status ? "" : (f.message || ""));
       part("progress").hidden = !hasProgress;
       if (hasProgress) part("progress").value = f.progress;
