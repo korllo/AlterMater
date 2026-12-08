@@ -107,8 +107,7 @@ inline bool marimba(int hour24) {
  */
 inline bool play(int hour24, const String &id, int volume_pct, const weather_playback::Card *alert = nullptr) {
   if (!i2s_bus::g_ready) return false;
-  es8311::volume(volume_pct);
-  es8311::mute(volume_pct <= 0);
+  if(!es8311::volume(volume_pct) || !es8311::mute(volume_pct<=0)) return false;
   if (volume_pct <= 0) return true;
   digitalWrite(PIN_PA_EN, HIGH);
   delay(15);

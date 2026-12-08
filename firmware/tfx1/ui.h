@@ -755,7 +755,7 @@ inline void drawClockFace() {
 
 inline void render(bool animate = true) {
   AppGuard lk;   // 与网络任务共享 app 状态
-  if (g_portalActive || g_updating || !uiReady) return;
+  if (g_portalActive || (g_updating && !app.alarmActive) || !uiReady) return;
   unsigned long _rt0 = millis();
   if (!app.alarmActive) {
     weather_playback::Card card;

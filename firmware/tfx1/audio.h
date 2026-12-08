@@ -38,7 +38,11 @@ inline bool audioBegin() {
     audioError = "i2s: 驱动安装失败";
     return false;
   }
-  es8311::begin(0x01);
+  if(!es8311::begin(0x01)) {
+    i2s_bus::stop();
+    audioError="i2c: codec initialization failed";
+    return false;
+  }
 
   pinMode(PIN_PA_EN, OUTPUT);
   digitalWrite(PIN_PA_EN, LOW);   // 平时关功放，只在出声时打开
@@ -89,8 +93,10 @@ void finishAudioRequest(const AudioRequest &job, const char *result, bool ok);
 
 inline bool playSpeech(speech::Clip clip, int volume, const weather_playback::Card *alert) {
   if (!clip.data || !clip.bytes || !audioBegin()) return false;
-  es8311::volume(volume);
-  es8311::mute(volume <= 0);
+  if(!es8311::volume(volume) || !es8311::mute(volume<=0)) {
+    audioReady=false;audioError="i2c: codec volume or mute failed";
+    return false;
+  }
   if (volume <= 0) return true;
   digitalWrite(PIN_PA_EN, HIGH);
   delay(15);
@@ -125,9 +131,10 @@ inline void audioTask(void *) {
   AudioRequest job;
   for (;;) {
     if (xQueueReceive(audioQueue, &job, portMAX_DELAY) != pdTRUE) continue;
-    if (quietForPlayback(job)) {
+    bool quiet=quietForPlayback(job);
+    if (quiet || job.volume<=0) {
       delete job.alert; job.alert=nullptr;
-      finishAudioRequest(job,"quiet",true);
+      finishAudioRequest(job,quiet?"quiet":"muted",true);
       continue;
     }
     uint8_t *downloaded = nullptr;

@@ -105,6 +105,21 @@ void handleSerial() {
 
 void handleCommand(String cmd) {
   cmd.trim();
+  if(!strncasecmp(cmd.c_str(),"PROVISION",9)) {
+    AppGuard lk;
+    if(cmd=="PROVISION:ID") {
+      uint8_t mac[6];
+      if(esp_read_mac(mac,ESP_MAC_WIFI_STA)==ESP_OK)
+        Serial.printf("PROVISION:ID=%02X:%02X:%02X:%02X:%02X:%02X\n",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
+      else Serial.println("PROVISION:ERROR");
+      return;
+    }
+    Preferences cred;
+    const char *answer=cmd.startsWith("PROVISION:KEY=") ?
+      device_credential::provision(cred,cmd.c_str()+14,deviceKey) : "PROVISION:INVALID";
+    Serial.println(answer);
+    return;
+  }
   String raw = cmd;        // 反序列化/串口原始大小写，URL 必须保留
   cmd.toUpperCase();
 
@@ -122,6 +137,7 @@ void handleCommand(String cmd) {
                   g_apSsid.c_str(), g_apPassword.c_str(), WiFi.softAPIP().toString().c_str(), setupPhaseName());
     return;
   }
+  if(g_updating) { Serial.println("OTA:BUSY"); return; }
   if (cmd == "WIFISETUP" || cmd == "PORTAL") {
     if (g_updating || g_otaSpec.length() || g_reboot) { Serial.println("WIFISETUP:BUSY"); return; }
     startPortal();
@@ -244,7 +260,7 @@ void handleCommand(String cmd) {
     return;
   }
 
-  Serial.println("未知命令: " + cmd);
+  Serial.println("未知命令");
 }
 
 // ---------------- 主流程 ----------------
@@ -261,7 +277,7 @@ static void heartbeatTask(void *) {
     if (g_beat != last) {
       last = g_beat;
       lastAt = millis();
-    } else if (!g_updating && millis() - lastAt > 45000UL) {
+    } else if (millis() - lastAt > 45000UL) {
       Serial.println("[wdt] 主循环卡死 >45s，重启");
       esp_restart();
     }
@@ -314,6 +330,7 @@ void setup() {
 
 void loop() {
   g_beat++;
+  if(g_updating) delay(5);
   { AppGuard lk; local_reminders::tick(); savePageLayout(); }
   servePortalLoop();
 
@@ -360,42 +377,7 @@ void loop() {
 
     finishUpgradeReport();
 
-    if (g_otaSpec.length()) {
-      g_updating = true;
-      FirmwareRelease release;
-      bool valid=parseRelease(g_otaSpec.substring(4),release);
-      unsigned versionParts[3];
-      String target=device_policy::version(release.version.c_str(),versionParts)?release.version:String("");
-      String receipt=target+"#"+g_busyId;
-      int rc=device_ota::Invalid;
-      if(!saveCommandValue("otaBoot",receipt+"#9")) rc=device_ota::Activate;
-      else if(valid) {
-        postDeviceEvent("ota_start",app.page,g_busyId.c_str(),target.c_str(),0,0);
-        tft.fillScreen(C_BG);
-        tft.setTextColor(TFT_WHITE, C_BG);
-        tft.setTextDatum(MC_DATUM);
-        tft.drawString("Updating firmware", 120, 96, 2);
-        rc = otaRun(release, g_busyId, [](int pct) {
-          g_beat++;
-          tft.fillRect(60, 126, 120, 24, C_BG);
-          tft.drawString(String(pct) + "%", 120, 138, 4);
-        });
-      }
-      if (!rc) ESP.restart();
-      g_beat++;
-      g_bootUpgrade=receipt+"#"+String(rc);
-      saveCommandValue("otaBoot",g_bootUpgrade);
-      finishUpgradeReport();
-      app.agent = "error";
-      app.title = "Update failed";
-      app.detail = "code " + String(rc);
-      g_otaSpec = "";
-      g_busyId = "";
-      g_updating = false;
-      g_needRender = true;
-    }
-
-    if (g_stallMs > 5000 && app.online) {
+    if (!g_updating && g_stallMs > 5000 && app.online) {
       postEvent("net_stall_" + String(g_stallMs / 1000), app.page);
       g_stallMs = 0;
     }
@@ -410,6 +392,22 @@ void loop() {
     }
 
     applyBrightness(app.brightness);
+    static int shownPercent=-1;
+    if(g_updating && !app.alarmActive) {
+      int percent=g_otaPercent.load();
+      if(shownPercent<0) {
+        tft.fillScreen(C_BG);
+        tft.setTextColor(TFT_WHITE,C_BG);tft.setTextDatum(MC_DATUM);
+        tft.drawString("Updating firmware",120,96,2);
+      }
+      if(percent!=shownPercent) {
+        tft.fillRect(60,126,120,24,C_BG);
+        tft.drawString(String(percent)+"%",120,138,4);
+        shownPercent=percent;
+      }
+      return;
+    }
+    shownPercent=-1;
     static unsigned long lastClock = 0, selfTestAt = 0;
     static int lastTimer = -1;
     if (app.wantSelfTest) {

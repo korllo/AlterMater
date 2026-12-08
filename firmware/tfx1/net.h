@@ -24,6 +24,8 @@
 #include "sync_policy.h"
 #include "page_layout.h"
 #include "ota_receipt.h"
+#include "ota_transfer.h"
+#include "device_credential.h"
 #include <mbedtls/sha256.h>
 #include <esp_heap_caps.h>
 
@@ -79,7 +81,8 @@ unsigned long g_stallMs = 0;
 volatile bool g_portalActive = false;
 bool g_retrySavedWiFi = false;
 String g_apSsid, g_apPassword;
-volatile bool g_updating = false;
+std::atomic<bool> g_updating{false};
+std::atomic<int> g_otaPercent{0};
 String g_ack, g_busyId, g_completedId;
 String g_otaSpec, g_bootUpgrade;
 bool g_reboot = false;
@@ -99,6 +102,17 @@ struct AppGuard {
 
 // reuse=true 时保留连接（长轮询用，连接一直有数据、不会被 CDN 当空闲断掉）；
 // reuse=false 时每次新建，短请求用它更稳。
+static char deviceKey[65]{};
+inline String trustedDeviceKey(const String &url) {
+  if(!device_credential::headerAllowed(OTA_ORIGIN,url.c_str())) return "";
+  AppGuard lk;
+  return deviceKey;
+}
+inline void deviceHttpHeaders(HTTPClient &http,const String &url) {
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  String key=trustedDeviceKey(url);
+  if(key.length()) http.addHeader("X-TFX-Device-Key",key);
+}
 inline bool httpBeginEx(HTTPClient &http, const String &url, bool reuse) {
   http.setReuse(reuse);
   String scheme = url.substring(0, 8);
@@ -108,7 +122,9 @@ inline bool httpBeginEx(HTTPClient &http, const String &url, bool reuse) {
     if (!reuse) c.stop();          // 丢掉上一次残留会话
     c.setTimeout(reuse ? 35 : 6);  // 长轮询要等 28 秒才回
 
-    return http.begin(c, url);
+    if(!http.begin(c,url)) return false;
+    deviceHttpHeaders(http,url);
+    return true;
   }
   return url.startsWith("http://") && http.begin(url);
 }
@@ -227,6 +243,11 @@ inline bool quietForPlayback(const AudioRequest &job) {
   return !local_reminders::allowed(job.alert && job.alert->preview,severe);
 }
 inline int currentTimer() {
+  int64_t utc=time(nullptr);
+  if(app.timerRunning && local_reminders::schedule.displayDue && reminders::clockReady(utc)) {
+    int64_t left=local_reminders::schedule.displayDue-utc;
+    return left<=0 ? 0 : left>INT32_MAX ? INT32_MAX : (int)left;
+  }
   return device_policy::timerSeconds(app.timerRemain, app.timerRunning, app.timerAnchor, millis());
 }
 
@@ -438,6 +459,12 @@ inline bool writeNetworkProfile(Preferences &nvs, const DeviceConfig &profile) {
 }
 
 inline void loadConfig() {
+  Preferences cred;
+  uint8_t storedKey[device_credential::bytes];
+  if(cred.begin("tfx-auth",true) && cred.getBytesLength("key")==sizeof storedKey &&
+     cred.getBytes("key",storedKey,sizeof storedKey)==sizeof storedKey)
+    device_credential::encode(storedKey,deviceKey);
+  cred.end();
   prefs.begin("tfx1", false);
   StaticJsonDocument<1024> record;
   if (!deserializeJson(record, prefs.getString("netProfile", "")) &&
@@ -1172,7 +1199,10 @@ inline int kaGet(const String &url, String &out) {
     unsigned long started = millis();
     String req = "GET " + path + " HTTP/1.1\r\nHost: " + host +
                  "\r\nUser-Agent: AlterMater/" FW_VERSION +
-                 "\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n";
+                 "\r\nAccept: */*\r\nConnection: keep-alive\r\n";
+    String key=trustedDeviceKey(url);
+    if(key.length()) req += "X-TFX-Device-Key: "+key+"\r\n";
+    req += "\r\n";
     if (ka.c->print(req) == 0) { kaClose(); continue; }
 
     // 状态行
@@ -1257,11 +1287,13 @@ inline bool syncOnce() {
   return true;
 }
 
+inline bool serviceUpgrade();
 inline void netTask(void *) {
   unsigned long lastAssociation = 0, failedAt = 0, backoff = 0;
   bool hadLink = false;
   for (;;) {
-    if (g_portalActive || g_updating) { delay(100); continue; }
+    if (g_portalActive) { delay(100); continue; }
+    if (serviceUpgrade()) continue;
     bool connected = WiFi.status() == WL_CONNECTED;
     if (connected && !hadLink) startNetworkClock();
     hadLink = connected;
@@ -1318,7 +1350,7 @@ inline bool parseRelease(const String &spec, FirmwareRelease &r) {
 }
 
 inline int verifyManifest(const FirmwareRelease &r) {
-  WiFiClientSecure &client=tlsClientEvent();
+  WiFiClientSecure &client=tlsClientLong();
   for(int attempt=0;attempt<3;++attempt) {
     client.stop();
     HTTPClient http;
@@ -1344,66 +1376,68 @@ inline int verifyManifest(const FirmwareRelease &r) {
 }
 
 inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
-                            int code,int percent);
+                            int code,int percent,bool fromUpdater=false);
 
-inline int otaRun(const FirmwareRelease &r, const String &id, void (*progress)(int)) {
+inline int otaRun(const FirmwareRelease &r,const String &id,const String &page) {
   const int manifest=verifyManifest(r);
   if(manifest) return manifest;
   const esp_partition_t *running=esp_ota_get_running_partition();
   const esp_partition_t *next=esp_ota_get_next_update_partition(nullptr);
   if(!running || !next || running->address==next->address || r.size>next->size || !Update.begin(r.size))
     return device_ota::Partition;
-  const uint32_t started=millis();
-  const uint32_t timeout=10*60*1000;
+  device_ota::TransferWindow transfer(millis());
   int reported=0;
   mbedtls_sha256_context hash;
   mbedtls_sha256_init(&hash);
-  int rc = mbedtls_sha256_starts_ret(&hash, 0) ? 5 : 0;
-  size_t done = 0;
+  int rc=mbedtls_sha256_starts_ret(&hash,0) ? device_ota::Write : device_ota::Ok;
   uint8_t buf[1024];
-  while (done < r.size && !rc) {
-    size_t end = min(done + 65536, r.size) - 1;
-    for (int attempt = 0; attempt < 8 && done <= end && !rc; ++attempt) {
-      if(millis()-started>=timeout) {rc=device_ota::Transfer; break;}
-      if (attempt) delay(800);
-      WiFiClientSecure &c = tlsClientEvent();
-      c.stop();
-      HTTPClient http;
-      http.setConnectTimeout(6000);
-      http.setTimeout(8000);
-      if (!http.begin(c, r.url + "?r=" + String(done) + "-" + String(end))) continue;
-      const char *headers[] = {"Content-Range"};
-      http.collectHeaders(headers, 1);
-      String range = "bytes " + String(done) + "-" + String(end) + "/" + String(r.size);
-      if (http.GET() == 206 && http.header("Content-Range") == range &&
-          http.getSize() == (int)(end - done + 1)) {
-        WiFiClient *stream = http.getStreamPtr();
-        uint32_t lastByte=millis();
-        while(done<=end && millis()-started<timeout && millis()-lastByte<8000) {
-          int available=stream->available();
-          if(available<=0) {if(!stream->connected()) break; delay(2); continue;}
-          int got=stream->read(buf,min((size_t)available,min(sizeof buf,end-done+1)));
-          if(got<=0) break;
-          size_t n=(size_t)got;
-          lastByte=millis();
-          if (mbedtls_sha256_update_ret(&hash, buf, n) || Update.write(buf, n) != n) {
-            rc = 5;
-            break;
-          }
-          done += n;
-          if (progress && (done & 0x3fff) < n) progress(done * 100 / r.size);
-        }
-      }
-      http.end();
-      c.stop();
+  WiFiClientSecure &client=tlsClientLong(); // exclusively used by the network task
+  HTTPClient http;
+  http.setReuse(true);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  http.setConnectTimeout(6000);
+  http.setTimeout(10000);
+  const char *headers[]={"Content-Range"};
+  http.collectHeaders(headers,1);
+  uint32_t lastReconnect=0;
+  while(transfer.offset<r.size && !rc) {
+    if(transfer.expired(millis())) {rc=device_ota::Transfer;break;}
+    if(WiFi.status()!=WL_CONNECTED) {
+      if(millis()-lastReconnect>=10000) {lastReconnect=millis();WiFi.reconnect();}
+      delay(200);continue;
     }
-    if (done <= end && !rc) rc = device_ota::Transfer;
-    int checkpoint=(done*100/r.size)/25*25;
+    size_t begin=transfer.offset,end=transfer.end(r.size);
+    String range=String(begin)+"-"+String(end);
+    bool opened=http.begin(client,r.url+"?r="+range);
+    if(opened && http.GET()==206 && http.header("Content-Range")=="bytes "+range+"/"+String(r.size) &&
+       http.getSize()==(int)(end-begin+1)) {
+      auto stream=http.getStreamPtr();
+      uint32_t lastByte=millis();
+      while(transfer.offset<=end && !transfer.expired(millis()) && millis()-lastByte<12000) {
+        int available=stream->available();
+        if(available<=0) { if(!stream->connected()) break; delay(2); continue; }
+        int n=stream->read(buf,min((size_t)available,min(sizeof buf,end-transfer.offset+1)));
+        if(n<=0) break;
+        if(mbedtls_sha256_update_ret(&hash,buf,n) || Update.write(buf,n)!=(size_t)n) {
+          rc=device_ota::Write;break;
+        }
+        lastByte=millis();
+        transfer.wrote(n,lastByte);
+        g_otaPercent=transfer.offset*100/r.size;
+      }
+    }
+    bool full=transfer.offset>end;
+    transfer.complete(full,transfer.offset>begin);
+    if(!full) client.stop(); // unread bytes must never be read as the next response
+    http.end();
+    int checkpoint=g_otaPercent.load()/25*25;
     if(!rc && checkpoint>reported && checkpoint<100) {
       reported=checkpoint;
-      postDeviceEvent("ota_progress",app.page,id.c_str(),r.version.c_str(),0,checkpoint);
+      postDeviceEvent("ota_progress",page,id.c_str(),r.version.c_str(),0,checkpoint,true);
     }
+    if(!full && !rc) delay(transfer.backoff());
   }
+  client.stop();
   uint8_t bytes[32];
   if (!rc && mbedtls_sha256_finish_ret(&hash, bytes)) rc = 7;
   mbedtls_sha256_free(&hash);
@@ -1421,24 +1455,27 @@ inline int otaRun(const FirmwareRelease &r, const String &id, void (*progress)(i
 }
 
 inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
-                            int code,int percent) {
+                            int code,int percent,bool fromUpdater) {
   if (g_portalActive || WiFi.status() != WL_CONNECTED) return false;
   HTTPClient http;
   http.setConnectTimeout(4000);
   http.setTimeout(4000);
   WiFiClient plain;
-  WiFiClientSecure &secure = tlsClientEvent(); // main task only
+  WiFiClientSecure &secure=fromUpdater ? tlsClientLong() : tlsClientEvent();
   secure.stop();
-  String url = cfg.backend + "/device/event";
+  String url,face;
+  int rev;
+  { AppGuard lk; url=cfg.backend+"/device/event";rev=app.rev;face=app.face; }
   WiFiClient &client = url.startsWith("https://") ? static_cast<WiFiClient &>(secure) : plain;
   if (!http.begin(client, url)) return false;
+  deviceHttpHeaders(http,url);
   http.addHeader("Content-Type", "application/json");
   StaticJsonDocument<512> event;
   event["mac"] = WiFi.macAddress();
   event["type"] = type;
   event["page"] = page;
   event["fw"] = FW_VERSION;
-  event["rev"] = app.rev;
+  event["rev"] = rev;
   if(id) {
     event["cmd_id"]=id;
     event["target_version"]=target;
@@ -1447,13 +1484,50 @@ inline bool postDeviceEvent(const String &type,const String &page,const char *id
     event["code"]=code;
     if(percent>=0) event["progress"]=percent;
   }
-  if (type == "face_change") event["face"] = app.face;
+  if (type == "face_change") event["face"] = face;
   String body;
   serializeJson(event, body);
   int status = http.POST(body);
   http.end();
   secure.stop();
   return status >= 200 && status < 300;
+}
+
+inline bool serviceUpgrade() {
+  String spec,id,page;
+  {
+    AppGuard lk;
+    if(g_portalActive || !g_otaSpec.length()) return false;
+    spec=g_otaSpec.substring(4);id=g_busyId;page=app.page;
+    g_otaPercent=0;
+    g_updating=true;
+    g_needRender=true;
+  }
+  // Release the sync connection before using this task's TLS client for firmware.
+  kaClose();tlsClientLong().stop();
+  FirmwareRelease release;
+  bool valid=parseRelease(spec,release);
+  unsigned parts[3];
+  String target=device_policy::version(release.version.c_str(),parts)?release.version:String("");
+  String receipt=target+"#"+id;
+  int rc=device_ota::Invalid;
+  if(!saveCommandValue("otaBoot",receipt+"#9")) rc=device_ota::Activate;
+  else if(valid) {
+    postDeviceEvent("ota_start",page,id.c_str(),target.c_str(),0,0,true);
+    rc=otaRun(release,id,page);
+  }
+  if(!rc) {ESP.restart();return true;}
+  String failure=receipt+"#"+String(rc);
+  saveCommandValue("otaBoot",failure);
+  {
+    AppGuard lk;
+    g_bootUpgrade=failure;
+    app.agent="error";app.title="Update failed";app.detail="code "+String(rc);
+    g_otaSpec="";g_busyId="";
+    g_updating=false;
+    g_needRender=true;
+  }
+  return true;
 }
 
 inline bool postEvent(const String &type,const String &page) {
