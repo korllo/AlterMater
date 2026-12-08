@@ -1,0 +1,58 @@
+{
+  "recorded_at": "2026-12-08T15:04:00+08:00",
+  "main_baseline": "e570a83792167396786c9c7413b7fe1fbb7b4290",
+  "tested_code_commit": "069bbb234d6ad94c964e352303a673af52985f04",
+  "tested_code_tree": "73a72f1456e459b4ba2088997b7aa9ce0dc63bcd",
+  "test_first_commit": "bec537593d72f5a3ebbefcc4ee39cee5bcd004ca",
+  "scope": "Independent synthetic SQLite runtime and loopback HTTP/TLS candidate; production Portal/PostgreSQL/firmware integration NOT_RUN",
+  "environment": {
+    "runner_image": "ubuntu-26.04",
+    "runner_image_version": "20261129.15.1",
+    "python": "3.12.16",
+    "openssl_cli_required_for_tls_tests": true,
+    "tls_tests_skipped": 0,
+    "sqlite_version": "not recorded by CI"
+  },
+  "github_actions": {
+    "run_id": 48011781025,
+    "run_url": "https://github.com/korllo/AlterMater/actions/runs/48011781025",
+    "backend_job_id": 147291185836,
+    "shell_job_id": 147291185404,
+    "conclusion": "success",
+    "unittest_command": "python -m unittest discover -s tests -v",
+    "tests": 82,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "duration_seconds": 2.93,
+    "syntax_check": "success",
+    "candidate_unittest": "success",
+    "import_boot_smoke": "success",
+    "bash_syntax": "success",
+    "systemd_lint": "success"
+  },
+  "counts": {
+    "tests/test_device_runtime.py": 19,
+    "tests/test_device_http.py": 32,
+    "tests/test_device_http_tls.py": 9,
+    "tests/test_device_runtime_hardening.py": 22
+  },
+  "tested_blobs": {
+    "backend/core/device_runtime.py": "54bd167d65d4b3b0628b1b6305e87186dae4816e",
+    "tests/test_device_runtime.py": "9e35b3f9d15e456568310977397ade2ddad5ea4b",
+    "tests/test_device_http.py": "2779991cd9c76d6b5fae0bc2980f27f3afc4de3f",
+    "tests/test_device_http_tls.py": "c9f6cbdfeaf9d9ef0e30fe83cdde6ecc28d8c138",
+    "tests/test_device_runtime_hardening.py": "3920b978badad7a6e86960cd7d60472d4dcae1f9",
+    ".github/workflows/ci.yml": "113f09f4e44c99d77cf6dadd493066a79449c9d4"
+  },
+  "not_run": [
+    "production Portal session/device binding or revocation integration",
+    "native PostgreSQL transactions, schema, migration, LISTEN/NOTIFY and backup/restore",
+    "production database or customer data",
+    "firmware compilation and ArduinoJson parsing on the pinned build",
+    "ESP32 CA loading, trusted time bootstrap, hostname/redirect verification",
+    "OTA signature verification",
+    "physical hardware",
+    "deployment or production migration"
+  ]
+}
