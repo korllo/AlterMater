@@ -145,6 +145,17 @@ class FirmwareLifecycleTests(unittest.TestCase):
         self.assertIn("pages", snap)
         self.assertEqual(self.s["_firmware_update"]["offers"], 1)
 
+    def test_enrolled_device_ota_reuses_only_an_applied_dictionary(self):
+        self.s["device"]["fw"] = "tfx1-0.4.3"
+        self.release = dict(self.release, version="tfx1-0.4.4")
+        ident = self.start()
+        snap = store.snapshot(str(self.s["rev"]), {"labels": {"x": "example"}},
+                              acknowledged=True, reported_firmware="tfx1-0.4.3")
+        self.assertNotIn("i18n", snap)
+        self.assertEqual(snap["cmd_id"], ident)
+        for field in ("settings", "local_reminders", "alert", "pages", "face"):
+            self.assertIn(field, snap)
+
     def test_only_spaced_applied_revision_polls_prove_unconfirmed_delivery(self):
         ident = self.start()
         store.snapshot(acknowledged=True)

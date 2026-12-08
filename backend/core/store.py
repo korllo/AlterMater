@@ -566,7 +566,8 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack="", repor
                 legacy and rev is not None and not applied_revision):
             pending = []
         else:
-            compact_ota = legacy and applied_revision and not force_full
+            # An applied revision already includes the dictionary on every supported firmware.
+            compact_ota = applied_revision and not force_full
     if applied_revision and not force_full and not pending:
         return {"rev": current()["rev"], "changed": False, "server_time": now_ts()}
 

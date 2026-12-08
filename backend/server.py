@@ -299,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
         return peer
 
     def _json(self, obj, code=200, cookies=None, allow=None):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
