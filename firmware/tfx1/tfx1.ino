@@ -291,7 +291,6 @@ void setup() {
 
   loadConfig();
   local_reminders::restore();
-  if (!g_bootUpgrade.startsWith(String(FW_VERSION) + "#")) g_bootUpgrade = "";
   applyBrightness(app.brightness);
   Serial.printf("后台: %s\n", cfg.backend.c_str());
 
@@ -359,25 +358,19 @@ void loop() {
     }
     if (g_reboot) ESP.restart();
 
-    static unsigned long lastBootReport = 0;
-    if (g_bootUpgrade.length() && (!lastBootReport || millis() - lastBootReport >= 10000)) {
-      lastBootReport = millis();
-      String marker = String(FW_VERSION) + "#";
-      String id = g_bootUpgrade.substring(marker.length());
-      // Clear the ID from the boot receipt before accepting future commands.
-      if (device_policy::uuid(id.c_str()) && persistAck(id) && saveCommandValue("otaBoot", marker))
-        g_bootUpgrade = marker;
-      if (g_bootUpgrade == marker && postEvent("ota_ok", FW_VERSION)) {
-        Preferences nvs;
-        if (nvs.begin("tfx1", false) && nvs.remove("otaBoot")) g_bootUpgrade = "";
-      }
-    }
+    finishUpgradeReport();
 
     if (g_otaSpec.length()) {
       g_updating = true;
       FirmwareRelease release;
-      int rc = 3;
-      if (parseRelease(g_otaSpec, release)) {
+      bool valid=parseRelease(g_otaSpec.substring(4),release);
+      unsigned versionParts[3];
+      String target=device_policy::version(release.version.c_str(),versionParts)?release.version:String("");
+      String receipt=target+"#"+g_busyId;
+      int rc=device_ota::Invalid;
+      if(!saveCommandValue("otaBoot",receipt+"#9")) rc=device_ota::Activate;
+      else if(valid) {
+        postDeviceEvent("ota_start",app.page,g_busyId.c_str(),target.c_str(),0,0);
         tft.fillScreen(C_BG);
         tft.setTextColor(TFT_WHITE, C_BG);
         tft.setTextDatum(MC_DATUM);
@@ -390,13 +383,14 @@ void loop() {
       }
       if (!rc) ESP.restart();
       g_beat++;
-      postEvent("ota_fail_" + String(rc), FW_VERSION);
+      g_bootUpgrade=receipt+"#"+String(rc);
+      saveCommandValue("otaBoot",g_bootUpgrade);
+      finishUpgradeReport();
       app.agent = "error";
       app.title = "Update failed";
       app.detail = "code " + String(rc);
       g_otaSpec = "";
       g_busyId = "";
-      g_retryCommandAt = millis() + 60000;
       g_updating = false;
       g_needRender = true;
     }

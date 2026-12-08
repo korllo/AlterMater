@@ -247,6 +247,92 @@ class AccountTests(unittest.TestCase):
         self.assertNotIn("focus", state["device"])
         self.assertFalse(state["device"]["reminders"])
 
+    def test_firmware_release_and_receipts_for_bound_devices(self):
+        import hashlib
+        import server
+        from core import store
+        mac, other = "02:00:00:00:08:01", "02:00:00:00:08:02"
+        _, buyer = self.account("customer", "firmware-buyer")
+        _, owner = self.account("owner", "firmware-owner")
+        _, viewer = self.account("viewer", "firmware-viewer")
+        self.db.touch_device(mac, "fixture")
+        self.db.touch_device(other, "fixture")
+        pair, _ = self.request("GET", "device/bindcode?mac=" + mac, owner)
+        self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+        release = "tfx1-0.4.2"
+        q, op = "?mac=" + mac, "admin/firmware?mac=" + mac
+        fwdir = Path(self.tmp.name) / "firmware"
+        fwdir.mkdir()
+        binary = b"fixture TFX1_RELEASE=tfx1-0.4.2\0"
+        digest = hashlib.sha256(binary).hexdigest()
+        image = fwdir / (digest + ".bin")
+        manifest = {"version": release, "sha256": digest, "url": "/firmware/" + image.name, "size": len(binary)}
+        self.enterContext(patch.object(server, "FW_DIR", str(fwdir)))
+        self.enterContext(patch.object(server, "RELEASE_ORIGIN", "https://release.example.invalid"))
+        def sync(target=mac, fw="tfx1-0.4.1", extra=""):
+            return self.request("GET", "device/sync?mac=" + target + "&fw=" + fw + "&cap=ack1" + extra)[0]
+        def event(target=mac, **fields):
+            return self.request("POST", "device/event", body={"mac": target, **fields})[0]
+        def state():
+            return self.request("GET", op, buyer)[0]["firmware"]
+        self.request("GET", op, status=401)
+        self.request("POST", op, viewer, {}, status=403)
+        self.request("POST", "admin/firmware?mac=" + other, buyer, {}, status=403)
+        self.request("POST", "mch/firmware/push" + q, buyer, {}, status=403)
+        self.request("POST", "admin/command" + q, buyer, {"cmd": "OTA:fixture"}, status=403)
+        self.request("POST", "admin/command" + q, owner, {"cmd": "OTA:fixture"}, status=400)
+        self.assertEqual(state()["status"], "idle")
+        (fwdir / "manifest.json").write_text(json.dumps(manifest))
+        image.write_bytes(b"x" * len(binary))
+        self.assertEqual(state()["status"], "idle")
+        image.write_bytes(binary)
+        self.assertEqual(state()["status"], "offline")
+        self.request("GET", "device/sync" + q + "&fw=tfx1-0.3.5")
+        self.assertEqual(state()["status"], "unsupported")
+        sync(fw=release)
+        self.assertEqual(state()["status"], "up_to_date")
+        self.request("POST", op, buyer, {}, status=409)
+        sync()
+        self.assertTrue(state()["can_update"])
+        self.request("POST", op, buyer, {"url": "/other.bin"}, status=400)
+        self.assertEqual(self.request("POST", op, buyer, {})[0]["firmware"]["status"], "queued")
+        again, _ = self.request("POST", "mch/firmware/push" + q, owner, {})
+        self.assertEqual(again["firmware"]["status"], "queued")
+        self.assertEqual(len(store.for_device(mac)["cmd"]), 1)
+        wire = sync()
+        self.assertEqual(wire["cmd"], ["OTA:https://release.example.invalid" + manifest["url"] +
+                                      "#" + str(len(binary)) + "#" + digest + "#" + release])
+        ident = wire["cmd_id"]
+        self.assertEqual(state()["status"], "installing")
+        sync(other, release)
+        self.assertEqual(state()["status"], "installing")
+        event(type="ota_ok", fw="tfx1-0.4.1", cmd_id=ident)
+        event(type="ota_fail_6", fw="tfx1-0.4.1", cmd_id="other-attempt")
+        self.assertEqual(state()["status"], "installing")
+        event(type="ota_fail_6", fw="tfx1-0.4.1")
+        self.assertEqual(state()["status"], "failed")
+        self.assertTrue(state()["can_update"])
+        self.assertFalse(store.for_device(mac)["cmd"])
+        self.request("POST", op, buyer, {})
+        retry = sync()["cmd_id"]
+        self.assertNotEqual(retry, ident)
+        event(type="ota_fail_6", fw="tfx1-0.4.1", cmd_id=ident)
+        event(type="ota_fail_6", fw="tfx1-0.4.1")
+        event(type="ota_progress", fw="tfx1-0.4.1", cmd_id=retry, target_version=release, progress=75)
+        event(type="ota_progress", fw="tfx1-0.4.1", cmd_id=retry, target_version=release, progress=25)
+        self.assertEqual(state()["progress"], 75)
+        self.assertFalse(sync(extra="&ack=" + retry)["cmd"])
+        self.assertEqual(state()["status"], "installing")
+        event(type="ota_ok", fw=release, cmd_id=ident)
+        self.assertEqual(state()["status"], "installing")
+        self.assertFalse(sync(fw=release)["cmd"])
+        self.assertEqual((state()["status"], state()["current"]), ("succeeded", release))
+        event(type="ota_ok", fw=release, cmd_id=retry, target_version=release)
+        self.request("POST", op, buyer, {}, status=409)
+        sync(other)
+        merchant, _ = self.request("POST", "mch/firmware/push?mac=" + other, owner, {})
+        self.assertEqual(merchant["firmware"]["status"], "queued")
+
     def test_page_layout_management_and_device_compatibility(self):
         from core import page_layout
         _, buyer = self.account("customer", "page-order-buyer")

@@ -44,12 +44,20 @@ ALTERMATER_SQLITE=/path/to/snapshot/app.db ALTERMATER_APP=/opt/altermater \
 
 ```bash
 python3 deploy/prepare_ota.py firmware/build/tfx1.ino.bin \
-  --version tfx1-0.3.6 --output /path/to/local-candidate
+  --version tfx1-0.4.2 --output /path/to/local-candidate
 ```
 
 核对候选清单中的大小、版本和 SHA-256。获得生产发布授权后，将同一镜像交给服务器上的同一个命令，令 `--output` 指向 `/opt/altermater/web/firmware`。该目录应由受信的发布人员写入。命令先落盘以 SHA-256 命名的镜像，再原子替换 `manifest.json`。重复发布相同字节可安全重试，降版或同版异包会中止。保留历史哈希文件供已经开始的下载完成。工具仅更新发布目录，设备更新由后台的授权控制流程单独发起。
 
 通过后台清单核对版本、大小和哈希后，在受控设备上验证新系统启动报告。设备通过预置信任根检查发布源 HTTPS 连接并核验目标 SHA-256。镜像尾部校验及清单哈希属于完整性校验，独立签名密钥与 Secure Boot 需另外配置。
+
+对外发布后，在能直连正式域名的主机执行以下检查。它使用 0.4.1 的请求头，逐个读取 64 KiB 分块，核对 HTTP 状态、长度、范围以及全包摘要。第二个参数使用本地候选清单。
+
+```bash
+python3 deploy/verify_ota_delivery.py https://altermater.spotairpod.com /path/to/local-candidate/manifest.json
+```
+
+在商家后台以 owner 身份打开「设备绑定」，从目标设备行进入「固件更新」。买家也可在已绑定小屏的「设备概览」中发起升级。发布新镜像与向某台设备下发升级是两个步骤。验收时核对目标设备的当前版本、安装结果和重启后的心跳。旧设备缺少所需的命令确认协议时，页面会显示不支持。
 
 ## 英文天气预警语音
 

@@ -64,28 +64,6 @@ def handle_get(path, qs, role=None):
 def handle_post(path, body, actor="demo"):
     p = path.rstrip("/")
 
-    if p == "/api/v1/mch/firmware/push":
-        import server
-        from core import store
-        info = server._firmware_manifest()
-        if not info.get("ok"):
-            return {"ok": False, "error": "服务器上还没有固件文件"}, 400
-        if not server.RELEASE_ORIGIN.startswith("https://"):
-            return {"ok": False, "error": "发布源须使用 HTTPS"}, 409
-        url = server.RELEASE_ORIGIN + info["url"]
-        with store.LOCK:
-            device = store.current()["device"]
-            if not device.get("ack_commands"):
-                return {"ok": False, "error": "此设备须先通过串口升级至支持校验的版本"}, 409
-            import re
-            running = re.fullmatch(r"(?:tfx1-|v)?(\d+)\.(\d+)\.(\d+)", device.get("fw") or "")
-            target = tuple(map(int, info["version"][5:].split(".")))
-            if not running or target <= tuple(map(int, running.groups())):
-                return {"ok": False, "error": "只允许推送比当前设备更新的版本"}, 409
-            store.enqueue("OTA:%s#%d#%s#%s" % (url, info["size"], info["sha256"], info["version"]))
-            store.bump("firmware:push")
-        return {"ok": True, "version": info["version"], "url": url}, 200
-
     if p == "/api/v1/mch/accounts/update":
         aid = body.get("id")
         if not aid:

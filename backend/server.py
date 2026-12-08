@@ -27,7 +27,7 @@ import mailer
 import re
 import hashlib
 from datetime import datetime
-from core import alerts, geo, i18n, market, page_layout, reminders, store, voice, weather
+from core import alerts, firmware_update, geo, i18n, market, page_layout, reminders, store, voice, weather
 
 PORT = 8080
 STARTED = time.time()
@@ -106,6 +106,30 @@ def _firmware_manifest():
         return {"ok": True, "version": m["version"], "size": stat.st_size, "sha256": digest, "url": m["url"]}
     except (OSError, KeyError, ValueError, TypeError):
         return {"ok": False, "error": "没有经过校验的发布固件"}
+
+
+def _firmware_response(*, push=False, body=None):
+    with LOCK:
+        state = store.current()
+        release = _firmware_manifest()
+        now = store.now_ts()
+        if firmware_update.reconcile(state, now, release):
+            store.bump("firmware:reconcile")
+        view = firmware_update.status(state, release, RELEASE_ORIGIN, now)
+        if not push:
+            return {"ok": True, "firmware": view}, 200
+        if body != {}:
+            return {"ok": False, "firmware": view, "error": "更新仅接受当前已发布的固件"}, 400
+        if view["status"] in firmware_update.ACTIVE:
+            return {"ok": True, "firmware": view}, 200
+        if not view["can_update"]:
+            return {"ok": False, "firmware": view, "error": view["message"]}, 409
+        command = "OTA:%s%s#%d#%s#%s" % (RELEASE_ORIGIN, release["url"], release["size"],
+                                         release["sha256"], release["version"])
+        ident = store.enqueue(command)
+        firmware_update.start(state, release, ident, now)
+        store.bump("firmware:queued")
+        return {"ok": True, "firmware": firmware_update.status(state, release, RELEASE_ORIGIN, now)}, 200
 
 
 def _bootstrap():
@@ -320,9 +344,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "没有此操作的权限"}, 403)
             return
         if self.command == "POST":
-            if endpoint == "firmware/push" and not self._select_control_device(acct, qs):
-                return
-            obj, code = api_mch.handle_post(path, body, acct["email"])
+            if endpoint == "firmware/push":
+                if not self._select_control_device(acct, qs):
+                    return
+                obj, code = _firmware_response(push=True, body=body)
+            else:
+                obj, code = api_mch.handle_post(path, body, acct["email"])
         else:
             obj, code = api_mch.handle_get(path, qs, acct["role"])
         self._json(obj, code)
@@ -384,47 +411,52 @@ class Handler(BaseHTTPRequestHandler):
                  ".svg": "image/svg+xml", ".png": "image/png",
                  ".ico": "image/x-icon"}.get(ext, "application/octet-stream")
         with open(full, "rb") as f:
-            body = f.read()
+            size = os.fstat(f.fileno()).st_size
+            # Range 支持：固件 OTA 分块下载，断了能续传
+            status, start, end = 200, 0, size - 1
+            rng = self.headers.get("Range") or ""
+            # 兼容 ?r=start-end：ESP32 的 HTTPClient 加请求头不稳，URL 参数更可靠
+            if not rng and "r=" in (self.path or ""):
+                try:
+                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    v = (q.get("r") or [""])[0]
+                    if v:
+                        rng = "bytes=" + v
+                except Exception:
+                    pass
+            if rng.startswith("bytes=") and size > 0:
+                spec = rng[6:].split(",")[0].strip()
+                a, _, b = spec.partition("-")
+                try:
+                    if a == "" and b:
+                        start = max(0, size - int(b))
+                    elif a:
+                        start = int(a)
+                        if b:
+                            end = min(int(b), size - 1)
+                    if 0 <= start <= end < size:
+                        status = 206
+                    else:
+                        start, end, status = 0, size - 1, 200
+                except ValueError:
+                    start, end, status = 0, size - 1, 200
 
-        # Range 支持：固件 OTA 分块下载，断了能续传
-        status, start, end = 200, 0, len(body) - 1
-        rng = self.headers.get("Range") or ""
-        # 兼容 ?r=start-end：ESP32 的 HTTPClient 加请求头不稳，URL 参数更可靠
-        if not rng and "r=" in (self.path or ""):
-            try:
-                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                v = (q.get("r") or [""])[0]
-                if v:
-                    rng = "bytes=" + v
-            except Exception:
-                pass
-        if rng.startswith("bytes=") and len(body) > 0:
-            spec = rng[6:].split(",")[0].strip()
-            a, _, b = spec.partition("-")
-            try:
-                if a == "" and b:
-                    start = max(0, len(body) - int(b))
-                elif a:
-                    start = int(a)
-                    if b:
-                        end = min(int(b), len(body) - 1)
-                if 0 <= start <= end < len(body):
-                    status = 206
-                else:
-                    start, end, status = 0, len(body) - 1, 200
-            except ValueError:
-                start, end, status = 0, len(body) - 1, 200
-
-        chunk = body[start:end + 1]
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(chunk)))
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Cache-Control", "no-cache")
-        if status == 206:
-            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(body)))
-        self.end_headers()
-        self.wfile.write(chunk)
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-cache, no-transform" if rel.startswith("firmware/") else "no-cache")
+            if status == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            self.end_headers()
+            f.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                block = f.read(min(65536, remaining))
+                if not block:
+                    raise OSError("static file was truncated during transfer")
+                self.wfile.write(block)
+                remaining -= len(block)
 
     # ---------- 设备同步（拆成两步，长轮询要复用） ----------
     def _device_touch(self, qs):
@@ -433,7 +465,17 @@ class Handler(BaseHTTPRequestHandler):
         fw = (qs.get("fw") or [""])[0]
         if not mac:
             return mac, fw
-        store.current()["device"].update({"mac": mac, "fw": fw, "last_seen": store.now_ts()})
+        state = store.current()
+        state["device"].update(mac=mac, last_seen=store.now_ts())
+        if fw:
+            state["device"]["fw"] = fw
+        attempt = state.get("_firmware_update", {})
+        active = attempt.get("status") in firmware_update.ACTIVE
+        late_boot = attempt.get("status") == "failed" and attempt.get("timed_out") and fw == attempt.get("target")
+        if active or late_boot:
+            capable = (qs.get("cap") or [""])[0] == "ack1"
+            if firmware_update.reconcile(state, store.now_ts(), _firmware_manifest(), fw, capable):
+                store.bump("firmware:sync")
         if time.time() - _last_touch.get(mac, 0) > 20:
             try:
                 _rssi = (qs.get("rssi") or [""])[0]
@@ -462,6 +504,11 @@ class Handler(BaseHTTPRequestHandler):
         g = lambda k: (qs.get(k) or [""])[0]
         diag = {k: g(k) for k in ("rc", "rp", "rd", "sd", "ra", "rssi", "heap", "speech_result", "speech_id", "speech_sha") if g(k)}
         acknowledged = g("cap") == "ack1"
+        state = store.current()
+        # A release can be replaced after an existing long poll went to sleep.
+        if state.get("_firmware_update", {}).get("status") == "queued":
+            if firmware_update.reconcile(state, store.now_ts(), _firmware_manifest()):
+                store.bump("firmware:release")
         layout_changed = store.negotiate_page_layout(g("page_layout") == "1")
         if store.negotiate_reminders(acknowledged and g("reminders") == "1") or layout_changed:
             rev = None
@@ -707,6 +754,10 @@ class Handler(BaseHTTPRequestHandler):
 
         with LOCK:
 
+            if path == "/api/v1/admin/firmware":
+                self._json(*_firmware_response())
+                return
+
             if path == "/api/v1/admin/debug/sync":
                 mac = store.current()["device"]["mac"]
                 self._json({"ok": True, "log": [row for row in SYNC_LOG if row["mac"] == mac][-40:]})
@@ -744,7 +795,7 @@ class Handler(BaseHTTPRequestHandler):
                 s["face"] = s.get("face", "flip")
                 s["faces"] = i18n.faces_payload(s["locale"])
                 s["backend_url"] = "http://%s:%d/api/v1" % (_lan_ip(), PORT)
-                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item", "_quiet_active", "_page_revision"):
+                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item", "_quiet_active", "_page_revision", "_firmware_update"):
                     s.pop(private, None)
                 self._json(s)
                 return
@@ -858,8 +909,15 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             s = store.current()
 
+            if path == "/api/v1/admin/firmware":
+                self._json(*_firmware_response(push=True, body=body))
+                return
+
             if path == "/api/v1/device/event":
                 store.log_event(body)
+                if isinstance(body.get("type"), str) and body["type"].startswith("ota_"):
+                    if firmware_update.event(s, body, store.now_ts()):
+                        store.bump("firmware:event")
                 kind = body.get("type")
                 if kind in ("face_change", "page_change"):
                     face = body.get("face")

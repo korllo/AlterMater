@@ -7,6 +7,7 @@
 #include <WiFi.h>
 #include <DNSServer.h>
 #include <esp_wifi.h>
+#include <esp_ota_ops.h>
 #include <atomic>
 #include <WiFiClientSecure.h>
 #include <Update.h>
@@ -22,6 +23,7 @@
 #include "device_policy.h"
 #include "sync_policy.h"
 #include "page_layout.h"
+#include "ota_receipt.h"
 #include <mbedtls/sha256.h>
 #include <esp_heap_caps.h>
 
@@ -865,7 +867,7 @@ template<size_t N> inline void copyAlertField(char (&dest)[N], const char *src) 
 }
 
 inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst metadata) {
-  if (g_bootUpgrade.startsWith(String(FW_VERSION) + "#") && !g_bootUpgrade.endsWith("#")) return;
+  if (g_bootUpgrade.length()) return;
   if (id.length() && (id == g_ack || g_busyId.length() ||
       (g_retryCommandAt && (int32_t)(millis() - g_retryCommandAt) < 0))) return;
   g_retryCommandAt = 0;
@@ -910,8 +912,8 @@ inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst m
                    wide ? speech::Format::MuLaw16 : speech::Format::Pcm8, &card, AudioUse::Weather)) g_busyId = id;
     return;
   } else if (cmd.startsWith("OTA:")) {
-    if (id.isEmpty() || g_updating || g_otaSpec.length()) return;
-    g_otaSpec = cmd.substring(4);
+    if (id.isEmpty() || g_updating || g_busyId.length() || g_otaSpec.length()) return;
+    g_otaSpec = cmd; // keep even an empty/malformed spec for a correlated failure report
     g_busyId = id;
     return;
   } else return;
@@ -1312,29 +1314,48 @@ inline bool parseRelease(const String &spec, FirmwareRelease &r) {
   if (sizeText.length() > 8) return false;
   for (char v : sizeText) if (!isdigit((unsigned char)v)) return false;
   r.size = sizeText.toInt();
-  return r.size > 0 && r.size <= ESP.getFreeSketchSpace();
+  return r.size > 0;
 }
 
-inline bool verifyManifest(const FirmwareRelease &r) {
-  WiFiClientSecure &c = tlsClientEvent();
-  c.stop();
-  HTTPClient http;
-  http.setTimeout(8000);
-  http.setConnectTimeout(6000);
-  if (!http.begin(c, OTA_ORIGIN "/firmware/manifest.json")) return false;
-  StaticJsonDocument<1024> manifest;
-  bool ok = http.GET() == 200 && http.getSize() > 0 && http.getSize() <= 4096 &&
-            !deserializeJson(manifest, http.getStream()) &&
-            device_policy::releaseManifest(manifest.as<JsonObjectConst>(), r.version.c_str(), r.size,
-                                           r.digest.c_str(), r.url.c_str() + strlen(OTA_ORIGIN));
-  http.end();
-  c.stop();
-  return ok;
+inline int verifyManifest(const FirmwareRelease &r) {
+  WiFiClientSecure &client=tlsClientEvent();
+  for(int attempt=0;attempt<3;++attempt) {
+    client.stop();
+    HTTPClient http;
+    http.setTimeout(8000);
+    http.setConnectTimeout(6000);
+    if (!http.begin(client, OTA_ORIGIN "/firmware/manifest.json")) continue;
+    int status=http.GET();
+    int size=http.getSize();
+    StaticJsonDocument<1024> manifest;
+    if(status==200 && size>0 && size<=4096) {
+      if(!deserializeJson(manifest,http.getStream())) {
+        bool valid=device_policy::releaseManifest(manifest.as<JsonObjectConst>(),r.version.c_str(),
+             r.size,r.digest.c_str(),r.url.c_str()+strlen(OTA_ORIGIN));
+        http.end();client.stop();
+        return valid ? device_ota::Ok : device_ota::Invalid;
+      }
+    }
+    http.end();client.stop();
+    if(status>=400 && status<500 && status!=408 && status!=429) return device_ota::Invalid;
+    if(attempt<2) delay(500);
+  }
+  return device_ota::Transfer;
 }
+
+inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
+                            int code,int percent);
 
 inline int otaRun(const FirmwareRelease &r, const String &id, void (*progress)(int)) {
-  if (!verifyManifest(r)) return 3;
-  if (!Update.begin(r.size)) return 4;
+  const int manifest=verifyManifest(r);
+  if(manifest) return manifest;
+  const esp_partition_t *running=esp_ota_get_running_partition();
+  const esp_partition_t *next=esp_ota_get_next_update_partition(nullptr);
+  if(!running || !next || running->address==next->address || r.size>next->size || !Update.begin(r.size))
+    return device_ota::Partition;
+  const uint32_t started=millis();
+  const uint32_t timeout=10*60*1000;
+  int reported=0;
   mbedtls_sha256_context hash;
   mbedtls_sha256_init(&hash);
   int rc = mbedtls_sha256_starts_ret(&hash, 0) ? 5 : 0;
@@ -1343,6 +1364,7 @@ inline int otaRun(const FirmwareRelease &r, const String &id, void (*progress)(i
   while (done < r.size && !rc) {
     size_t end = min(done + 65536, r.size) - 1;
     for (int attempt = 0; attempt < 8 && done <= end && !rc; ++attempt) {
+      if(millis()-started>=timeout) {rc=device_ota::Transfer; break;}
       if (attempt) delay(800);
       WiFiClientSecure &c = tlsClientEvent();
       c.stop();
@@ -1356,9 +1378,14 @@ inline int otaRun(const FirmwareRelease &r, const String &id, void (*progress)(i
       if (http.GET() == 206 && http.header("Content-Range") == range &&
           http.getSize() == (int)(end - done + 1)) {
         WiFiClient *stream = http.getStreamPtr();
-        while (done <= end) {
-          size_t n = stream->readBytes(buf, min(sizeof(buf), end - done + 1));
-          if (!n) break;
+        uint32_t lastByte=millis();
+        while(done<=end && millis()-started<timeout && millis()-lastByte<8000) {
+          int available=stream->available();
+          if(available<=0) {if(!stream->connected()) break; delay(2); continue;}
+          int got=stream->read(buf,min((size_t)available,min(sizeof buf,end-done+1)));
+          if(got<=0) break;
+          size_t n=(size_t)got;
+          lastByte=millis();
           if (mbedtls_sha256_update_ret(&hash, buf, n) || Update.write(buf, n) != n) {
             rc = 5;
             break;
@@ -1370,7 +1397,12 @@ inline int otaRun(const FirmwareRelease &r, const String &id, void (*progress)(i
       http.end();
       c.stop();
     }
-    if (done <= end && !rc) rc = 6;
+    if (done <= end && !rc) rc = device_ota::Transfer;
+    int checkpoint=(done*100/r.size)/25*25;
+    if(!rc && checkpoint>reported && checkpoint<100) {
+      reported=checkpoint;
+      postDeviceEvent("ota_progress",app.page,id.c_str(),r.version.c_str(),0,checkpoint);
+    }
   }
   uint8_t bytes[32];
   if (!rc && mbedtls_sha256_finish_ret(&hash, bytes)) rc = 7;
@@ -1388,7 +1420,8 @@ inline int otaRun(const FirmwareRelease &r, const String &id, void (*progress)(i
   return rc;
 }
 
-inline bool postEvent(const String &type, const String &page) {
+inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
+                            int code,int percent) {
   if (g_portalActive || WiFi.status() != WL_CONNECTED) return false;
   HTTPClient http;
   http.setConnectTimeout(4000);
@@ -1400,12 +1433,20 @@ inline bool postEvent(const String &type, const String &page) {
   WiFiClient &client = url.startsWith("https://") ? static_cast<WiFiClient &>(secure) : plain;
   if (!http.begin(client, url)) return false;
   http.addHeader("Content-Type", "application/json");
-  StaticJsonDocument<384> event;
+  StaticJsonDocument<512> event;
   event["mac"] = WiFi.macAddress();
   event["type"] = type;
   event["page"] = page;
   event["fw"] = FW_VERSION;
   event["rev"] = app.rev;
+  if(id) {
+    event["cmd_id"]=id;
+    event["target_version"]=target;
+    const esp_partition_t *running=esp_ota_get_running_partition();
+    if(running) event["partition"]=running->label;
+    event["code"]=code;
+    if(percent>=0) event["progress"]=percent;
+  }
   if (type == "face_change") event["face"] = app.face;
   String body;
   serializeJson(event, body);
@@ -1413,6 +1454,38 @@ inline bool postEvent(const String &type, const String &page) {
   http.end();
   secure.stop();
   return status >= 200 && status < 300;
+}
+
+inline bool postEvent(const String &type,const String &page) {
+  return postDeviceEvent(type,page,nullptr,nullptr,0,-1);
+}
+
+inline void finishUpgradeReport() {
+  if(!g_bootUpgrade.length()) return;
+  static uint32_t lastTry=0;
+  if(lastTry && millis()-lastTry<10000) return;
+  lastTry=millis();
+  auto erase=[]() {
+    Preferences nvs;
+    return nvs.begin("tfx1",false) && (!nvs.isKey("otaBoot") || nvs.remove("otaBoot"));
+  };
+  device_ota::Receipt result;
+  if(!device_ota::read(g_bootUpgrade.c_str(),FW_VERSION,result)) {
+    // Old firmware could leave a version-only marker after it acknowledged
+    // the command. It no longer contains a reliable command identity.
+    if(erase()) g_bootUpgrade="";
+    return;
+  }
+  if(result.code==device_ota::Ok) {
+    const esp_partition_t *running=esp_ota_get_running_partition();
+    const esp_partition_t *selected=esp_ota_get_boot_partition();
+    if(!running || !selected || running->address!=selected->address)
+      result.code=device_ota::Interrupted;
+  }
+  if(device_ota::finish(result,[](const device_ota::Receipt &r){
+    String type=r.code ? String("ota_fail_")+r.code : String("ota_ok");
+    return postDeviceEvent(type,app.page,r.id,r.version,r.code,r.code?-1:100);
+  },[](const char *id){return g_ack==id || persistAck(id);},erase)) g_bootUpgrade="";
 }
 
 inline time_t localEpoch() { return time(nullptr) + app.tzOffset; }

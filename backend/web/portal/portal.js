@@ -177,7 +177,6 @@
     const dev = d.device || {};
     const bound = me.devices.find((item) => item.mac === state.mac) || {};
     const mac = dev.mac || bound.mac || "—";
-    const fw = dev.fw || bound.fw || "—";
     const rssi = dev.rssi || bound.rssi || 0;
     const cur = reportedPage(d);
     const face = (d.faces || []).find((f) => f.id === d.face);
@@ -188,7 +187,7 @@
           <div class="stage"><canvas id="cv" width="240" height="240"></canvas></div>
           <div class="stage-meta">
             <span class="pg">${esc(pageName(cur))}</span>
-            <span class="st"><span class="dot ${d.device_online ? "on" : "off"}"></span>${d.device_online ? "在线" : "离线"} · ${esc((dev.fw || "—").replace("tfx1-", "v"))}</span>
+            <span class="st"><span class="dot ${d.device_online ? "on" : "off"}"></span>${d.device_online ? "在线" : "离线"} · <span id="overviewFirmware">${esc((dev.fw || "—").replace("tfx1-", "v"))}</span></span>
           </div>
           <div class="quick" id="quick" role="group" aria-label="快捷切页"></div>
           <a class="btn btn-quiet btn-sm" href="#display">管理展示页</a>
@@ -202,7 +201,6 @@
             <div class="kv">
               <div class="kv-row"><span class="k">设备名称</span><span class="v">${esc(bound.name || "我的屏幕")}</span></div>
               <div class="kv-row"><span class="k">MAC</span><span class="v mono">${esc(mac)}</span></div>
-              <div class="kv-row"><span class="k">固件</span><span class="v mono">${esc(fw)}</span></div>
               <div class="kv-row"><span class="k">信号</span><span class="v">${rssi ? rssi + " dBm" : "—"}</span></div>
               <div class="kv-row"><span class="k">当前表盘</span><span class="v">${esc(face ? face.name : "—")}</span></div>
             </div>
@@ -216,6 +214,11 @@
             <p>用 USB-C 给小屏供电。首次使用或需要换网时，按屏幕提示进入配网；已联网可长按触摸区约 3 秒。手机连接屏上显示的热点，输入屏上的热点密码。</p>
             <p>打开手机的配网页，选择家里的 2.4 GHz Wi-Fi 并输入密码。若手机未弹出页面，在浏览器访问屏上显示的地址。配网完成后，小屏可只接电源使用。</p></details>
           </div>
+
+          <section class="card">
+            <div class="card-head"><h2>固件更新</h2></div>
+            <div id="deviceFirmware"></div>
+          </section>
 
           <div class="card">
             <div class="card-head"><div><h2>今天</h2><p>待办、倒计时、下一个闹钟</p></div></div>
@@ -233,6 +236,7 @@
         </div>
       </div>`;
 
+    window.FirmwarePanel.mount($("#deviceFirmware"), { mac: state.mac, name: bound.name, current: dev.fw || bound.fw });
     drawPreview();
     updatePageButtons($("#quick"), d);
     $("#quick").addEventListener("click", (e) => {
@@ -1304,6 +1308,8 @@
         }
         if (state.dev && state.view === "device") {
           drawPreview();
+          const version = $("#overviewFirmware");
+          if (version && state.dev.device?.fw) version.textContent = state.dev.device.fw.replace(/^tfx1-/, "v");
           const next = $("#nextReminder");
           if (next) next.textContent = nextDescription(state.dev);
           updatePageButtons($("#quick"), state.dev);

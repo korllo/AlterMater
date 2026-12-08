@@ -12,7 +12,7 @@ import uuid
 import math
 from pathlib import Path
 from contextvars import ContextVar
-from . import page_layout, reminders
+from . import firmware_update, page_layout, reminders
 import threading
 import time
 
@@ -443,6 +443,8 @@ def deliverable(item, now):
         return False
     if not device.get("voice16") and cmd.startswith("VOICE16:"):
         return False
+    if cmd.startswith("OTA:"):
+        return firmware_update.deliverable(state, item, now)
     if cmd.startswith("PAGE:"):
         return cmd[5:] == state["pages"]["current"] and cmd[5:] in state["pages"]["display_order"]
     if cmd in ("BEEP:once", "TIMER:done"):
@@ -472,8 +474,10 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
         save()
     # Legacy clients cannot acknowledge delivery. Send one command per poll.
     pending = queue[:1]
-    if pending and not acknowledged and pending[0]["command"].startswith("OTA:"):
-        pending = []
+    if pending and pending[0]["command"].startswith("OTA:"):
+        attempt = current()["_firmware_update"]
+        if not acknowledged or (attempt["offers"] and now < attempt["last_offer"] + 5):
+            pending = []
     if rev is not None and str(rev) == str(current()["rev"]) and not pending:
         return {"rev": current()["rev"], "changed": False, "server_time": now_ts()}
 
@@ -530,6 +534,9 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
     if pending:
         if acknowledged:
             payload["cmd_id"] = pending[0]["id"]
+            if pending[0]["command"].startswith("OTA:"):
+                firmware_update.offer(state, now)
+                save()
             if pending[0].get("reminder") and not pending[0].get("offered"):
                 pending[0]["offered"] = True
                 save()

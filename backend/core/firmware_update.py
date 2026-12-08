@@ -1,0 +1,160 @@
+"""Per-device OTA attempts; callers hold the store lock and persist transitions."""
+import re
+from urllib.parse import urlsplit
+
+QUEUE_SECONDS = 300
+INSTALL_SECONDS = 900
+OFFER_SECONDS = 20
+MAX_OFFERS = 3
+ACTIVE = ("queued", "installing")
+FAILURES = {3: "设备无法校验更新清单", 4: "设备的更新分区或可用空间不足",
+            5: "写入固件或计算摘要失败", 6: "下载中断或超时", 7: "下载的固件摘要不符",
+            8: "设备无法保存启动记录或启用新分区", 9: "更新被重启打断或新版本未启动"}
+
+
+def version(value):
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"(?:tfx1-|v)?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})", value or "")
+    return tuple(map(int, match.groups())) if match else None
+
+
+def trusted_origin(origin):
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and bool(parsed.hostname) and not (
+        parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment)
+
+
+def remove_command(state, ident):
+    state["cmd"][:] = [item for item in state["cmd"] if item["id"] != ident]
+
+
+def finish(state, status, message, now):
+    attempt = state["_firmware_update"]
+    remove_command(state, attempt["id"])
+    attempt.update(status=status, message=message, updated_at=now)
+    if status == "succeeded":
+        attempt["progress"] = 100
+    return True
+
+
+def reconcile(state, now, release, reported="", capable=None):
+    attempt = state.get("_firmware_update")
+    if not attempt:
+        return False
+    late_boot = attempt["status"] == "failed" and attempt.get("timed_out") and attempt["offers"]
+    if (late_boot or attempt["status"] == "installing") and version(reported) == version(attempt["target"]):
+        return finish(state, "succeeded", "设备已运行更新后的版本", now)
+    if attempt["status"] not in ACTIVE:
+        return False
+    if now >= attempt["deadline"]:
+        attempt["timed_out"] = True
+        return finish(state, "failed", "设备未在时限内确认更新，可在设备在线后重试", now)
+    if capable is False:
+        return finish(state, "failed", "设备当前未报告安全更新能力", now)
+    if reported and version(reported) != version(attempt["source"]):
+        return finish(state, "failed", "设备报告的版本已变化，请重新检查更新", now)
+    if release.get("sha256") != attempt["digest"] or release.get("version") != attempt["target"]:
+        if attempt["status"] == "queued":
+            return finish(state, "failed", "已发布的固件发生变化，请重新检查更新", now)
+        if any(q["id"] == attempt["id"] for q in state["cmd"]):
+            remove_command(state, attempt["id"])
+            return True
+    return False
+
+
+def status(state, release, origin, now):
+    device = state["device"]
+    current = device.get("fw", "")
+    latest = release.get("version", "") if release.get("ok") else ""
+    attempt = state.get("_firmware_update") or {}
+    live = device.get("last_seen", 0) > now-120
+    running, target = version(current), version(latest)
+    eligible = bool(target and running and target > running and device.get("ack_commands") and
+                    live and trusted_origin(origin))
+    phase = attempt.get("status")
+    if phase in ACTIVE or (phase == "failed" and attempt["target"] == latest and current == attempt["source"]) or (
+            phase == "succeeded" and attempt["target"] == latest and running == target):
+        key, message = phase, attempt["message"]
+    elif not latest or not trusted_origin(origin):
+        key, message = "idle", "暂无经过校验的已发布固件"
+    elif not live:
+        key, message = "offline", "设备离线，连接后可检查更新"
+    elif not device.get("ack_commands") or not running or not target:
+        key, message = "unsupported", "设备尚未报告安全更新能力或有效版本"
+    elif target <= running:
+        key, message = "up_to_date", "设备已是当前发布版本或更高版本"
+    else:
+        key, message = "available", "有新版本可更新"
+    relevant = key in (*ACTIVE, "failed", "succeeded")
+    return {"current": current, "latest": latest, "status": key, "message": message,
+            "can_update": eligible and key in ("available", "failed"),
+            "target": attempt["target"] if relevant else "",
+            "progress": attempt.get("progress") if relevant else None,
+            "error_code": attempt.get("error_code") if key == "failed" else None,
+            "updated_at": attempt.get("updated_at", 0) if relevant else 0}
+
+
+def start(state, release, ident, now):
+    previous = state.get("_firmware_update") or {}
+    source = state["device"]["fw"]
+    state["_firmware_update"] = {"id": ident, "source": source, "target": release["version"],
+                                 "digest": release["sha256"], "status": "queued", "offers": 0,
+                                 "deadline": now+QUEUE_SECONDS, "updated_at": now,
+                                 "message": "更新已排队，正在等待设备领取", "progress": None,
+                                 "legacy_failure_safe": (previous.get("source") != source or
+                                                         (not previous.get("offers") and previous.get("legacy_failure_safe", True)))}
+
+
+def deliverable(state, item, now):
+    attempt = state.get("_firmware_update") or {}
+    if attempt.get("id") != item["id"] or attempt.get("status") not in ACTIVE or now >= attempt["deadline"]:
+        return False
+    return (not attempt["offers"] or
+            (attempt["offers"] < MAX_OFFERS and now < attempt["started_at"] + OFFER_SECONDS))
+
+
+def offer(state, now):
+    attempt = state["_firmware_update"]
+    if not attempt["offers"]:
+        attempt.update(status="installing", started_at=now, deadline=now+INSTALL_SECONDS,
+                       message="更新已交付，正在等待设备重启确认", updated_at=now)
+    attempt["offers"] += 1
+    attempt["last_offer"] = now
+
+
+def event(state, data, now):
+    attempt = state.get("_firmware_update") or {}
+    kind, ident = data.get("type"), data.get("cmd_id")
+    late_boot = (kind == "ota_ok" and attempt.get("status") == "failed" and attempt.get("timed_out")
+                 and attempt.get("offers"))
+    if attempt.get("status") != "installing" and not late_boot:
+        return False
+    if ident is not None and ident != attempt["id"]:
+        return False
+    if data.get("target_version") and data["target_version"] != attempt["target"]:
+        return False
+    reported = data.get("fw")
+    if kind == "ota_ok" and version(reported) == version(attempt["target"]):
+        state["device"].update(fw=reported, last_seen=now)
+        return finish(state, "succeeded", "设备重启并确认已运行新版本", now)
+    if version(reported) != version(attempt["source"]):
+        return False
+    failure = re.fullmatch(r"ota_fail_([0-9]{1,2})", kind or "")
+    if failure:
+        if not ident and not attempt["legacy_failure_safe"]:
+            return False  # An untagged retry from an earlier attempt is ambiguous.
+        code = int(failure[1])
+        attempt["error_code"] = code
+        return finish(state, "failed", FAILURES.get(code, "设备报告更新失败"), now)
+    if ident and kind in ("ota_start", "ota_progress"):
+        value = 0 if kind == "ota_start" else data.get("progress")
+        old = attempt.get("progress")
+        if type(value) is int and 0 <= value <= 100 and (old is None or value > old):
+            remove_command(state, attempt["id"])
+            attempt.update(progress=value, updated_at=now, message="设备正在下载和校验固件")
+            return True
+    return False

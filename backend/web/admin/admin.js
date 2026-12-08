@@ -79,6 +79,7 @@
 
   /* ---------------- 路由 ---------------- */
   function route() {
+    if (firmwareOpener) closeDrawer();
     const v = (location.hash || "#overview").slice(1);
     state.view = state.allowedViews.includes(v) ? v : "overview";
     $$(".nav-item").forEach((b) => b.classList.toggle("on", b.dataset.view === state.view));
@@ -350,7 +351,9 @@
           </select>
         </div>
         ${table([
-          { title: "设备", render: (r) => `<div><b class="strong">${esc(r.name)}</b><div class="sub mono">${esc(r.mac)}</div></div>` },
+          { title: "设备", render: (r) => `<div><b class="strong">${esc(r.name)}</b><div class="sub mono">${esc(r.mac)}</div>
+            ${state.role === "owner" ? `<button class="btn btn-quiet btn-sm" type="button" data-firmware="${esc(r.mac)}"
+              aria-label="查看${esc(r.name || r.mac)}的固件更新">固件更新</button>` : ""}</div>` },
           { title: "归属账号", render: (r) => `<div><b class="strong">${esc(r.owner || "尚未绑定")}</b><div class="sub">${esc(r.email)}</div></div>` },
           { title: "固件", cls: "mono", render: (r) => esc((r.fw || "—").replace("tfx1-", "v")) },
           { title: "状态", render: (r) => badge(r.status === "online" ? "在线" : "离线", r.status === "online" ? "ok" : "muted") },
@@ -364,6 +367,23 @@
         <div id="devPager"></div>
       </div>`;
 
+    $$("[data-firmware]").forEach((button) => button.addEventListener("click", () => {
+      const device = d.items.find((row) => row.mac === button.dataset.firmware);
+      if (!device) return;
+      mountDrawer(`<div class="drawer-head"><div><h3 id="firmwareTitle">固件更新</h3>
+        <p>${esc(device.name)} · ${esc(device.mac)}</p></div>
+        <button type="button" class="btn btn-quiet" data-close>关闭</button></div>
+        <div class="drawer-body" id="deviceFirmware"></div>`, () => {
+        const drawer = $("#drawer");
+        firmwareOpener = button;
+        $(".shell").inert = true;
+        drawer.setAttribute("role", "dialog");
+        drawer.setAttribute("aria-modal", "true");
+        drawer.setAttribute("aria-labelledby", "firmwareTitle");
+        drawer.querySelector("[data-close]").focus();
+        window.FirmwarePanel.mount($("#deviceFirmware"), { mac: device.mac, name: device.name, current: device.fw });
+      });
+    }));
     $$("[data-pair]").forEach((b) => b.addEventListener("click", async () => {
       try {
         const result = await api("/api/v1/device/bindcode?mac=" + encodeURIComponent(b.dataset.pair));
@@ -712,6 +732,7 @@
   }
 
   /* ---------------- 抽屉容器 ---------------- */
+  let firmwareOpener = null;
   function mountDrawer(html, onMount) {
     closeDrawer();
     const scrim = document.createElement("div");
@@ -732,6 +753,11 @@
     const s = $("#scrim"), d = $("#drawer");
     if (s) s.remove();
     if (d) d.remove();
+    if (firmwareOpener) {
+      $(".shell").inert = false;
+      firmwareOpener.focus();
+      firmwareOpener = null;
+    }
   }
 
   /* ---------------- 调度 ---------------- */

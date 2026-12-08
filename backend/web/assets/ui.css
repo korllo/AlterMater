@@ -365,3 +365,10 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .grid-3, .grid-2, .grid-4 { grid-template-columns: minmax(0, 1fr); }
   .drawer { width: 100vw; }
 }
+
+.firmware-status { display: grid; gap: 4px; margin: 12px 0; font-size: 13px; overflow-wrap: anywhere; }
+.firmware-status span { color: var(--ink-2); line-height: 1.5; }
+.firmware-status span:empty { display: none; }
+[data-fw="progress"] { width: 100%; accent-color: var(--blue); }
+.firmware-notice { margin: 10px 0 14px; }
+[data-fw][hidden] { display: none; }
