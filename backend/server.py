@@ -621,6 +621,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    _next_identity_log = 0.0
+
     def _select_hardware(self, mac, allow_legacy_market=False):
         with LOCK:
             peer = self._client_ip()
@@ -636,6 +638,10 @@ class Handler(BaseHTTPRequestHandler):
             keys = self.headers.get_all("X-TFX-Device-Key", [])
             registry = os.path.join(os.path.dirname(store.STATE_FILE), "device-keys")
             if not app_db.DEMO and (len(keys) > 1 or not device_access.authorized(registry, mac, keys[0] if keys else None)):
+                now = time.monotonic()
+                if now >= Handler._next_identity_log:
+                    Handler._next_identity_log = now + 30
+                    print("[device] authentication refused; header count:", len(keys), flush=True)
                 self._json({"ok": False, "error": "设备身份未验证"}, 401)
                 return False
             store.select_device(mac)
