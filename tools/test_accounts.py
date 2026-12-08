@@ -19,7 +19,8 @@ class AccountTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        env = patch.dict(os.environ, ALTERMATER_DATA=cls.tmp.name, ALTERMATER_DB="sqlite")
+        env = patch.dict(os.environ, ALTERMATER_DATA=cls.tmp.name, ALTERMATER_DB="sqlite",
+                         ALTERMATER_STATE_DIR=str(Path(cls.tmp.name) / "runtime"))
         env.start()
         cls.addClassCleanup(env.stop)
         import api_auth
@@ -38,8 +39,15 @@ class AccountTests(unittest.TestCase):
         cls.addClassCleanup(isolated.stop)
         cls.db, cls.auth, cls.policy = app_db, auth, api_auth
         store.configure(Path(cls.tmp.name) / "runtime")
+        from core import device_access
+        registry = Path(store.STATE_FILE).parent / "device-keys"
+        for suffix in ("00:01", "00:02", "00:31", "00:32", "00:53", "06:01", "06:03", "07:01",
+                       "07:02", "07:04", "08:01", "08:02"):
+            device_access.register(registry, "02:00:00:00:" + suffix)
         # The HTTP fixtures use loopback, including the LAN address in /admin/state.
-        server._lan_ip = lambda: "127.0.0.1"
+        lan = patch.object(server, "_lan_ip", return_value="127.0.0.1")
+        lan.start()
+        cls.addClassCleanup(lan.stop)
 
         class QuietHandler(server.Handler):
             def log_message(self, *args):

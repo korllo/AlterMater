@@ -4,18 +4,11 @@
 返回三元组 (payload, status, cookies)，server 负责把 Set-Cookie 写回。
 """
 
-import time
-
 import app_db as D
 import auth
 import mailer
 import ratelimit as RL
 import verify
-
-
-def _client(headers):
-    ip = headers.get("X-Forwarded-For", "").split(",")[0].strip() or headers.get("X-Real-IP", "")
-    return ip or "127.0.0.1", headers.get("User-Agent", "")[:120]
 
 
 def _public(a):
@@ -79,9 +72,15 @@ def handle_get(path, qs, headers):
     return {"ok": False, "error": "unknown endpoint"}, 404
 
 
-def handle_post(path, body, headers):
+def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, secure_cookie=False):
     p = path.rstrip("/")
-    ip, ua = _client(headers)
+    ip, ua = client_ip, headers.get("User-Agent", "")[:120]
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "需要 JSON 对象"}, 400
+    for key in ("email", "password", "name", "company", "purpose", "code", "current",
+                "current_password", "new_password", "locale"):
+        if key in body and body[key] is not None and not isinstance(body[key], str):
+            return {"ok": False, "error": "无效的字段类型"}, 400
 
     if p == "/api/v1/auth/register":
         ok, wait = RL.hit("reg:%s" % ip, 5, 3600, 3600)
@@ -90,18 +89,22 @@ def handle_post(path, body, headers):
                     "retry_after": wait}, 429
         email = (body.get("email") or "").strip()
         pw = body.get("password") or ""
+        try:
+            password_hash = auth.hash_password(pw)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}, 400
         if mailer.configured():
             vok, verr = verify.check(email, "register", body.get("code"))
             if not vok:
                 return {"ok": False, "error": verr}, 400
         try:
-            a = D.create_account(email, auth.hash_password(pw), body.get("name"),
+            a = D.create_account(email, password_hash, body.get("name"),
                                  body.get("company"), role="customer")
         except ValueError as e:
             return {"ok": False, "error": str(e)}, 400
         token = auth.new_token()
         D.create_session(a["id"], token, ip, "", ua)
-        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
+        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token, secure=secure_cookie)])
 
     if p == "/api/v1/auth/send-code":
         email = (body.get("email") or "").strip().lower()
@@ -113,21 +116,23 @@ def handle_post(path, body, headers):
         ok, wait = RL.hit("code:ip:%s" % ip, 10, 3600, 1800)
         if not ok:
             return {"ok": False, "error": "发送过于频繁，请稍后再试", "retry_after": wait}, 429
-        if verify.last_sent(email, purpose) and time.time() - verify.last_sent(email, purpose) < 60:
-            return {"ok": False, "error": "验证码刚发过，请 60 秒后再试"}, 429
         exists = bool(D.by_email(email))
         if purpose == "register" and exists:
             return {"ok": False, "error": "这个邮箱已注册，直接登录或找回密码"}, 409
         if purpose == "reset" and not exists:
             return {"ok": False, "error": "这个邮箱没有注册过"}, 404
-        code = verify.issue(email, purpose)
+        try:
+            code, issued_id = verify.issue(email, purpose, receipt=True)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}, 429
         subject, text, html = mailer.code_mail(code, purpose, 10, body.get("locale") or "zh")
-        err_holder = {}
-
-        def done(e):
-            err_holder["e"] = e
-
-        mailer.send_async(email, subject, text, html, done)
+        try:
+            mailer.send(email, subject, text, html)
+        except (OSError, ValueError, RuntimeError):
+            # Discard only this delivery. A later-issued code belongs to a
+            # different request and must survive a delayed SMTP error.
+            D.ex("DELETE FROM email_codes WHERE id=? AND used=0", (issued_id,))
+            return {"ok": False, "error": "验证码邮件发送失败，请稍后重试"}, 503
         return {"ok": True, "sent": True, "ttl": verify.TTL}, 200
 
     if p == "/api/v1/auth/reset":
@@ -136,20 +141,16 @@ def handle_post(path, body, headers):
         ok, wait = RL.hit("reset:%s" % ip, 10, 3600, 1800)
         if not ok:
             return {"ok": False, "error": "尝试过多，请稍后再试", "retry_after": wait}, 429
-        vok, verr = verify.check(email, "reset", body.get("code"))
-        if not vok:
-            return {"ok": False, "error": verr}, 400
-        a = D.by_email(email)
-        if not a:
-            return {"ok": False, "error": "账号不存在"}, 404
         try:
             h = auth.hash_password(pw)
         except ValueError as e:
             return {"ok": False, "error": str(e)}, 400
-        D.ex("UPDATE accounts SET password_hash=? WHERE id=?", (h, a["id"]))
-        D.ex("DELETE FROM sessions WHERE account_id=?", (a["id"],))
-        D.ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-             ("account:%d" % a["id"], "account.reset", email, "email-code", D.now(), ip))
+        a = D.by_email(email)
+        vok, verr = verify.check(email, "reset", body.get("code"))
+        if not vok:
+            return {"ok": False, "error": verr}, 400
+        if not a or not D.change_password(a, h, ip):
+            return {"ok": False, "error": "账户已变更，请重新验证"}, 409
         return {"ok": True}, 200
 
     if p == "/api/v1/auth/login":
@@ -166,30 +167,33 @@ def handle_post(path, body, headers):
             return {"ok": False, "error": "邮箱或密码不对"}, 401
         if a.get("status") == "suspended":
             return {"ok": False, "error": "账号已停用，请联系客服"}, 403
-        RL.reset("login:ip:%s" % ip)
+        RL.refund("login:ip:%s" % ip)
         RL.reset("login:em:%s" % email_key)
         token = auth.new_token()
-        D.create_session(a["id"], token, ip, "", ua)
-        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
+        if not D.create_session(a["id"], token, ip, "", ua, expected_hash=a["password_hash"]):
+            return {"ok": False, "error": "账户已变更，请重新登录"}, 401
+        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token, secure=secure_cookie)])
 
     if p == "/api/v1/auth/logout":
         tok = auth.session_token(headers)
         if tok:
             D.revoke_token(tok)
-        return {"ok": True}, 200, [auth.clear_cookie_header()]
+        return {"ok": True}, 200, [auth.clear_cookie_header(secure=secure_cookie)]
 
     if p == "/api/v1/auth/setup-admin":
+        if not bootstrap_local:
+            return {"ok": False, "error": "请在服务器本机完成首次管理员设置"}, 403
         if D.has_admin():
             return {"ok": False, "error": "管理员已存在"}, 400
         pw = body.get("password") or ""
         email = (body.get("email") or "admin@tfx1.local").strip()
         try:
-            a = D.create_account(email, auth.hash_password(pw), "管理员", "TF-X1", role="owner", plan="team")
+            a = D.create_account(email, auth.hash_password(pw), "管理员", "TF-X1", role="owner", plan="team", first_owner=True)
         except ValueError as e:
             return {"ok": False, "error": str(e)}, 400
         token = auth.new_token()
         D.create_session(a["id"], token, ip, "", ua)
-        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token)])
+        return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token, secure=secure_cookie)])
 
     if p == "/api/v1/auth/password":
         a = current(headers)
@@ -209,21 +213,21 @@ def handle_post(path, body, headers):
             return {"ok": False, "error": str(e)}, 400
         if auth.verify_password(new, a.get("password_hash")):
             return {"ok": False, "error": "新密码不能与原密码相同"}, 400
-        D.ex("UPDATE accounts SET password_hash=? WHERE id=?", (h, a["id"]))
-        # 除当前会话外，其余设备上的登录全部失效
-        keep = auth.session_token(headers) or ""
-        D.ex("DELETE FROM sessions WHERE account_id=? AND token<>?", (a["id"], keep))
-        D.ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-             ("account:%d" % a["id"], "account.password", a["email"], "changed", D.now(), ip))
+        if not D.change_password(a, h, ip, keep=auth.session_token(headers)):
+            return {"ok": False, "error": "登录状态已变更，请重新登录"}, 409
         return {"ok": True}, 200
 
     if p == "/api/v1/portal/bind":
         a = current(headers)
         if not a:
             return {"ok": False, "error": "请先登录"}, 401
+        ok, wait = RL.hit("bind:account:%d" % a["id"], 10, 600, 600)
+        if not ok:
+            return {"ok": False, "error": "绑定尝试过多，请稍后再试", "retry_after": wait}, 429
         dev, err = D.bind_by_code(body.get("code"), a["id"], body.get("name"))
         if err:
             return {"ok": False, "error": err}, 400
+        RL.reset("bind:account:%d" % a["id"])
         return {"ok": True, "device": dev}, 200
 
     return {"ok": False, "error": "unknown endpoint"}, 404

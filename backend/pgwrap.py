@@ -19,17 +19,15 @@ import pg8000.dbapi
 LOCK = threading.RLock()
 
 # 这些表的 id 是自增主键，插入后需要回 id
-INSERT_ID_TABLES = ("accounts", "devices", "feedback", "audit", "sessions", "usage_daily")
+INSERT_ID_TABLES = ("accounts", "devices", "feedback", "audit", "sessions", "email_codes")
 
 
 def cfg():
-    return {
-        "host": os.environ.get("ALTERMATER_PG_HOST", "127.0.0.1"),
-        "port": int(os.environ.get("ALTERMATER_PG_PORT", "5432")),
-        "user": os.environ.get("ALTERMATER_PG_USER", "altermater"),
-        "password": os.environ.get("ALTERMATER_PG_PASS", ""),
-        "database": os.environ.get("ALTERMATER_PG_DB", "altermater"),
-    }
+    host = os.environ.get("ALTERMATER_PG_HOST", "127.0.0.1")
+    port = int(os.environ.get("ALTERMATER_PG_PORT", "5432"))
+    endpoint = {"unix_sock": os.path.join(host, ".s.PGSQL.%d" % port)} if os.path.isabs(host) else {"host": host, "port": port}
+    return {**endpoint, "user": os.environ.get("ALTERMATER_PG_USER", "altermater"),
+            "password": os.environ.get("ALTERMATER_PG_PASS", ""), "database": os.environ.get("ALTERMATER_PG_DB", "altermater")}
 
 
 def translate(sql):
@@ -116,6 +114,12 @@ class Conn:
         # 这里每条语句独立提交，坏状态不可能跨越语句延续。
         self._c.autocommit = True
 
+    def begin(self):
+        self._c.autocommit = False
+
+    def end(self):
+        self._c.autocommit = True
+
     def _reconnect(self):
         try:
             self._c.close()
@@ -132,16 +136,13 @@ class Conn:
                     cur.execute(translate(sql), tuple(args or ()))
                     break
                 except Exception as e:
-                    try:
-                        self._c.rollback()
-                    except Exception:
-                        pass
-                    # 连接被服务端断掉（重启/超时）时重连一次再说
-                    if attempt == 0 and ("closed" in str(e).lower()
-                                         or "network" in str(e).lower()
-                                         or "terminating" in str(e).lower()):
+                    disconnected = any(word in str(e).lower() for word in ("closed", "network", "terminating"))
+                    if attempt == 0 and self._c.autocommit and disconnected:
                         self._reconnect()
-                        continue
+                        if sql.lstrip().upper().startswith("SELECT "):
+                            continue
+                    # The server may already have committed a write. Transactions
+                    # are rolled back as a whole by their caller.
                     raise
             wrap = Cursor(cur)
             # 只有 INSERT ... RETURNING id 才把结果当成 lastrowid；

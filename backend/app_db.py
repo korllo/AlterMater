@@ -5,7 +5,9 @@
 零第三方依赖，标准库 sqlite3。
 """
 
+import hashlib
 import json
+from contextlib import contextmanager
 import os
 import random
 import secrets
@@ -79,6 +81,12 @@ CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   actor TEXT, action TEXT, target TEXT, detail TEXT, ts INTEGER, ip TEXT
 );
+CREATE TABLE IF NOT EXISTS email_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, purpose TEXT NOT NULL,
+  code TEXT NOT NULL, expires INTEGER NOT NULL, tries INTEGER DEFAULT 0,
+  used INTEGER DEFAULT 0, created INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_codes_email ON email_codes(email, purpose);
 CREATE INDEX IF NOT EXISTS idx_dev_acc ON devices(account_id);
 CREATE INDEX IF NOT EXISTS idx_usage_day ON usage_daily(day);
 CREATE INDEX IF NOT EXISTS idx_fb_status ON feedback(status);
@@ -160,6 +168,41 @@ def _migrate(conn):
             pass
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sess_token ON sessions(token)")
     conn.commit()
+    # Old browser cookies still hold the original random token. Convert all
+    # live database credentials together, so a failed migration can be retried.
+    with _transaction(conn):
+        rows = conn.execute("SELECT id,token FROM sessions WHERE token IS NOT NULL AND token<>'' "
+                            "AND token NOT LIKE 'sha256:%'").fetchall()
+        for row in rows:
+            conn.execute("UPDATE sessions SET token=? WHERE id=? AND token=?",
+                         (_token_hash(row["token"]), row["id"], row["token"]))
+
+
+def _token_hash(token):
+    return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@contextmanager
+def _transaction(conn):
+    if IS_PG:
+        conn.begin()
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        if IS_PG:
+            conn.end()
+
+
+@contextmanager
+def transaction():
+    with _DB_LOCK, _transaction(db()) as conn:
+        yield conn
 
 
 def q(sql, args=()):
@@ -291,20 +334,23 @@ def touch_device(mac, fw, online=True, ip=None, rssi=0):
     """设备上报时刷新台账；未登记的设备挂到演示账号（生产环境应走绑定码）。"""
     if not mac:
         return None
-    row = one("SELECT id FROM devices WHERE mac=?", (mac,))
-    if row:
-        ex("UPDATE devices SET fw=?, status=?, last_seen=?,"
-           " ip=COALESCE(NULLIF(?,''), ip),"
-           " rssi=COALESCE(?, rssi) WHERE id=?",
-           (fw, "online" if online else "offline", now(), ip or "", rssi or None, row["id"]))
-        return row["id"]
-    aid = one("SELECT id FROM accounts ORDER BY id LIMIT 1") if DEMO else None
-    code = "" if DEMO else _new_bind_code()
-    ex("INSERT INTO devices(account_id,name,mac,model,fw,status,ip,rssi,bound_at,last_seen,bind_code)"
-       " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-       (aid["id"] if aid else 0, "未命名设备", mac, "TF-X1", fw, "online", ip or "", rssi or 0,
-        now() if aid else 0, now(), code))
-    return None
+    with transaction() as conn:
+        row = conn.execute("SELECT id FROM devices WHERE mac=?", (mac,)).fetchone()
+        if not row and IS_PG:
+            # Serialize first registration and binding-code allocation across workers.
+            conn.execute("LOCK TABLE devices IN SHARE ROW EXCLUSIVE MODE")
+            row = conn.execute("SELECT id FROM devices WHERE mac=?", (mac,)).fetchone()
+        if row:
+            conn.execute("UPDATE devices SET fw=?,status=?,last_seen=?,ip=COALESCE(NULLIF(?,''),ip),"
+                         "rssi=COALESCE(?,rssi) WHERE id=?",
+                         (fw, "online" if online else "offline", now(), ip or "", rssi or None, row["id"]))
+            return row["id"]
+        aid = conn.execute("SELECT id FROM accounts ORDER BY id LIMIT 1").fetchone() if DEMO else None
+        code = "" if DEMO else _new_bind_code(conn)
+        return conn.execute("INSERT INTO devices(account_id,name,mac,model,fw,status,ip,rssi,bound_at,last_seen,bind_code)"
+                            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (aid["id"] if aid else 0, "未命名设备", mac, "TF-X1", fw, "online", ip or "",
+                             rssi or 0, now() if aid else 0, now(), code)).lastrowid
 
 
 # API-visible projections. Password hashes, tokens and pairing codes stay in the data layer.
@@ -425,14 +471,16 @@ def update_account(aid, fields, actor="ops@tfx1"):
     if not allowed:
         return None
     sets = ", ".join("%s=?" % k for k in allowed)
-    updated = ex("UPDATE accounts SET " + sets + " WHERE id=? AND role='customer'", tuple(allowed.values()) + (aid,))
-    if not updated.rowcount:
-        return None
-    if allowed.get("status") == "suspended":
-        ex("UPDATE sessions SET current=0,token=NULL WHERE account_id=?", (aid,))
-    a = one("SELECT email FROM accounts WHERE id=?", (aid,))
-    ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-       (actor, "account.update", a["email"] if a else str(aid), json.dumps(allowed, ensure_ascii=False), now(), "127.0.0.1"))
+    with transaction() as conn:
+        updated = conn.execute("UPDATE accounts SET " + sets + " WHERE id=? AND role='customer'",
+                               tuple(allowed.values()) + (aid,))
+        if not updated.rowcount:
+            return None
+        if allowed.get("status") == "suspended":
+            conn.execute("UPDATE sessions SET current=0,token=NULL WHERE account_id=?", (aid,))
+        a = conn.execute("SELECT email FROM accounts WHERE id=?", (aid,)).fetchone()
+        conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+                     (actor, "account.update", a["email"], json.dumps(allowed, ensure_ascii=False), now(), "127.0.0.1"))
     return account_detail(aid)
 
 
@@ -509,14 +557,18 @@ def feedback_list(status="", kind="", qs="", page=1, size=10):
 
 
 def feedback_update(fid, status=None, reply=None, actor="support@tfx1"):
-    if status:
-        ex("UPDATE feedback SET status=?, updated_at=? WHERE id=?", (status, now(), fid))
-    if reply is not None:
-        ex("UPDATE feedback SET reply=?, replied_by=?, status=CASE WHEN status='open' THEN 'replied' ELSE status END, updated_at=? WHERE id=?",
-           (reply, actor, now(), fid))
-    ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-       (actor, "feedback.update", "#%d" % fid, json.dumps({"status": status, "reply": bool(reply)}, ensure_ascii=False), now(), "127.0.0.1"))
-    return one("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE id=?", (fid,))
+    with transaction() as conn:
+        lock = " FOR UPDATE" if IS_PG else ""
+        if not conn.execute("SELECT id FROM feedback WHERE id=?" + lock, (fid,)).fetchone():
+            return None
+        if status:
+            conn.execute("UPDATE feedback SET status=?, updated_at=? WHERE id=?", (status, now(), fid))
+        if reply is not None:
+            conn.execute("UPDATE feedback SET reply=?, replied_by=?, status=CASE WHEN status='open' THEN 'replied' ELSE status END, updated_at=? WHERE id=?",
+                         (reply, actor, now(), fid))
+        conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+                     (actor, "feedback.update", "#%d" % fid, json.dumps({"status": status, "reply": bool(reply)}, ensure_ascii=False), now(), "127.0.0.1"))
+        return dict(conn.execute("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE id=?", (fid,)).fetchone())
 
 
 def audit_list(page=1, size=20):
@@ -552,24 +604,31 @@ def portal_me(account_id=None, session_id=None):
 
 
 def portal_update(account_id, fields, session_id=None):
-    allowed = {k: fields[k] for k in ("name", "company", "email") if k in fields and fields[k]}
+    allowed = {k: fields[k] for k in ("name", "company") if k in fields and (fields[k] or k == "company")}
     if not allowed:
         return portal_me(account_id, session_id)
     sets = ", ".join("%s=?" % k for k in allowed)
-    ex("UPDATE accounts SET " + sets + " WHERE id=?", tuple(allowed.values()) + (account_id,))
-    ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-       (allowed.get("email", "customer"), "portal.profile.update", str(account_id),
-        json.dumps(list(allowed.keys())), now(), "127.0.0.1"))
+    with transaction() as conn:
+        conn.execute("UPDATE accounts SET " + sets + " WHERE id=?", tuple(allowed.values()) + (account_id,))
+        conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+                     ("account:%d" % account_id, "portal.profile.update", str(account_id),
+                      json.dumps(list(allowed), ensure_ascii=False), now(), "127.0.0.1"))
     return portal_me(account_id, session_id)
 
 
 def portal_feedback_create(account_id, kind, title, body, device_id=None):
-    fid = ex("INSERT INTO feedback(account_id,device_id,kind,title,body,status,priority,created_at,updated_at)"
-             " VALUES(?,?,?,?,?,?,?,?,?)",
-             (account_id, device_id, kind or "other", title, body, "open", "normal", now(), now())).lastrowid
-    ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-       ("customer:%d" % account_id, "feedback.create", "#%d" % fid, title, now(), "127.0.0.1"))
-    return one("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE id=?", (fid,))
+    with transaction() as conn:
+        if device_id is not None:
+            lock = " FOR UPDATE" if IS_PG else ""
+            if not conn.execute("SELECT id FROM devices WHERE id=? AND account_id=?" + lock,
+                                (device_id, account_id)).fetchone():
+                return None
+        fid = conn.execute("INSERT INTO feedback(account_id,device_id,kind,title,body,status,priority,created_at,updated_at)"
+                           " VALUES(?,?,?,?,?,?,?,?,?)",
+                           (account_id, device_id, kind or "other", title, body, "open", "normal", now(), now())).lastrowid
+        conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+                     ("account:%d" % account_id, "feedback.create", "#%d" % fid, kind or "other", now(), "127.0.0.1"))
+        return dict(conn.execute("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE id=?", (fid,)).fetchone())
 
 
 def portal_session_revoke(session_id, account_id):
@@ -577,46 +636,86 @@ def portal_session_revoke(session_id, account_id):
 
 
 # ------------------------------------------------------------------ 认证与绑定
-def _new_bind_code():
+def _new_bind_code(conn):
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return "".join(secrets.choice(alphabet) for _ in range(6))
+    while True:
+        code = "".join(secrets.choice(alphabet) for _ in range(6))
+        if not conn.execute("SELECT id FROM devices WHERE bind_code=? LIMIT 1", (code,)).fetchone():
+            return code
 
 
 def has_admin():
-    return bool(one("SELECT id FROM accounts WHERE role IN ('owner','support','viewer') LIMIT 1"))
+    return bool(one("SELECT id FROM accounts WHERE role='owner' LIMIT 1"))
 
 
 def by_email(email):
     return one("SELECT * FROM accounts WHERE lower(email)=lower(?)", (email or "",))
 
 
-def create_account(email, pw_hash, name, company="", role="customer", plan="trial"):
+def create_account(email, pw_hash, name, company="", role="customer", plan="trial", *, first_owner=False):
     email = (email or "").strip().lower()
-    if not email or "@" not in email:
+    if not email or email.count("@") != 1 or not all(email.split("@")) or any(c.isspace() for c in email):
         raise ValueError("邮箱格式不对")
-    if by_email(email):
-        raise ValueError("这个邮箱已经注册过了")
     quota = PLANS.get(plan, PLANS["trial"])["quota"]
-    cur = ex("INSERT INTO accounts(email,name,company,plan,status,country,region,ip,created_at,last_seen,"
-             "notes,quota_minutes,password_hash,role) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-             (email, name or email.split("@")[0], company, plan, "trial" if plan == "trial" else "active",
-              "", "", "", now(), now(), "", quota, pw_hash, role))
-    aid = cur.lastrowid
-    ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-       (email, "account.register", email, role, now(), "127.0.0.1"))
-    return one("SELECT * FROM accounts WHERE id=?", (aid,))
+    with transaction() as conn:
+        if first_owner:
+            if IS_PG:
+                conn.execute("LOCK TABLE accounts IN SHARE ROW EXCLUSIVE MODE")
+            if conn.execute("SELECT id FROM accounts WHERE role='owner' LIMIT 1").fetchone():
+                raise ValueError("管理员已存在")
+        if conn.execute("SELECT id FROM accounts WHERE lower(email)=?", (email,)).fetchone():
+            raise ValueError("这个邮箱已经注册过了")
+        inserted = conn.execute("INSERT INTO accounts(email,name,company,plan,status,country,region,ip,created_at,last_seen,"
+                     "notes,quota_minutes,password_hash,role) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                     "ON CONFLICT (email) DO NOTHING",
+                     (email, name or email.split("@")[0], company or "", plan, "trial" if plan == "trial" else "active",
+                      "", "", "", now(), now(), "", quota, pw_hash, role))
+        # Check the insert count before retrieving the account: a concurrent
+        # registration must never receive a session for the winning account.
+        if not inserted.rowcount:
+            raise ValueError("这个邮箱已经注册过了")
+        a = conn.execute("SELECT * FROM accounts WHERE email=?", (email,)).fetchone()
+        conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+                     (email, "account.register", email, role, now(), "127.0.0.1"))
+        return dict(a)
 
 
-def create_session(account_id, token, ip="", region="", ua=""):
-    ex("INSERT INTO sessions(account_id,ip,region,ua,started_at,last_active,current,token)"
-       " VALUES(?,?,?,?,?,?,?,?)",
-       (account_id, ip, region, ua, now(), now(), 1, token))
+def create_session(account_id, token, ip="", region="", ua="", *, expected_hash=None):
+    with transaction() as conn:
+        lock = " FOR UPDATE" if IS_PG else ""
+        account = conn.execute("SELECT status,password_hash FROM accounts WHERE id=?" + lock, (account_id,)).fetchone()
+        if not account or account["status"] == "suspended" or (expected_hash is not None and account["password_hash"] != expected_hash):
+            return None
+        conn.execute("INSERT INTO sessions(account_id,ip,region,ua,started_at,last_active,current,token)"
+                     " VALUES(?,?,?,?,?,?,?,?)", (account_id, ip, region, ua, now(), now(), 1, _token_hash(token)))
     return token
+
+
+def change_password(account, password_hash, ip, keep=None):
+    with transaction() as conn:
+        sql = "UPDATE accounts SET password_hash=? WHERE id=? AND password_hash=?"
+        args = [password_hash, account["id"], account["password_hash"]]
+        if keep is not None:
+            keep = _token_hash(keep)
+            sql += (" AND status<>'suspended' AND EXISTS(SELECT 1 FROM sessions "
+                    "WHERE account_id=? AND token=? AND current=1 AND started_at>=?)")
+            args.extend((account["id"], keep, now()-30*86400))
+        if not conn.execute(sql, args).rowcount:
+            return False
+        if keep is None:
+            conn.execute("DELETE FROM sessions WHERE account_id=?", (account["id"],))
+        else:
+            conn.execute("DELETE FROM sessions WHERE account_id=? AND (token<>? OR token IS NULL)", (account["id"], keep))
+        conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+                     ("account:%d" % account["id"], "account.password" if keep else "account.reset",
+                      account["email"], "changed" if keep else "email-code", now(), ip))
+        return True
 
 
 def account_by_token(token):
     if not token:
         return None
+    token = _token_hash(token)
     row = one("SELECT s.id sid, a.* FROM sessions s JOIN accounts a ON a.id=s.account_id "
               "WHERE s.token=? AND s.current=1 AND a.status<>'suspended' AND s.started_at>=?",
               (token, now() - 30 * 86400))
@@ -628,35 +727,43 @@ def account_by_token(token):
 
 
 def revoke_token(token):
-    ex("DELETE FROM sessions WHERE token=?", (token,))
+    ex("DELETE FROM sessions WHERE token=?", (_token_hash(token),))
 
 
 def ensure_bind_code(mac):
-    row = one("SELECT id, bind_code, account_id FROM devices WHERE mac=?", (mac,))
-    if not row:
-        return None
-    if not row["bind_code"] and not row["account_id"]:
-        ex("UPDATE devices SET bind_code=? WHERE id=? AND COALESCE(bind_code,'')='' "
-           "AND COALESCE(account_id,0)=0", (_new_bind_code(), row["id"]))
-        row = one("SELECT bind_code,account_id FROM devices WHERE id=?", (row["id"],))
-    return {"bound": bool(row["account_id"]), "code": "" if row["account_id"] else row["bind_code"]}
+    with transaction() as conn:
+        if IS_PG:
+            conn.execute("LOCK TABLE devices IN SHARE ROW EXCLUSIVE MODE")
+        row = conn.execute("SELECT id,bind_code,account_id FROM devices WHERE mac=?", (mac,)).fetchone()
+        if not row:
+            return None
+        if row["account_id"]:
+            return {"bound": True, "code": ""}
+        code = row["bind_code"]
+        if not code or conn.execute("SELECT id FROM devices WHERE bind_code=? AND id<>? LIMIT 1", (code, row["id"])).fetchone():
+            code = _new_bind_code(conn)
+            conn.execute("UPDATE devices SET bind_code=? WHERE id=?", (code, row["id"]))
+        return {"bound": False, "code": code}
 
 
 def bind_by_code(code, account_id, name=None):
     code = (code or "").strip().upper()
     if len(code) != 6:
         return None, "绑定码是 6 位"
-    d = one("SELECT id,mac FROM devices WHERE bind_code=? AND (account_id IS NULL OR account_id=0)", (code,))
-    if not d:
-        return None, "绑定码无效或已被使用"
-    updated = ex("UPDATE devices SET account_id=?, name=?, bind_code='', bound_at=? WHERE id=? "
-                 "AND bind_code=? AND (account_id IS NULL OR account_id=0)",
-                 (account_id, name or "我的屏幕", now(), d["id"], code))
-    if not updated.rowcount:
-        return None, "绑定码无效或已被使用"
-    ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
-       ("customer:%d" % account_id, "device.bind", d["mac"], "", now(), "127.0.0.1"))
-    return one("SELECT " + DEVICE_FIELDS + " FROM devices WHERE id=?", (d["id"],)), None
+    with transaction() as conn:
+        rows = conn.execute("SELECT id,mac FROM devices WHERE bind_code=? AND COALESCE(account_id,0)=0 LIMIT 2",
+                            (code,)).fetchall()
+        if len(rows) != 1:
+            return None, "绑定码无效或已被使用"
+        d = rows[0]
+        updated = conn.execute("UPDATE devices SET account_id=?, name=?, bind_code='', bound_at=? WHERE id=? "
+                               "AND bind_code=? AND COALESCE(account_id,0)=0",
+                               (account_id, name or "我的屏幕", now(), d["id"], code))
+        if not updated.rowcount:
+            return None, "绑定码无效或已被使用"
+        conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
+                     ("customer:%d" % account_id, "device.bind", d["mac"], "", now(), "127.0.0.1"))
+        return dict(conn.execute("SELECT " + DEVICE_FIELDS + " FROM devices WHERE id=?", (d["id"],)).fetchone()), None
 
 
 def meter(account_id, minutes=0, switches=0, api_calls=0):

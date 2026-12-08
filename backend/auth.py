@@ -50,9 +50,10 @@ def session_token(headers, name=COOKIE):
     return parse_cookie(headers.get("Cookie", "")).get(name)
 
 
-def set_cookie_header(token: str, max_age=30 * 86400) -> str:
-    return "%s=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d" % (COOKIE, token, max_age)
+def set_cookie_header(token: str, max_age=30 * 86400, *, secure=False) -> str:
+    cookie = "%s=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d" % (COOKIE, token, max_age)
+    return cookie + ("; Secure" if secure else "")
 
 
-def clear_cookie_header() -> str:
-    return "%s=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" % COOKIE
+def clear_cookie_header(*, secure=False) -> str:
+    return set_cookie_header("", 0, secure=secure)
