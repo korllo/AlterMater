@@ -13,6 +13,7 @@
   4. 抓取失败时用上一次成功的快照兜底，并标 stale
 """
 
+import calendar
 import concurrent.futures
 import datetime as _dt
 import gzip
@@ -130,11 +131,7 @@ def _float(v):
 def _downsample(arr, limit=90):
     if len(arr) <= limit:
         return arr
-    step = len(arr) / float(limit)
-    out = [arr[int(i * step)] for i in range(limit)]
-    if arr[-1] not in out:
-        out[-1] = arr[-1]
-    return out
+    return [arr[i * (len(arr) - 1) // (limit - 1)] for i in range(limit)]
 
 
 ALIAS = {"^GSPC": "SPX", "^IXIC": "IXIC", "^DJI": "DJI", "^RUT": "RUT", "^VIX": "VIX"}
@@ -246,10 +243,36 @@ def _yahoo(symbol, rng="1D"):
 
 def _coinbase(symbol, rng="1D"):
     """加密兜底：Coinbase 官方公共行情。"""
-    pair = symbol.replace("-", "-")
-    gran = {"1D": 300, "5D": 3600, "1M": 21600, "6M": 86400, "1Y": 86400}.get(rng, 300)
-    rows = json.loads(_get(COINBASE % pair + "?granularity=%d" % gran))
-    rows = sorted(rows, key=lambda x: x[0])
+    gran = {"1D": 300, "5D": 3600, "1M": 21600, "6M": 86400, "1Y": 86400}[rng]
+    end = int(time.time())
+    now = _dt.datetime.fromtimestamp(end, _dt.timezone.utc)
+    if rng in ("1D", "5D"):
+        start = end - (1 if rng == "1D" else 5) * 86400
+    else:
+        months = {"1M": 1, "6M": 6, "1Y": 12}[rng]
+        year, month = divmod(now.year * 12 + now.month - 1 - months, 12)
+        day = min(now.day, calendar.monthrange(year, month + 1)[1])
+        start = int(now.replace(year=year, month=month + 1, day=day).timestamp())
+    # Exclude the partial bucket straddling the left edge of the requested period.
+    first = ((start + gran - 1) // gran) * gran
+    by_time = {}
+    # Sharing the page boundary works with inclusive or exclusive API ends.
+    # Even an inclusive response contains at most 300 bucket starts.
+    for begin in range(first, end + 1, 299 * gran):
+        stop = min(begin + 299 * gran, end + 1)
+        query = urllib.parse.urlencode({
+            "granularity": gran,
+            "start": _dt.datetime.fromtimestamp(begin, _dt.timezone.utc).isoformat(),
+            "end": _dt.datetime.fromtimestamp(max(begin + 1, min(stop, end)), _dt.timezone.utc).isoformat(),
+        })
+        page = json.loads(_get(COINBASE % urllib.parse.quote(symbol, safe="") + "?" + query))
+        if not isinstance(page, list):
+            raise RuntimeError("invalid Coinbase candle response")
+        for row in page:
+            ts = int(row[0])
+            if begin <= ts < stop:
+                by_time[ts] = row
+    rows = [by_time[ts] for ts in sorted(by_time)]
     series = [round(float(r[4]), 4) for r in rows]
     if not series:
         raise RuntimeError("empty candles")
@@ -263,7 +286,7 @@ def _coinbase(symbol, rng="1D"):
         "currency": "USD", "exchange": "Coinbase", "tz": "UTC", "tz_offset": 0,
         "price": price, "prev": prev, "chg": round(price - prev, 4),
         "pct": round(pct, 3),
-        "high": max(series), "low": min(series),
+        "high": max(c[2] for c in candles), "low": min(c[3] for c in candles),
         "volume": sum(float(r[5]) for r in rows),
         "quote_ts": int(rows[-1][0]),
         "state": "24H", "range": rng,
