@@ -11,7 +11,7 @@ from core import firmware_update as ota, store
 
 class FirmwareLifecycleTests(unittest.TestCase):
     mac = "02:00:00:00:08:20"
-    release = dict(ok=True, version="tfx1-0.4.2", sha256="a"*64)
+    release = dict(ok=True, version="tfx1-0.4.2", sha256="a"*64, size=4000, url="/firmware/"+"a"*64+".bin")
     origin = "https://release.example.invalid"
 
     def setUp(self):
@@ -42,13 +42,15 @@ class FirmwareLifecycleTests(unittest.TestCase):
     def test_offers_are_bounded_across_process_restarts(self):
         ident = self.start()
         cmds = []
-        for seconds in range(25):
+        for seconds in (0, 21, 41, 55, 87, 108, 181, 225, 277, 308, 350, 430, 445, 483):
             self.clock.return_value = self.now + seconds
             self.restart()
             payload = store.snapshot(acknowledged=True)
             if payload["cmd"]:
                 cmds.append((seconds, payload["cmd_id"]))
-        self.assertEqual(cmds, [(0, ident), (5, ident), (10, ident)])
+            else:
+                self.assertFalse(store._sync_pending(self.clock.return_value))
+        self.assertEqual(cmds, [(t, ident) for t in (0, 41, 108, 225, 350)])
         self.assertEqual(self.view()["status"], "installing")
         self.assertFalse(self.s["cmd"])
         self.clock.return_value = self.now + ota.INSTALL_SECONDS
@@ -60,6 +62,73 @@ class FirmwareLifecycleTests(unittest.TestCase):
         self.assertTrue(ota.reconcile(self.s, self.clock.return_value, self.release, self.release["version"]))
         self.s["device"]["fw"] = self.release["version"]
         self.assertEqual(self.view()["status"], "succeeded")
+
+    def old_stranded_job(self):
+        ident = self.start()
+        store.snapshot(acknowledged=True)
+        attempt = self.s["_firmware_update"]
+        attempt.pop("offer_limit")
+        attempt.update(offers=2, last_offer=self.now+5, deadline=self.now+900)
+        self.s["cmd"] = []
+        store.bump()
+        self.clock.return_value = self.now + 750
+        self.restart()
+        return ident
+
+    def test_stranded_legacy_delivery_gets_one_verified_offer_across_restart(self):
+        ident = self.old_stranded_job()
+        now = self.clock.return_value
+        self.assertFalse(ota.reconcile(self.s, now, self.release))
+        attempt = self.s["_firmware_update"]
+        self.assertEqual(attempt["deadline"], self.now+900)
+        for reported, release, origin, capable in [
+                ("", self.release, self.origin, True), ("tfx1-0.4.2", self.release, self.origin, True),
+                ("tfx1-0.4.1", self.release, self.origin, False), ("tfx1-0.4.1", self.release, "http://localhost", True),
+                ("tfx1-0.4.1", {**self.release, "sha256": "b"*64}, self.origin, True)]:
+            self.assertFalse(ota.recover_old_delivery(self.s, now, release, origin, reported, capable))
+        self.assertFalse(self.s["cmd"])
+        self.assertTrue(ota.recover_old_delivery(self.s, now, self.release, self.origin, "tfx1-0.4.1", True))
+        self.assertEqual(attempt["offer_limit"], 3)
+        self.assertEqual(attempt["deadline"], self.now+ota.INSTALL_SECONDS)
+        store.bump()
+        self.restart()
+        wire = store.snapshot(acknowledged=True)
+        self.assertEqual((wire["cmd_id"], wire["cmd"]), (ident, [ota.command(self.release, self.origin)]))
+        self.assertFalse(self.view()["delivery_confirmed"])
+        self.assertIn("尚未收到设备确认", self.view()["message"])
+        self.clock.return_value += 90
+        self.assertFalse(store.snapshot(acknowledged=True)["cmd"])
+        self.restart()
+        self.assertFalse(ota.recover_old_delivery(self.s, now+90, self.release, self.origin, "tfx1-0.4.1", True))
+
+    def test_expired_legacy_attempt_does_not_get_new_lifetime(self):
+        self.old_stranded_job()
+        now = self.now + 901
+        self.assertFalse(ota.recover_old_delivery(self.s, now, self.release, self.origin, "tfx1-0.4.1", True))
+        self.assertTrue(ota.reconcile(self.s, now, self.release, "tfx1-0.4.1", True))
+        self.assertEqual(self.s["_firmware_update"]["status"], "failed")
+        self.assertFalse(self.s["cmd"])
+
+    def test_matching_ack_or_progress_suppresses_recovery_after_restart(self):
+        for evidence in ("ack", "start", "boot"):
+            with self.subTest(evidence=evidence):
+                ident = self.old_stranded_job()
+                now = self.clock.return_value
+                ota.reconcile(self.s, now, self.release)
+                if evidence == "ack":
+                    store.snapshot(acknowledged=True, ack=ident)
+                elif evidence == "start":
+                    self.assertTrue(ota.event(self.s, {"type":"ota_start","cmd_id":ident,"fw":"tfx1-0.4.1"}, now))
+                else:
+                    self.assertTrue(ota.reconcile(self.s, now, self.release, "tfx1-0.4.2", True))
+                    self.s["device"]["fw"] = "tfx1-0.4.2"
+                store.bump()
+                self.restart()
+                self.assertFalse(ota.recover_old_delivery(self.s, now, self.release, self.origin, "tfx1-0.4.1", True))
+                self.assertFalse(store.snapshot(acknowledged=True)["cmd"])
+                self.assertTrue(self.view()["delivery_confirmed"])
+                self.s["device"]["fw"] = "tfx1-0.4.1"
+                self.clock.return_value = self.now
 
     def test_queue_expires_without_offering_or_claiming_success(self):
         self.start()

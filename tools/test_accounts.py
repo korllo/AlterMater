@@ -332,6 +332,28 @@ class AccountTests(unittest.TestCase):
         sync(other)
         merchant, _ = self.request("POST", "mch/firmware/push?mac=" + other, owner, {})
         self.assertEqual(merchant["firmware"]["status"], "queued")
+        issued = sync(other)["cmd_id"]
+        with store.LOCK:
+            store.select_device(other)
+            state = store.current()
+            old = state["_firmware_update"]
+            now = store.now_ts()
+            old.pop("offer_limit")
+            old.update(offers=2, started_at=now-500, last_offer=now-495, deadline=now+400)
+            state["cmd"] = []
+            store.save()
+        before, _ = self.request("GET", "admin/firmware?mac=" + other, owner)
+        self.assertFalse(before["firmware"]["delivery_confirmed"])
+        self.assertFalse(store.for_device(other)["cmd"])
+        self.assertFalse(sync(other, "")["cmd"])
+        restored = sync(other)
+        self.assertEqual(restored["cmd_id"], issued)
+        self.assertEqual(restored["cmd"], wire["cmd"])
+        self.assertFalse(sync(other, extra="&ack=" + issued)["cmd"])
+        confirmed, _ = self.request("GET", "admin/firmware?mac=" + other, owner)
+        self.assertTrue(confirmed["firmware"]["delivery_confirmed"])
+        self.assertEqual(confirmed["firmware"]["status"], "installing")
+
 
     def test_page_layout_management_and_device_compatibility(self):
         from core import page_layout

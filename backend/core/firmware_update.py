@@ -3,9 +3,12 @@ import re
 from urllib.parse import urlsplit
 
 QUEUE_SECONDS = 300
-INSTALL_SECONDS = 900
-OFFER_SECONDS = 20
-MAX_OFFERS = 3
+INSTALL_SECONDS = 35 * 60
+OFFER_SECONDS = 8 * 60
+RETRY_DELAYS = (30, 60, 90, 120)
+MAX_OFFERS = 1 + len(RETRY_DELAYS)
+SENT = "服务器已发送更新，尚未收到设备确认"
+ACCEPTED = "设备已接收更新，等待新版固件上线"
 ACTIVE = ("queued", "installing")
 FAILURES = {3: "设备无法校验更新清单", 4: "设备的更新分区或可用空间不足",
             5: "写入固件或计算摘要失败", 6: "下载中断或超时", 7: "下载的固件摘要不符",
@@ -89,10 +92,14 @@ def status(state, release, origin, now):
         key, message = "up_to_date", "设备已是当前发布版本或更高版本"
     else:
         key, message = "available", "有新版本可更新"
+    confirmed = bool(attempt.get("acknowledged") or attempt.get("progress") is not None or attempt.get("error_code") or key == "succeeded")
+    if key == "installing" and attempt.get("progress") is None:
+        message = ACCEPTED if confirmed else SENT
     relevant = key in (*ACTIVE, "failed", "succeeded")
     return {"current": current, "latest": latest, "status": key, "message": message,
             "can_update": eligible and key in ("available", "failed"),
             "target": attempt["target"] if relevant else "",
+            "delivery_confirmed": relevant and confirmed,
             "progress": attempt.get("progress") if relevant else None,
             "error_code": attempt.get("error_code") if key == "failed" else None,
             "updated_at": attempt.get("updated_at", 0) if relevant else 0}
@@ -102,26 +109,73 @@ def start(state, release, ident, now):
     previous = state.get("_firmware_update") or {}
     source = state["device"]["fw"]
     state["_firmware_update"] = {"id": ident, "source": source, "target": release["version"],
-                                 "digest": release["sha256"], "status": "queued", "offers": 0,
+                                 "digest": release["sha256"], "status": "queued", "offers": 0, "offer_limit": MAX_OFFERS,
                                  "deadline": now+QUEUE_SECONDS, "updated_at": now,
                                  "message": "更新已排队，正在等待设备领取", "progress": None,
                                  "legacy_failure_safe": (previous.get("source") != source or
                                                          (not previous.get("offers") and previous.get("legacy_failure_safe", True)))}
 
 
+def command(release, origin):
+    return "OTA:%s%s#%d#%s#%s" % (origin, release["url"], release["size"],
+                                  release["sha256"], release["version"])
+
+
+def acknowledge(state, ident, now):
+    attempt = state.get("_firmware_update") or {}
+    if attempt.get("status") != "installing" or ident != attempt["id"] or attempt.get("acknowledged"):
+        return False
+    remove_command(state, ident)
+    attempt.update(acknowledged=True, updated_at=now)
+    if now < attempt["deadline"]:
+        attempt["deadline"] = attempt["started_at"] + INSTALL_SECONDS
+    return True
+
+
+def recover_old_delivery(state, now, release, origin, reported, capable):
+    attempt = state.get("_firmware_update") or {}
+    if (attempt.get("status") != "installing" or "offer_limit" in attempt or not capable
+            or version(reported) != (0, 4, 1) or version(attempt["source"]) != version(reported)
+            or attempt.get("acknowledged") or attempt.get("progress") is not None
+            or now >= attempt["deadline"] or not release.get("ok") or not trusted_origin(origin)
+            or release["version"] != attempt["target"] or release["sha256"] != attempt["digest"]
+            or version(release["version"]) <= version(reported)):
+        return False
+    if any(item["id"] == attempt["id"] for item in state["cmd"]):
+        attempt.update(offer_limit=MAX_OFFERS, deadline=attempt["started_at"] + INSTALL_SECONDS)
+        return True
+    if not 1 <= attempt["offers"] < 3:
+        return False
+    # Previous releases dropped an unacknowledged OTA command after 20s.
+    # Restore this exact UUID once, behind any existing work. Persist the limit
+    # alongside the requeued command, including if the backend restarts again.
+    state["cmd"].append({"id": attempt["id"], "command": command(release, origin)})
+    deadline = attempt["started_at"] + INSTALL_SECONDS
+    attempt.update(offer_limit=attempt["offers"] + 1, deadline=deadline, offer_until=min(now + OFFER_SECONDS, deadline))
+    return True
+
+
+def ready(attempt, now):
+    count = attempt["offers"]
+    return not count or now >= attempt["last_offer"] + RETRY_DELAYS[min(count, len(RETRY_DELAYS)) - 1]
+
+
 def deliverable(state, item, now):
     attempt = state.get("_firmware_update") or {}
     if attempt.get("id") != item["id"] or attempt.get("status") not in ACTIVE or now >= attempt["deadline"]:
         return False
+    if attempt.get("acknowledged") or attempt.get("progress") is not None:
+        return False
     return (not attempt["offers"] or
-            (attempt["offers"] < MAX_OFFERS and now < attempt["started_at"] + OFFER_SECONDS))
+            (attempt["offers"] < attempt.get("offer_limit", MAX_OFFERS) and
+             now < attempt.get("offer_until", attempt["started_at"] + OFFER_SECONDS)))
 
 
 def offer(state, now):
     attempt = state["_firmware_update"]
     if not attempt["offers"]:
         attempt.update(status="installing", started_at=now, deadline=now+INSTALL_SECONDS,
-                       message="更新已交付，正在等待设备重启确认", updated_at=now)
+                       message=SENT, updated_at=now)
     attempt["offers"] += 1
     attempt["last_offer"] = now
 
@@ -156,5 +210,7 @@ def event(state, data, now):
         if type(value) is int and 0 <= value <= 100 and (old is None or value > old):
             remove_command(state, attempt["id"])
             attempt.update(progress=value, updated_at=now, message="设备正在下载和校验固件")
+            if now < attempt["deadline"]:
+                attempt["deadline"] = attempt["started_at"] + INSTALL_SECONDS
             return True
     return False

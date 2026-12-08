@@ -28,15 +28,23 @@ _COND = threading.Condition()
 _SEQ = [0]
 
 
+def _sync_pending(now):
+    state = current()
+    pending = state.get("cmd", [])[:1]
+    if not pending:
+        return False
+    item = pending[0]
+    return (not item["command"].startswith("OTA:") or not firmware_update.deliverable(state, item, now)
+            or firmware_update.ready(state["_firmware_update"], now))
+
+
 def wait_change(rev, timeout):
     """等 rev 变化，最多 timeout 秒。返回是否真的变了。"""
     end = time.time() + max(0.5, timeout)
     with _COND:
         seq0 = _SEQ[0]
-        if current().get("rev") != rev or current().get("cmd"):
-            return True
         while time.time() < end:
-            if current().get("rev") != rev or _SEQ[0] != seq0:
+            if current().get("rev") != rev or _SEQ[0] != seq0 or _sync_pending(now_ts()):
                 return True
             _COND.wait(min(0.5, max(0.05, end - time.time())))
         return current().get("rev") != rev
@@ -456,7 +464,7 @@ def deliverable(item, now):
     return True
 
 
-def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
+def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack="", reported_firmware=None):
     """设备同步载荷。rev 未变时只回 changed=false，省流量也省重绘。"""
     tick_timers()
     # 有排队命令就必须发整包：否则 rev 相同会被 early-return 掉，命令永远送不出去
@@ -466,6 +474,8 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
     if current().get("_quiet_active", False) != quiet:
         current()["_quiet_active"] = quiet
         bump("quiet:transition")
+    if acknowledged and ack and firmware_update.acknowledge(current(), ack, now):
+        save()
     new_queue = [q for q in queue if deliverable(q, now)]
     if acknowledged and new_queue and ack == new_queue[0]["id"]:
         new_queue.pop(0)
@@ -476,7 +486,9 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack=""):
     pending = queue[:1]
     if pending and pending[0]["command"].startswith("OTA:"):
         attempt = current()["_firmware_update"]
-        if not acknowledged or (attempt["offers"] and now < attempt["last_offer"] + 5):
+        wrong_source = (reported_firmware is not None and
+                        firmware_update.version(reported_firmware) != firmware_update.version(attempt["source"]))
+        if wrong_source or not acknowledged or not firmware_update.ready(attempt, now):
             pending = []
     if rev is not None and str(rev) == str(current()["rev"]) and not pending:
         return {"rev": current()["rev"], "changed": False, "server_time": now_ts()}

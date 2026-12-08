@@ -124,8 +124,7 @@ def _firmware_response(*, push=False, body=None):
             return {"ok": True, "firmware": view}, 200
         if not view["can_update"]:
             return {"ok": False, "firmware": view, "error": view["message"]}, 409
-        command = "OTA:%s%s#%d#%s#%s" % (RELEASE_ORIGIN, release["url"], release["size"],
-                                         release["sha256"], release["version"])
+        command = firmware_update.command(release, RELEASE_ORIGIN)
         ident = store.enqueue(command)
         firmware_update.start(state, release, ident, now)
         store.bump("firmware:queued")
@@ -474,7 +473,14 @@ class Handler(BaseHTTPRequestHandler):
         late_boot = attempt.get("status") == "failed" and attempt.get("timed_out") and fw == attempt.get("target")
         if active or late_boot:
             capable = (qs.get("cap") or [""])[0] == "ack1"
-            if firmware_update.reconcile(state, store.now_ts(), _firmware_manifest(), fw, capable):
+            now = store.now_ts()
+            release = _firmware_manifest()
+            changed = firmware_update.reconcile(state, now, release, fw, capable)
+            if capable and firmware_update.acknowledge(state, (qs.get("ack") or [""])[0], now):
+                changed = True
+            if firmware_update.recover_old_delivery(state, now, release, RELEASE_ORIGIN, fw, capable):
+                changed = True
+            if changed:
                 store.bump("firmware:sync")
         if time.time() - _last_touch.get(mac, 0) > 20:
             try:
@@ -525,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         store.current()["device"]["speech"] = acknowledged and g("speech") == "1"
         store.current()["device"]["voice16"] = store.current()["device"]["speech"] and g("voice16") == "1"
         payload = store.snapshot(rev, i18n.device_payload(store.current()["locale"]),
-                                 acknowledged=acknowledged, ack=g("ack"))
+                                 acknowledged=acknowledged, ack=g("ack"), reported_firmware=g("fw"))
         device_key = store.current()["device"]["mac"]
         if payload.get("cmd_alert") and payload.get("cmd_id"):
             recent = _delivered_alerts.setdefault(device_key, {})
