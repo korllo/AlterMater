@@ -156,6 +156,23 @@ class FirmwareLifecycleTests(unittest.TestCase):
         for field in ("settings", "local_reminders", "alert", "pages", "face"):
             self.assertIn(field, snap)
 
+    def test_enrolled_source_can_retry_when_it_continues_polling_past_final_offer(self):
+        self.s["device"]["fw"] = "tfx1-0.4.3"
+        self.release = dict(self.release, version="tfx1-0.4.4")
+        self.start()
+        store.snapshot(acknowledged=True, reported_firmware="tfx1-0.4.3")
+        attempt = self.s["_firmware_update"]
+        attempt["offer_limit"] = 1
+        rev = str(self.s["rev"])
+        def observe(seconds):
+            return ota.observe_legacy_sync(self.s, self.now+seconds, "tfx1-0.4.3", True, rev)
+        self.assertFalse(observe(119))
+        self.assertTrue(observe(120))
+        self.assertFalse(observe(125))
+        self.assertTrue(observe(151))
+        self.assertEqual(attempt["status"], "failed")
+        self.assertTrue(attempt["unconfirmed"])
+
     def test_only_spaced_applied_revision_polls_prove_unconfirmed_delivery(self):
         ident = self.start()
         store.snapshot(acknowledged=True)

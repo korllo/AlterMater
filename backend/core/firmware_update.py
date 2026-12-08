@@ -161,10 +161,13 @@ def recover_old_delivery(state, now, release, origin, reported, capable):
 
 
 def observe_legacy_sync(state, now, reported, capable, revision):
-    """Only device requests can establish that the old main loop kept polling."""
+    """These releases suspend sync while flashing. Spaced source polls after the grace
+    period distinguish a missed offer from an OTA that is still running offline."""
     attempt = state.get("_firmware_update") or {}
-    if (attempt.get("status") != "installing" or not capable or version(reported) != (0, 4, 1)
-            or version(attempt["source"]) != (0, 4, 1) or not attempt["offers"]
+    running = version(reported)
+    if (attempt.get("status") != "installing" or not capable
+            or running not in {(0, 4, 1), (0, 4, 2), (0, 4, 3), (0, 4, 4)}
+            or version(attempt["source"]) != running or not attempt["offers"]
             or attempt.get("acknowledged") or attempt.get("progress") is not None):
         return False
     exhausted = (attempt["offers"] >= attempt.get("offer_limit", MAX_OFFERS) or
