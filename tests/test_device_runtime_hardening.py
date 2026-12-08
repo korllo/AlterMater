@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
@@ -35,6 +36,22 @@ class RuntimeHardeningTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(st.st_mode), 0o600, str(candidate))
                 self.assertEqual(st.st_nlink, 1, str(candidate))
         self.assertTrue(runtime.sync(101, token)["changed"])
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid"), "POSIX symlink checks")
+    def test_symlinked_parent_directory_fails_closed(self):
+        real = self.root / "real"
+        real.mkdir(mode=0o700)
+        alias = self.root / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        with self.assertRaises(PermissionError):
+            DeviceRuntime(alias / "runtime.sqlite3")
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid"), "POSIX ownership checks")
+    def test_wrong_directory_owner_fails_closed(self):
+        uid = os.geteuid()
+        with mock.patch("core.device_runtime.os.geteuid", return_value=uid + 1):
+            with self.assertRaises(PermissionError):
+                DeviceRuntime(self.path)
 
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid"), "POSIX permission checks")
     def test_existing_database_with_group_or_other_access_fails_closed(self):
@@ -75,6 +92,16 @@ class RuntimeHardeningTests(unittest.TestCase):
         shm = Path(str(self.path) + "-shm")
         shm.write_bytes(b"synthetic")
         os.chmod(shm, 0o644)
+        with self.assertRaises(PermissionError):
+            DeviceRuntime(self.path)
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid"), "POSIX permission checks")
+    def test_existing_insecure_wal_sidecar_fails_closed(self):
+        sqlite3.connect(self.path).close()
+        os.chmod(self.path, 0o600)
+        wal = Path(str(self.path) + "-wal")
+        wal.write_bytes(b"synthetic")
+        os.chmod(wal, 0o644)
         with self.assertRaises(PermissionError):
             DeviceRuntime(self.path)
 
@@ -226,6 +253,17 @@ class RuntimeHardeningTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     runtime.update_market(1, 101, patch)
 
+    def test_market_serialized_size_limit_is_enforced(self):
+        runtime = DeviceRuntime(self.path)
+        runtime.provision(1, 101)
+        symbols = [
+            {"id": "SYM%d" % i, "name": "N" * 64, "kind": "equity",
+             "series": [1000000000000.0] * 60}
+            for i in range(3)
+        ]
+        with self.assertRaises(ValueError):
+            runtime.update_market(1, 101, {"symbols": symbols})
+
     def test_state_market_and_worker_snapshots_never_cross_devices(self):
         runtime = DeviceRuntime(self.path)
         tokens = {device: runtime.provision(owner, device)
@@ -255,6 +293,33 @@ class RuntimeHardeningTests(unittest.TestCase):
                   for i in range(16)]
         with self.assertRaises(ValueError):
             runtime.update_state(1, 101, {"alarms": alarms})
+
+    def test_timers_alarms_weather_and_alert_are_scoped_per_device(self):
+        runtime = DeviceRuntime(self.path)
+        token_a = runtime.provision(1, 101)
+        token_b = runtime.provision(1, 202)
+        runtime.update_state(1, 101, {
+            "timers": [{"id": 1, "label": "Focus", "total_sec": 1500,
+                        "remain_sec": 900, "running": True}],
+            "alarms": [{"id": 7, "time": "07:30", "days": [0, 1, 2, 3, 4],
+                        "enabled": True, "label": "Wake"}],
+            "alarm": {"label": "Wake", "time": "07:30", "ts": 123},
+            "weather": {"city": "New York", "temp": 12, "text": "Rain"},
+            "alert": {"event": "Flood Warning", "severity": "Severe",
+                      "headline": "Flood warning in effect", "ends": "2026-12-09T08:00:00",
+                      "count": 1},
+        })
+        a, b = runtime.sync(101, token_a), runtime.sync(202, token_b)
+        self.assertEqual(a["timers"][0]["label"], "Focus")
+        self.assertEqual(a["weather"]["city"], "New York")
+        self.assertEqual(a["alarm"]["time"], "07:30")
+        self.assertEqual(a["alert"]["severity"], "Severe")
+        self.assertEqual(b["timers"], [])
+        self.assertEqual(b["weather"]["city"], "")
+        self.assertIsNone(b["alarm"])
+        self.assertIsNone(b["alert"])
+        self.assertEqual(runtime.read_owner(1, 101)["state"]["alarms"][0]["id"], 7)
+        self.assertEqual(runtime.read_owner(1, 202)["state"]["alarms"], [])
 
     def test_state_and_market_revisions_remain_independent(self):
         runtime = DeviceRuntime(self.path)
