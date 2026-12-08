@@ -104,5 +104,34 @@
     return devices.find(d => d.mac.toUpperCase() === requested.toUpperCase());
   }
 
-  g.UI = { $, $$, api, toast, esc, ago, date, dt, num, initials, csv, debounce, deviceTarget };
+  function placementEditor(device) {
+    return `<details class="placement-editor"><summary aria-label="编辑摆放位置">${esc(device.placement_note || "添加位置备注")}</summary>
+      <form><label>摆放位置<input type="text" name="placement" maxlength="80" placeholder="例如：书房书桌"
+        value="${esc(device.placement_note || "")}"></label><button class="btn btn-primary btn-sm">保存位置</button></form></details>`;
+  }
+
+  function bindPlacement(editor, device, endpoint, account, saved) {
+    const form = editor.querySelector("form"), input = form.elements.placement;
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      if (input.disabled) return;
+      const note = input.value.trim();
+      input.disabled = form.querySelector("button").disabled = true;
+      try {
+        const result = await api(endpoint, { method: "POST", body: { account, device_id: device.id,
+          placement_note: note, expected_note: device.placement_note || "" } });
+        device.placement_note = input.value = result.placement_note;
+        editor.querySelector("summary").textContent = result.placement_note || "添加位置备注";
+        editor.open = false;
+        if (editor.isConnected) {
+          if (saved) saved();
+          editor.querySelector("summary").focus();
+          toast(note ? "位置备注已保存" : "位置备注已清除");
+        }
+      } catch (err) { if (editor.isConnected) toast(err.message, true); }
+      finally { input.disabled = form.querySelector("button").disabled = false; }
+    });
+  }
+
+  g.UI = { $, $$, api, toast, esc, ago, date, dt, num, initials, csv, debounce, deviceTarget, placementEditor, bindPlacement };
 })(window);

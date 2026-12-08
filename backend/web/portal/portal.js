@@ -73,6 +73,10 @@
 
 
   /* ---------------- 数据 ---------------- */
+  function deviceOptionLabel(d) {
+    return [d.name, d.placement_note, d.mac].filter(Boolean).join(" · ");
+  }
+
   async function loadAccount(version = routeVersion) {
     const me = await api("/api/v1/portal/me?account=" + state.accountId);
     if (version !== routeVersion) return;
@@ -88,7 +92,7 @@
     }
     state.mac = nextMac;
     const picker = $("#targetDevice");
-    picker.replaceChildren(...devices.map((d) => new Option(d.name + " · " + d.mac, d.mac)));
+    picker.replaceChildren(...devices.map((d) => new Option(deviceOptionLabel(d), d.mac)));
     if (devices.length && !selected) picker.prepend(new Option("请选择设备", ""));
     picker.value = state.mac || "";
     picker.hidden = devices.length < 2 && !(devices.length && !selected);
@@ -220,6 +224,7 @@
             </div>
             <div class="kv">
               <div class="kv-row"><span class="k">设备名称</span><span class="v">${esc(bound.name || "我的屏幕")}</span></div>
+              <div class="kv-row"><span class="k">摆放位置</span>${window.UI.placementEditor(bound)}</div>
               <div class="kv-row"><span class="k">MAC</span><span class="v mono">${esc(mac)}</span></div>
               <div class="kv-row"><span class="k">信号</span><span class="v">${rssi ? rssi + " dBm" : "—"}</span></div>
               <div class="kv-row"><span class="k">当前表盘</span><span class="v">${esc(face ? face.name : "—")}</span></div>
@@ -256,6 +261,10 @@
         </div>
       </div>`;
 
+    window.UI.bindPlacement($("#view .placement-editor"), bound, "/api/v1/portal/devices/placement", me.id, () => {
+      const option = Array.from($("#targetDevice").options).find(o => o.value === bound.mac);
+      if (option) option.textContent = deviceOptionLabel(bound);
+    });
     paintOverviewConnection(!!d.device_online);
     window.FirmwarePanel.mount($("#deviceFirmware"), { mac: state.mac, name: bound.name, current: dev.fw || bound.fw });
     drawPreview();
@@ -1145,7 +1154,7 @@
         <div class="card-head"><div><h2>我的设备</h2><p>一个账号可绑定多台</p></div></div>
         <div class="kv">
           ${(a.devices || []).map((d) => `
-            <div class="kv-row"><span class="k">${esc(d.name)}<br><span class="mono" style="font-size:10.5px">${esc(d.mac)}</span></span>
+            <div class="kv-row"><span class="k">${esc(d.name)}${d.placement_note ? " · "+esc(d.placement_note) : ""}<br><span class="mono" style="font-size:10.5px">${esc(d.mac)}</span></span>
             <span class="v">${d.status === "online" ? `<span class="badge ok">在线</span>` : `<span class="badge muted">离线</span>`}<br><span class="fine">${esc(d.fw || "")}</span></span></div>`).join("")
             || `<div class="empty">还没有绑定设备</div>`}
         </div>

@@ -12,7 +12,7 @@ from test_firmware_web import CHROME, WEB
 
 FIXTURE = """
 const A='02:00:00:00:00:01', B='02:00:00:00:00:02';
-const devices=[{mac:A,name:'Desk A',fw:'tfx1-0.4.1'},{mac:B,name:'Desk B · North-east distribution facility front desk',fw:'tfx1-0.4.2'}];
+const devices=[{id:21,mac:A,name:'Desk A',fw:'tfx1-0.4.1'},{id:22,mac:B,name:'Desk B · North-east distribution facility front desk',fw:'tfx1-0.4.2'}];
 const calls=[], names=['flip','analog','rings','minimal','modular','pixel'];
 let hold, resume, gate = path => new Promise(r=>{resume=r});
 const account={id:9,name:'Buyer',company:'Studio',email:'buyer@example.invalid',devices};
@@ -40,6 +40,7 @@ window.fetch=async(input,opts={})=>{
  else if(p==='/api/v1/admin/alarm'&&body.action==='add')st.alarms.push({id:11,...body});
  else if(p==='/api/v1/admin/alarm')st.alarms=[];
  else if(p==='/api/v1/portal/profile')Object.assign(account,body);
+ else if(p==='/api/v1/portal/devices/placement')data={ok:true,placement_note:body.placement_note.trim()};
  else if(p==='/api/v1/portal/bind'&&scenario==='bindsuccess')data={ok:true,device:devices[1]};
  else if(p==='/api/v1/portal/bind'){status=400;data={ok:false,error:'绑定码已失效'};}
  else if(p==='/api/v1/mch/device-options')data={items:devices};
@@ -96,6 +97,15 @@ CASES = {
       q('[data-f="minimal"]').click();await wait(()=>resume,'face request');
       location.hash='#profile';await wait(()=>q('#pSave'),'new account view');resume();await sleep(150);
       check(q('#pSave')&&!q('#faces'),'profile must survive earlier device mutation');
+    """),
+    'placement': ('portal/index.html', '?mac=02:00:00:00:00:02#device', """
+      await wait(()=>q('.placement-editor'),'position control');
+      const edit=q('.placement-editor'),field=edit.querySelector('input'),form=edit.querySelector('form');
+      edit.open=true;field.value='Bedroom <B>';form.requestSubmit();
+      await wait(()=>edit.querySelector('summary').textContent==='Bedroom <B>','note saved');
+      const options=qa('#targetDevice option');check(!options[0].textContent.includes('Bedroom')&&options[1].textContent.includes('Bedroom <B>'),'only B renamed');
+      edit.open=true;field.value='';form.requestSubmit();await wait(()=>edit.querySelector('summary').textContent==='添加位置备注','note cleared');
+      const writes=calls.filter(c=>c.p.endsWith('/devices/placement'));check(writes.length===2&&writes.every(c=>c.body.device_id===22)&&writes[1].body.expected_note==='Bedroom <B>','device and edit version');
     """),
     'bind': ('portal/index.html', '#device', """
       await wait(()=>q('#bindGo'),'binding form');q('#bindCode').value='ab1234';hold='/api/v1/portal/bind';

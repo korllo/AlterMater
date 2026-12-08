@@ -357,7 +357,7 @@
         <div class="toolbar">
           <span class="search">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
-            <input type="text" id="devQ" placeholder="搜索设备名 / MAC / 客户邮箱" value="${esc(s.q)}">
+            <input type="text" id="devQ" placeholder="搜索设备名 / 位置 / MAC / 客户邮箱" value="${esc(s.q)}">
           </span>
           <select id="devStatus" class="select-inline">
             <option value="">全部状态</option>
@@ -370,6 +370,8 @@
             ${state.role === "owner" ? `<button class="btn btn-quiet btn-sm" type="button" data-firmware="${esc(r.mac)}"
               aria-label="查看${esc(r.name || r.mac)}的固件更新">固件更新</button>` : ""}</div>` },
           { title: "归属账号", render: (r) => `<div><b class="strong">${esc(r.owner || "尚未绑定")}</b><div class="sub">${esc(r.email)}</div></div>` },
+          { title: "摆放位置", render: (r) => state.role === "owner" ?
+            `<div data-placement="${r.id}">${window.UI.placementEditor(r)}</div>` : esc(r.placement_note || "—") },
           { title: "固件", cls: "mono", render: (r) => esc((r.fw || "—").replace("tfx1-", "v")) },
           { title: "状态", render: (r) => badge(r.status === "online" ? "在线" : "离线", r.status === "online" ? "ok" : "muted") },
           { title: "IP", cls: "mono", render: (r) => esc(r.ip || "—") },
@@ -382,6 +384,11 @@
         <div id="devPager"></div>
       </div>`;
 
+    $$("[data-placement]").forEach(cell => {
+      const device = d.items.find(row => row.id === Number(cell.dataset.placement));
+      if (device) window.UI.bindPlacement(cell.firstElementChild, device, "/api/v1/mch/devices/placement", undefined,
+        () => { if (s.q) renderDevices().catch(err => toast(err.message, true)); });
+    });
     $$("[data-firmware]").forEach((button) => button.addEventListener("click", () => {
       const device = d.items.find((row) => row.mac === button.dataset.firmware);
       if (!device) return;

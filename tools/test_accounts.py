@@ -116,6 +116,35 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(state["chime"]["volume"], volume)
             self.assertNotIn("cmd", state)
 
+    def test_device_placement_follows_device_and_owner(self):
+        aid, buyer = self.account("customer", "placement-buyer")
+        _, stranger = self.account("customer", "placement-other")
+        _, merchant = self.account("owner", "placement-merchant")
+        _, viewer = self.account("viewer", "placement-viewer")
+        devices = []
+        for mac in ("02:00:00:19:01:01", "02:00:00:19:01:02"):
+            self.db.touch_device(mac, "fixture")
+            pair, _ = self.request("GET", "device/bindcode?mac=" + mac, merchant)
+            result, _ = self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+            devices.append(result["device"]["id"])
+        url = "portal/devices/placement"
+        body = dict(device_id=devices[0], placement_note="  书房  ", expected_note="")
+        self.request("POST", url, stranger, dict(body, account=aid), status=404)
+        self.request("POST", url, None, body, status=401)
+        self.request("POST", url, buyer, dict(body, placement_note="a"*81), status=400)
+        self.request("POST", url, buyer, body)
+        self.request("POST", url, buyer, body, status=409)
+        self.db.touch_device("02:00:00:19:01:01", "new-fw")
+        rooms = {d["id"]: d["placement_note"] for d in self.request("GET", "portal/me", buyer)[0]["devices"]}
+        self.assertEqual(rooms, {devices[0]: "书房", devices[1]: ""})
+        move = dict(body, placement_note="Office 914", expected_note="书房")
+        self.request("POST", "mch/devices/placement", viewer, move, status=403)
+        self.request("POST", "mch/devices/placement", merchant, move)
+        rows = self.request("GET", "mch/devices?q=Office%20914", merchant)[0]["items"]
+        self.assertEqual([d["id"] for d in rows], devices[:1])
+        self.request("POST", url, buyer, dict(body, placement_note="", expected_note="Office 914"))
+        self.assertTrue(all(not d["placement_note"] for d in self.request("GET", "portal/me", buyer)[0]["devices"]))
+
     def test_alert_regions_for_bound_devices(self):
         from core import alerts, store
         from unittest.mock import patch

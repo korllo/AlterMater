@@ -70,6 +70,8 @@ def handle_post(path, body, actor="demo"):
 
     if not isinstance(body, dict):
         return {"ok": False, "error": "需要 JSON 对象"}, 400
+    if p == "/api/v1/mch/devices/placement":
+        return D.save_device_placement(body)
     if p in ("/api/v1/mch/accounts/update", "/api/v1/mch/feedback/update"):
         value = str(body.get("id", ""))
         if not value.isascii() or not value.isdigit() or len(value) > 10 or not 0 < int(value) < 2**31:

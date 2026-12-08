@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS devices (
   fw TEXT, status TEXT DEFAULT 'offline',
   ip TEXT, rssi INTEGER DEFAULT 0,
   bound_at INTEGER, last_seen INTEGER,
-  bind_code TEXT DEFAULT ''
+  bind_code TEXT DEFAULT '',
+  placement_note TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -159,6 +160,8 @@ def _migrate(conn):
         add.append("ALTER TABLE accounts ADD COLUMN role TEXT DEFAULT 'customer'")
     if "bind_code" not in cols("devices"):
         add.append("ALTER TABLE devices ADD COLUMN bind_code TEXT DEFAULT ''")
+    if "placement_note" not in cols("devices"):
+        conn.execute("ALTER TABLE devices ADD COLUMN placement_note TEXT NOT NULL DEFAULT ''")
     if "token" not in cols("sessions"):
         add.append("ALTER TABLE sessions ADD COLUMN token TEXT")
     for sql in add:
@@ -356,7 +359,7 @@ def touch_device(mac, fw, online=True, ip=None, rssi=0):
 # API-visible projections. Password hashes, tokens and pairing codes stay in the data layer.
 PORTAL_ACCOUNT_FIELDS = "id,email,name,company,plan,status,created_at,quota_minutes"
 MERCHANT_ACCOUNT_FIELDS = PORTAL_ACCOUNT_FIELDS + ",country,region,ip,last_seen,notes"
-DEVICE_FIELDS = "id,account_id,name,mac,model,fw,status,ip,rssi,bound_at,last_seen"
+DEVICE_FIELDS = "id,account_id,name,mac,model,fw,status,ip,rssi,bound_at,last_seen,placement_note"
 SESSION_FIELDS = "id,account_id,ip,region,ua,started_at,last_active,current"
 USAGE_FIELDS = "account_id,day,minutes,switches,api_calls"
 FEEDBACK_FIELDS = ("id,account_id,device_id,kind,title,body,status,priority,"
@@ -488,8 +491,8 @@ def devices(qs="", status="", page=1, size=12):
     sweep_devices()
     where, args = [], []
     if qs:
-        where.append("(d.name LIKE ? OR d.mac LIKE ? OR a.email LIKE ?)")
-        args += ["%%%s%%" % qs] * 3
+        where.append("(d.name LIKE ? OR d.mac LIKE ? OR a.email LIKE ? OR d.placement_note LIKE ?)")
+        args += ["%%%s%%" % qs] * 4
     if status:
         where.append("d.status=?")
         args.append(status)
@@ -501,6 +504,29 @@ def devices(qs="", status="", page=1, size=12):
              + w + " ORDER BY d.status='online' DESC, d.last_seen DESC LIMIT ? OFFSET ?",
              tuple(args) + (size, (page - 1) * size))
     return {"items": rows, "total": total, "page": page, "size": size}
+
+
+def save_device_placement(body, account_id=None):
+    device_id, note, expected = (body.get(k) for k in ("device_id", "placement_note", "expected_note"))
+    if type(device_id) is not int or not 0 < device_id < 2**31:
+        return {"ok": False, "error": "请选择设备"}, 400
+    if not isinstance(note, str) or not isinstance(expected, str):
+        return {"ok": False, "error": "请填写位置备注"}, 400
+    note = note.strip()
+    if len(note) > 80 or any(not ch.isprintable() and ch != " " for ch in note):
+        return {"ok": False, "error": "位置备注限 80 个字符，请使用单行文字"}, 400
+    where, args = "id=?", [device_id]
+    if account_id is not None:
+        where += " AND account_id=?"
+        args.append(account_id)
+    with transaction() as conn:
+        result = conn.execute("UPDATE devices SET placement_note=? WHERE " + where + " AND placement_note=?",
+                              [note, *args, expected])
+        if result.rowcount == 0:
+            if not conn.execute("SELECT id FROM devices WHERE " + where, args).fetchone():
+                return {"ok": False, "error": "找不到这台设备"}, 404
+            return {"ok": False, "error": "位置备注已变更，请刷新后再编辑"}, 409
+    return {"ok": True, "placement_note": note}, 200
 
 
 def sessions(qs="", page=1, size=12):

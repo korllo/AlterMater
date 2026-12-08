@@ -43,6 +43,9 @@ def handle_post(path, body, acct=None):
     if not aid:
         return {"ok": False, "error": "missing account"}, 400
 
+    if p == "/api/v1/portal/devices/placement":
+        return D.save_device_placement(body, aid)
+
     if p == "/api/v1/portal/profile":
         if any(k in body and not isinstance(body[k], str) for k in ("email", "name", "company")):
             return {"ok": False, "error": "无效的资料字段"}, 400
