@@ -26,7 +26,7 @@ class RuntimeTests(unittest.TestCase):
         r.update_state(2, 202, {"agent": {"title": "B"}})
         self.assertEqual(r.sync(101, self.a)["agent"]["title"], "A")
         self.assertEqual(r.sync(202, self.b)["agent"]["title"], "B")
-        self.assertNotIn("todos", r.sync(202, self.b))
+        self.assertEqual(r.sync(202, self.b)["todos"], [])
         self.assertEqual(r.read_owner(1, 101)["state"]["todos"], ["A"])
 
     def test_independent_revisions(self):
@@ -58,7 +58,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(r.sync(202, self.b)["cmd"], [])
         self.assertEqual(r.read_owner(1, 101)["telemetry"]["rssi"], -50)
         self.assertEqual(r.read_owner(2, 202)["telemetry"], {})
-        self.assertNotIn("pages", r.read_owner(2, 202)["state"])
+        self.assertEqual(r.read_owner(2, 202)["state"]["pages"]["current"], "clock")
 
     def test_concurrent_dequeue_only_once(self):
         self.runtime.enqueue(1, 101, "BEEP:once")
@@ -125,7 +125,7 @@ class RuntimeTests(unittest.TestCase):
         r.enqueue(1, 303, "PAGE:clock")
         snapshot = r.sync(303, other)
         self.assertEqual(snapshot["face"], "flip")
-        self.assertNotIn("face", r.read_owner(1, 303)["state"])
+        self.assertEqual(r.read_owner(1, 303)["state"]["face"], "flip")
         self.assertEqual(snapshot["cmd"], ["PAGE:clock"])
         self.assertEqual(r.sync(101, self.a)["cmd"], [])
         with self.assertRaises(AccessDenied):
@@ -199,12 +199,11 @@ class RuntimeTests(unittest.TestCase):
             with self.subTest(timeout=str(timeout)), self.assertRaises(ValueError):
                 self.runtime.wait(101, self.a, 1, timeout=timeout)
 
-    def test_invalid_stored_pages_does_not_mutate_or_dequeue(self):
-        self.runtime.update_state(1, 101, {"pages": []})
+    def test_invalid_pages_patch_is_rejected_before_mutation_or_dequeue(self):
         self.runtime.enqueue(1, 101, "SELFTEST")
         before = self.runtime.read_owner(1, 101)
         with self.assertRaises(ValueError):
-            self.runtime.page_event(101, self.a, "clock")
+            self.runtime.update_state(1, 101, {"pages": []})
         self.assertEqual(self.runtime.read_owner(1, 101), before)
 
     def test_wait_cancelled_during_sqlite_lock_retains_command(self):
@@ -231,13 +230,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.read_owner(1, 101)["commands"], ["SELFTEST"])
 
     def test_bounded_command_batches_preserve_fifo_at_same_revision(self):
-        expected = [f"PAGE:clock-{i}-" + "x" * 100 for i in range(12)]
+        expected = [f"PAGE:clock-{i}-" + "x" * 900 for i in range(12)]
         for command in expected:
             self.runtime.enqueue(1, 101, command)
         rev = self.runtime.read_owner(1, 101)["rev"]
         consumed = []
         for _ in range(len(expected)):
-            payload = self.runtime.sync(101, self.a, rev, max_bytes=600)
+            payload = self.runtime.sync(101, self.a, rev, max_bytes=3600)
             self.assertLessEqual(len(self.runtime._json(payload).encode("utf-8")), 600)
             if not payload["changed"]:
                 break

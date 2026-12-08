@@ -389,20 +389,19 @@ class DeviceHTTPTests(unittest.TestCase):
         self.assertEqual(payload["cmd"], [])
         self.assertEqual(self.get(device=202)[2]["cmd"], ["PAGE:timer"])
 
-    def test_oversized_utf8_sync_is_rejected_before_dequeue(self):
-        self.runtime.update_state(1, 101, {"agent": {"title": "测" * 2000}})
+    def test_oversized_utf8_state_is_rejected_before_dequeue(self):
         self.runtime.enqueue(1, 101, "PAGE:clock")
-        status, _, result = self.get()
-        self.assertEqual((status, result), (503, {"ok": False, "error": "payload unavailable"}))
+        with self.assertRaises(ValueError):
+            self.runtime.update_state(1, 101, {"agent": {"title": "测" * 2000}})
         self.assertEqual(self.runtime.read_owner(1, 101)["commands"], ["PAGE:clock"])
-        self.runtime.update_state(1, 101, {"agent": {"title": "small"}})
         self.assertEqual(self.get()[2]["cmd"], ["PAGE:clock"])
 
-    def test_oversized_market_does_not_consume_commands(self):
-        self.runtime.update_market(1, 101, {"symbols": [{"id": "测" * 2000}]})
+    def test_oversized_market_is_rejected_before_mutation_or_command_dequeue(self):
         self.runtime.enqueue(1, 101, "PAGE:clock")
-        self.assertEqual(self.get("market")[0::2],
-                         (503, {"ok": False, "error": "payload unavailable"}))
+        with self.assertRaises(ValueError):
+            self.runtime.update_market(1, 101, {"symbols": [{"id": "测" * 2000}]})
+        self.assertEqual(self.runtime.read_owner(1, 101)["commands"], ["PAGE:clock"])
+        self.assertEqual(self.get("market")[2]["symbols"], [])
         self.assertEqual(self.get()[2]["cmd"], ["PAGE:clock"])
 
     def test_revision_and_wait_parameters_are_bounded(self):
