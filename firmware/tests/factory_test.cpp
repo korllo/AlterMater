@@ -1,6 +1,7 @@
 // c++ -std=c++17 firmware/tests/factory_test.cpp -o factory_test
 #include "../tfx1/device_credential.h"
 #include "../tfx1/ota_transfer.h"
+#include "../tfx1/boot_report.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -85,7 +86,17 @@ static void weakNetwork() {
   w.wrote(512,nearWrap+719999u);
   assert(w.expired(nearWrap+720000u));
 }
+static void coldBootReport() {
+  device_policy::BootReport boot;
+  int sends=0;
+  uint32_t start=UINT32_MAX-15000u;
+  auto send=[&](){return ++sends==2;};
+  boot.afterSync(start,send);assert(sends==1 && !boot.delivered);
+  boot.afterSync(start+29999u,send);assert(sends==1);
+  boot.afterSync(start+30000u,send);assert(sends==2 && boot.delivered);
+  boot.afterSync(start+90000u,send);assert(sends==2);
+}
 int main() {
-  factoryCredential();weakNetwork();
+  factoryCredential();weakNetwork();coldBootReport();
   puts("Factory credential enrollment, authorized origins, 57.1% fragmented resume and offline timeout passed.");
 }

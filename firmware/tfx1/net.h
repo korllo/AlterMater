@@ -25,6 +25,7 @@
 #include "page_layout.h"
 #include "ota_receipt.h"
 #include "ota_transfer.h"
+#include "boot_report.h"
 #include "device_credential.h"
 #include <mbedtls/sha256.h>
 #include <esp_heap_caps.h>
@@ -1288,9 +1289,12 @@ inline bool syncOnce() {
 }
 
 inline bool serviceUpgrade();
+inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
+                            int code,int percent,bool fromUpdater=false);
 inline void netTask(void *) {
   unsigned long lastAssociation = 0, failedAt = 0, backoff = 0;
   bool hadLink = false;
+  device_policy::BootReport boot;
   for (;;) {
     if (g_portalActive) { delay(100); continue; }
     if (serviceUpgrade()) continue;
@@ -1303,6 +1307,12 @@ inline void netTask(void *) {
       WiFi.reconnect();
     }
     if (connected && syncOnce()) {
+      boot.afterSync(millis(),[](){
+        String page;
+        { AppGuard lk; page=app.page; }
+        kaClose();
+        return postDeviceEvent("boot",page,nullptr,nullptr,0,-1,true);
+      });
       if (failedAt) {
         AppGuard lk;
         g_stallMs = millis() - failedAt;
@@ -1374,9 +1384,6 @@ inline int verifyManifest(const FirmwareRelease &r) {
   }
   return device_ota::Transfer;
 }
-
-inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
-                            int code,int percent,bool fromUpdater=false);
 
 inline int otaRun(const FirmwareRelease &r,const String &id,const String &page) {
   const int manifest=verifyManifest(r);
@@ -1476,6 +1483,7 @@ inline bool postDeviceEvent(const String &type,const String &page,const char *id
   event["page"] = page;
   event["fw"] = FW_VERSION;
   event["rev"] = rev;
+  if(type=="boot") event["reset_reason"]=static_cast<int>(esp_reset_reason());
   if(id) {
     event["cmd_id"]=id;
     event["target_version"]=target;

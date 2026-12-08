@@ -319,8 +319,6 @@ void setup() {
     app.detail = LL("long_press_hint", "Hold touch to configure");
     render();
     if (!hasOfflineHome() || cfg.ssid.isEmpty()) startPortal(true);
-  } else {
-    postEvent("boot", app.page);
   }
 
   calibrateTouch();
