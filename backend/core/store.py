@@ -5,6 +5,7 @@
 这是「不刷屏」的关键。
 """
 
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import math
 from pathlib import Path
 from contextvars import ContextVar
 from . import firmware_update, page_layout, reminders
+import tempfile
 import threading
 import time
 
@@ -73,8 +75,8 @@ DEFAULT_STATE = {
               "auto_rotate": False, "interval_sec": 20},
     "settings": {"brightness": 60, "volume": 50, "night_mode": False,
                  "idle_timeout_sec": 120, "color_scheme": "us"},
-    "weather": {"city": "", "city_code": "", "temp": 0, "text": "",
-                "high": 0, "low": 0, "humidity": 0, "aqi": 0, "unit": "C",
+    "weather": {"city": "", "city_code": "", "temp": None, "text": "",
+                "high": None, "low": None, "humidity": None, "aqi": None, "unit": "C",
                 "obs_time": "", "source": "", "updated": 0},
     "todos": [],
     "timers": [],
@@ -106,6 +108,10 @@ def _merge(base, data):
             out[k].update(v)
         else:
             out[k] = v
+    saved_location = data.get("location", {})
+    if (saved_location.get("source") == "manual" and "utc_offset" in saved_location and
+            "tz_id" not in saved_location):
+        out["location"]["tz_id"] = ""
     if not isinstance(out["pages"], dict):
         out["pages"] = dict(base["pages"])
     page_layout.restore(out["pages"], data.get("pages"))
@@ -118,15 +124,36 @@ def _merge(base, data):
     return out
 
 
+class StateFileError(RuntimeError):
+    pass
+
+
+def _reject_constant(value):
+    raise ValueError(f"invalid JSON number: {value}")
+
+
+def _read_state(path):
+    try:
+        raw = Path(path).read_bytes()
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+        if not isinstance(data, dict):
+            raise ValueError("expected a JSON object")
+        for k, v in data.items():
+            expected = DEFAULT_STATE.get(k)
+            if isinstance(expected, (dict, list)) and not isinstance(v, type(expected)):
+                raise ValueError(f"invalid field {k}")
+        return _merge(DEFAULT_STATE, data), hashlib.sha256(raw).digest()
+    except FileNotFoundError:
+        return json.loads(json.dumps(DEFAULT_STATE)), None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+        raise StateFileError(f"无法读取状态文件 {path}，请恢复有效文件后重试") from exc
+
+
 def load(path=None):
-    path = path or STATE_FILE
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return _merge(DEFAULT_STATE, json.load(f))
-        except Exception as e:
-            print("[warn] state.json 读取失败，用默认值:", e)
-    return json.loads(json.dumps(DEFAULT_STATE))
+    return _read_state(path or STATE_FILE)[0]
+
+
+_disk_versions = {}
 
 
 # A request holds its selected device across slow network calls without holding LOCK.
@@ -154,20 +181,25 @@ def configure(directory=None):
     with LOCK:
         root = Path(directory or BASE_DIR)
         root.mkdir(parents=True, exist_ok=True)
-        STATE_FILE = str(root / "state.json")
-        EVENT_LOG = str(root / "events.log")
-        STATE = load()
-        _selected.set("")
-        _states.clear()
-        raw = STATE["device"].get("mac")
-        _primary = normalize_mac(raw) if raw else ""
-        if _primary:
-            _states[_primary] = STATE
+        main_path = root / "state.json"
+        state, stamp = _read_state(main_path)
+        versions = {main_path.absolute(): stamp}
+        raw = state["device"].get("mac")
+        primary = normalize_mac(raw) if raw else ""
+        states = {primary: state} if primary else {}
         for p in (root / "device-states").glob("*.json"):
             if re.fullmatch(r"[0-9A-F]{12}", p.stem):
-                mac = ":".join(p.stem[i:i+2] for i in range(0,12,2))
-                if mac != _primary:
-                    _states[mac] = load(p)
+                mac = ":".join(p.stem[i:i+2] for i in range(0, 12, 2))
+                if mac != primary:
+                    states[mac], versions[p.absolute()] = _read_state(p)
+        # Change the live configuration only after every file has validated.
+        STATE_FILE, EVENT_LOG = str(main_path), str(root / "events.log")
+        STATE, _primary = state, primary
+        _states.clear()
+        _states.update(states)
+        _disk_versions.clear()
+        _disk_versions.update(versions)
+        _selected.set("")
         # Legacy string commands could already have run; keep a record instead
         # of reissuing an unconfirmed reboot or update after migration.
         for mac, state in [("", STATE), *[(k,v) for k,v in _states.items() if v is not STATE]]:
@@ -188,15 +220,24 @@ def select_device(mac=None):
     mac = normalize_mac(mac)
     with LOCK:
         if mac not in _states:
+            primary_before = _primary
             if not _primary:
                 _primary = mac
                 state = STATE
             else:
                 state = json.loads(json.dumps(DEFAULT_STATE))
+            previous_mac = state["device"]["mac"]
             state["device"]["mac"] = mac
             _states[mac] = state
-            _selected.set(mac)
-            save()
+            token = _selected.set(mac)
+            try:
+                save()
+            except Exception:
+                _selected.reset(token)
+                del _states[mac]
+                state["device"]["mac"] = previous_mac
+                _primary = primary_before
+                raise
         _selected.set(mac)
 
 
@@ -213,14 +254,42 @@ def device_ids():
         return list(_states)
 
 
+def online_device_ids(max_age=120, now=None):
+    now = time.time() if now is None else now
+    with LOCK:
+        return [mac for mac, state in _states.items()
+                if state["device"].get("last_seen") and
+                0 <= now - state["device"]["last_seen"] <= max_age]
+
+
+def _ensure_unmodified(path):
+    try:
+        stamp = hashlib.sha256(path.read_bytes()).digest()
+    except FileNotFoundError:
+        stamp = None
+    if stamp != _disk_versions.get(path):
+        raise StateFileError(f"状态文件 {path} 已在服务外更改，停止写入直到重新加载")
+
+
 def save():
     with LOCK:
-        path = _path(_selected.get())
+        path = _path(_selected.get()).absolute()
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(current(), f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        encoded = json.dumps(current(), ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent,
+                                             prefix=path.name + ".", suffix=".tmp", delete=False) as f:
+                tmp = Path(f.name)
+                f.write(encoded)
+                f.flush()
+                os.fsync(f.fileno())
+            _ensure_unmodified(path)
+            os.replace(tmp, path)
+            _disk_versions[path] = hashlib.sha256(encoded).digest()
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
 
 
 def enqueue(command, *, expires=0, alert_id=None, preview=False, reminder=None):
@@ -587,4 +656,4 @@ def calendar_grid(t):
 
 
 # Startup selects the runtime directory before requests or workers can write.
-STATE = load()
+STATE, _disk_versions[Path(STATE_FILE).absolute()] = _read_state(STATE_FILE)

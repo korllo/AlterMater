@@ -6,6 +6,7 @@ cityDZ：今天白天最高 / 夜间最低、天气描述
 """
 
 import json
+import math
 import os
 import re
 import time
@@ -30,35 +31,29 @@ def _fetch(url, referer, timeout=8):
         return r.read().decode("utf-8", "ignore")
 
 
-def _first_int(s, default=0):
-    if isinstance(s, (int, float)):
-        return int(s)
-    m = re.search(r"-?\d+", str(s or ""))
-    return int(m.group()) if m else default
+def _first_int(s):
+    if isinstance(s, str):
+        m = re.search(r"-?\d+(?:\.\d+)?", s)
+        s = float(m.group()) if m else None
+    return _provider_number(s)
 
 
-def _plausible(v):
-    """999 / -999 是中国天气网的"无数据"哨兵值，不能直接显示。
-
-    区间要容得下华氏（美国夏天 100°F+、阿拉斯加 -40°F），
-    原来的 -60..60 会把 95°F 判成异常。
-    """
-    return isinstance(v, int) and -90 <= v <= 130
+def _provider_number(value):
+    return int(round(value)) if type(value) in (int, float) and math.isfinite(value) else None
 
 
-def _fix_range(d):
-    hi, lo, tp = d.get("high"), d.get("low"), d.get("temp")
-    if not _plausible(tp):
-        d["temp"] = lo if _plausible(lo) else 0
-        tp = d["temp"]
-    if not _plausible(lo):
-        d["low"] = 0
-        lo = 0
-    if not _plausible(hi):
-        d["high"] = max(tp, lo)
-    if d["high"] < d["low"]:
-        d["high"] = d["low"]
-    return d
+def _observation(data):
+    # Frozen firmware renders all three temperatures as integers. Publish them as
+    # one observation, or let the existing, timestamped observation stand.
+    lower, upper = (-130, 140) if data.get("unit") == "F" else (-90, 60)
+    for field in ("temp", "high", "low"):
+        value = data.get(field)
+        if type(value) is not int or not lower <= value <= upper:
+            raise RuntimeError("天气源缺少有效温度或预报范围")
+    humidity = data.get("humidity")
+    if type(humidity) is not int or not 0 <= humidity <= 100 or data["high"] < data["low"]:
+        raise RuntimeError("天气源缺少有效湿度或预报范围")
+    return data
 
 
 def _official(code):
@@ -73,7 +68,7 @@ def _official(code):
     sk = json.loads(m_sk.group(1))
     dz = json.loads(m_dz.group(1)).get("weatherinfo", {}) if m_dz else {}
 
-    return _fix_range({
+    return _observation({
         "temp": _first_int(sk.get("temp")),
         "text": sk.get("weather") or dz.get("weather") or "",
         "humidity": _first_int(sk.get("SD")),
@@ -90,11 +85,11 @@ def _itboy(code):
     data = json.loads(_fetch(url, None))
     d = data.get("data", {})
     today = (d.get("forecast") or [{}])[0]
-    return _fix_range({
+    return _observation({
         "temp": _first_int(d.get("wendu")),
         "text": today.get("type", ""),
         "humidity": _first_int(d.get("shidu")),
-        "aqi": 0,
+        "aqi": None,
         "high": _first_int(today.get("high")),
         "low": _first_int(today.get("low")),
         "obs_time": "",
@@ -153,7 +148,8 @@ def _intl_get(url, timeout=12):
 
 def _intl(loc):
     lat, lon = loc.get("lat"), loc.get("lon")
-    if lat is None or lon is None:
+    if (type(lat) not in (int, float) or not -90 <= lat <= 90 or
+            type(lon) not in (int, float) or not -180 <= lon <= 180):
         raise RuntimeError("没有经纬度")
     # 美国用华氏，其余用摄氏
     unit = "fahrenheit" if (loc.get("cc") or "").upper() == "US" else "celsius"
@@ -163,18 +159,31 @@ def _intl(loc):
     t = (cur.get("temperature_2m"))
     hi = ((day.get("temperature_2m_max") or [None])[0])
     lo = ((day.get("temperature_2m_min") or [None])[0])
-    code = int(cur.get("weather_code") or 0)
-    return _fix_range({
-        "temp": int(round(t)) if t is not None else 0,
-        "text": WMO.get(code, "—"),
-        "humidity": int(cur.get("relative_humidity_2m") or 0),
-        "aqi": 0,
-        "high": int(round(hi)) if hi is not None else 0,
-        "low": int(round(lo)) if lo is not None else 0,
+    code = cur.get("weather_code")
+    return _observation({
+        "temp": _provider_number(t),
+        "text": WMO.get(code, "") if type(code) is int else "",
+        "humidity": _provider_number(cur.get("relative_humidity_2m")),
+        "aqi": None,
+        "high": _provider_number(hi),
+        "low": _provider_number(lo),
         "obs_time": (cur.get("time") or "").replace("T", " "),
         "unit": "F" if unit == "fahrenheit" else "C",
         "source": "open-meteo",
     })
+
+
+def refresh_due(now=None, max_age=1800):
+    """Check the selected device without network I/O."""
+    now = time.time() if now is None else now
+    with store.LOCK:
+        state = store.current()
+        loc, observation = state["location"], state["weather"]
+        if not (loc.get("city") or loc.get("city_code")):
+            return False
+        updated = observation.get("updated") or 0
+        return (not updated or now - updated >= max_age or updated > now or
+                observation.get("city") != loc.get("city") or updated < (loc.get("updated") or 0))
 
 
 def refresh(city_code=None):

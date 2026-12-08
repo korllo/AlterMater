@@ -13,6 +13,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 UA = {"User-Agent": "Mozilla/5.0 tfx1-backend/1.0"}
 
@@ -65,17 +66,19 @@ def _last_sunday(year, month):
     return last.day - ((last.weekday() + 1) % 7)
 
 
-def _static_offset(tz_id):
+def _static_offset(tz_id, now=None, default=0):
     """无 tzdata 时的兜底：主要时区 + 夏令时规则。"""
-    from datetime import datetime, timedelta, timezone
-    now = datetime.now(timezone.utc)
+    now = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
     y = now.year
     if tz_id in _US_TZ:
         std = _US_TZ[tz_id]
-        if tz_id in ("America/Phoenix", "Pacific/Honolulu"):
+        if tz_id in ("America/Phoenix", "Pacific/Honolulu", "America/Mexico_City"):
             return std * 3600
         start = datetime(y, 3, _nth_sunday(y, 3, 2), 2, tzinfo=timezone.utc) - timedelta(hours=std)
-        end = datetime(y, 11, _nth_sunday(y, 11, 1), 2, tzinfo=timezone.utc) - timedelta(hours=std)
+        if tz_id == "America/Vancouver" and now >= datetime(2026, 3, 8, 10, tzinfo=timezone.utc):
+            return -7 * 3600
+        # Clocks fall back at 02:00 daylight time, before returning to standard time.
+        end = datetime(y, 11, _nth_sunday(y, 11, 1), 2, tzinfo=timezone.utc) - timedelta(hours=std + 1)
         return (std + 1) * 3600 if start <= now < end else std * 3600
     if tz_id in _EU_TZ:
         std = _EU_TZ[tz_id]
@@ -89,30 +92,29 @@ def _static_offset(tz_id):
         start = datetime(y, 10, _nth_sunday(y, 10, 1), 2, tzinfo=timezone.utc) - timedelta(hours=std)
         end = datetime(y, 4, _nth_sunday(y, 4, 1), 3, tzinfo=timezone.utc) - timedelta(hours=std + 1)
         return (std + 1) * 3600 if (now >= start or now < end) else std * 3600
-    if tz_id.startswith("America/"):
-        return -5 * 3600
-    if tz_id.startswith("Europe/"):
-        return 1 * 3600
-    if tz_id.startswith("Asia/"):
-        return 8 * 3600
-    if tz_id.startswith("Australia/"):
-        return 10 * 3600
-    return 0
+    return default
 
 
-def _offset_of(tz_id):
-    """时区 ID → 当前 UTC 偏移秒数（全球可用，含夏令时）。"""
+def _offset_of(tz_id, now=None, default=0):
     if not tz_id:
-        return 0
+        return default
     try:
-        from datetime import datetime
         from zoneinfo import ZoneInfo
-        off = datetime.now(ZoneInfo(tz_id)).utcoffset()
-        if off is not None:
-            return int(off.total_seconds())
-    except Exception:
-        pass
-    return _static_offset(tz_id)
+        instant = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
+        return int(instant.astimezone(ZoneInfo(tz_id)).utcoffset().total_seconds())
+    except (ImportError, KeyError, ValueError):
+        return _static_offset(tz_id, now, default)
+
+
+def refresh_offset(location, now=None):
+    """Recalculate an IANA-zone offset in place. Empty zone IDs denote fixed offsets."""
+    old = location.get("utc_offset")
+    current = _offset_of(location.get("tz_id"), now, default=old)
+    if current == old:
+        return False
+    location["utc_offset"] = current
+    location["tz_abbr"] = ""  # A cached provider abbreviation can now refer to the other season.
+    return True
 
 
 def _public_ip(ip):
@@ -137,8 +139,8 @@ def _parse_ipapi(d):
         "country": d.get("country") or "",
         "cc": d.get("countryCode") or "",
         "city_code": "",
-        "lat": d.get("lat") or 0.0,
-        "lon": d.get("lon") or 0.0,
+        "lat": d.get("lat"),
+        "lon": d.get("lon"),
         "tz_id": d.get("timezone") or "",
         "tz_abbr": "",
         "utc_offset": _offset_of(d.get("timezone")),
@@ -157,8 +159,8 @@ def _parse_ipwho(d):
         "country": d.get("country") or "",
         "cc": d.get("country_code") or "",
         "city_code": "",
-        "lat": d.get("latitude") or 0.0,
-        "lon": d.get("longitude") or 0.0,
+        "lat": d.get("latitude"),
+        "lon": d.get("longitude"),
         "tz_id": tz.get("id") or "",
         "tz_abbr": tz.get("abbr") or "",
         "utc_offset": int(tz.get("offset") or 0),
@@ -294,8 +296,8 @@ def geocode(name):
                 "country": r.get("country") or "",
                 "cc": r.get("country_code") or "",
                 "city_code": "",
-                "lat": r.get("latitude") or 0.0,
-                "lon": r.get("longitude") or 0.0,
+                "lat": r.get("latitude"),
+                "lon": r.get("longitude"),
                 "tz_id": r.get("timezone") or "",
                 "tz_abbr": "",
                 # open-meteo 不返回 utc_offset_seconds，按 tz_id 现算（含夏令时）
