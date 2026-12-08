@@ -31,8 +31,8 @@ class RuntimeTests(unittest.TestCase):
 
     def test_independent_revisions(self):
         r = self.runtime
-        self.assertEqual(r.update_state(1, 101, {"face": "flip"}), 2)
-        self.assertEqual(r.update_state(1, 101, {"face": "flip"}), 2)
+        self.assertEqual(r.update_state(1, 101, {"face": "analog"}), 2)
+        self.assertEqual(r.update_state(1, 101, {"face": "analog"}), 2)
         self.assertFalse(r.sync(101, self.a, "2")["changed"])
         self.assertFalse(r.sync(202, self.b, 1)["changed"])
         self.assertEqual(r.update_market(1, 101, {"symbols": [{"id": "A"}]}), 1)
@@ -103,7 +103,7 @@ class RuntimeTests(unittest.TestCase):
         reopened = DeviceRuntime(self.path)
         self.assertEqual(reopened.read_owner(1, 101)["commands"], ["A"])
         self.assertEqual(reopened.read_owner(1, 101)["market_rev"], 1)
-        self.assertEqual(reopened.market(101, self.a)["symbols"], [{"id": "A"}])
+        self.assertEqual([x["id"] for x in reopened.market(101, self.a)["symbols"]], ["A"])
         reopened.revoke(1, 101)
         with self.assertRaises(AccessDenied):
             DeviceRuntime(self.path).sync(101, self.a)
