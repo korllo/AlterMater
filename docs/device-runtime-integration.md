@@ -1,212 +1,176 @@
-# Device runtime integration review
+# AlterMater device runtime integration design
 
-This review describes the independent [runtime](../backend/core/device_runtime.py)
-and [loopback HTTP candidate](../backend/device_http_candidate.py), and the work
-needed before connecting them to the existing server. It is not a production
-migration, firmware change, or approved shared authentication contract.
+**Status: design and review only.** This document records the proposed integration contract requested by A0. It does not add production Portal routes, production database tables, firmware changes, shared HTTP headers or deployment configuration. The independent candidate remains isolated.
 
-The legacy source audit used commit
-`22474273091972f1c0208b9ecfea33f50d3c4ce8`. The reviewed production routing,
-database wrapper and firmware files have not been changed by this candidate.
-See [candidate usage and boundaries](device-runtime-candidate.md) for operation
-and verification commands.
+Source review references the existing production baseline main commit e570a83792167396786c9c7413b7fe1fbb7b4290 and the candidate source reviewed for this round. The implementation scope is limited to backend/core/device_runtime.py, its tests, candidate documentation and the test workflow.
 
-## Evidence boundaries
+## 1. Existing Portal authentication and ownership findings
 
-| Evidence | What it establishes | What it does not establish |
-|---|---|---|
-| [Runtime tests](../tests/test_device_runtime.py) | Synthetic SQLite identity, revision, queue, rollback and cancellation behavior | Native PostgreSQL transaction behavior or production data migration |
-| [HTTP tests](../tests/test_device_http.py) | Actual local TCP/HTTP requests to the independent candidate, including source-shaped legacy requests | Integration with `server.py`, authenticated enrollment, or firmware execution |
-| [Host TLS tests](../tests/test_device_http_tls.py) | Host TLS and HTTP behavior under the test certificates and client configuration | ESP32 TLS behavior, secure device provisioning, OTA authenticity, or physical-device acceptance |
-| Source review below | Existing code paths and implementation requirements | Successful deployment, firmware build, or hardware tests |
+Relevant current files:
+- [api_auth.py](../backend/api_auth.py): current session lookup and /api/v1/portal/bind.
+- [api_portal.py](../backend/api_portal.py): buyer Portal read/write handlers.
+- [app_db.py](../backend/app_db.py): account/session/device binding and feedback data.
+- [server.py](../backend/server.py): production route authentication boundary.
 
-Tests use synthetic owners, devices and temporary data. Native PostgreSQL,
-firmware compilation, firmware certificate validation and hardware operation
-remain separate, unexecuted integration gates in this work.
+### Current flow
 
-## PostgreSQL: use explicit transaction ownership
+api_auth.current(headers) obtains the session token from the request and calls app_db.account_by_token(). In production, server.py resolves the current account before passing it to api_portal handlers. The /api/v1/portal/bind path calls the existing bind_by_code() helper.
 
-The existing [application database](../backend/app_db.py) selects PostgreSQL with
-`ALTERMATER_DB`, but caches one process-global `_LOCAL` connection in `db()`.
-Its `ex()` helper commits each call. The [PostgreSQL wrapper](../backend/pgwrap.py)
-sets `autocommit=False` and holds a global lock around individual execute,
-commit and rollback calls. That lock does not cover an application's complete
-authorization/read/update transaction. Reusing this abstraction for the runtime
-would allow separate request threads to interleave statements or commit each
-other's pending work. Its SQLite SQL translation also does not implement a
-native runtime transaction model.
+The existing Portal is not yet a safe device-authority adapter:
 
-The [pg8000 maintainer documentation](https://pypi.org/project/pg8000/1.31.2/)
-describes thread safety as sharing the module, not connections. The cited version
-is a documentation reference, not a claim about the installed production driver
-version. Pin and verify the selected driver and PostgreSQL version during native
-integration.
+1. account_by_token() looks up sessions by token but does not filter current=1 or reject a suspended account. portal_session_revoke() only sets current=0, and create_session() also marks previous sessions current=0; because account_by_token() does not check that flag, an old or “revoked” session token can still resolve. This is a source-level finding, not a change made in this PR.
+2. api_portal._acc() accepts an account ID from query/body when no authenticated account object is supplied. That fallback is for demo identity switching and must never be used by a production device-management adapter.
+3. portal_feedback_create() accepts a device_id supplied by the caller without itself verifying that the device belongs to the account. Any future Portal action referencing a device must enforce ownership in the same transaction.
+4. bind_by_code() currently performs a lookup followed by a separate update. Its short code is generated with random.choice(), has no expiry field, and the select/update is not a single conditional transaction. It is a pairing convenience, not a device credential or a safe concurrent enrollment primitive.
 
-Required design before adding production schema or routes:
+### Proposed PortalDeviceAuthority boundary
 
-1. Give each operation exclusive use of a connection and a short transaction.
-   Roll back on failure and reliably release the connection. Do not call the
-   existing per-statement commit helper within a multi-step runtime operation.
-2. Use one canonical device authorization/runtime row as the lock target.
-   Acquire it with native parameterized `SELECT ... FOR UPDATE`, then verify
-   current owner, credential and revocation state. Enqueue, sync/dequeue,
-   rotation, revocation and eventual ownership transfer must use the same lock
-   ordering. If authorization and runtime records are separate, lock them in a
-   fixed order in the same transaction.
-3. Read state and remove only the selected FIFO command batch in that transaction.
-   Serialize and enforce the response budget before committing removal. Ensure
-   owner/device relationships, ID widths, revision constraints and JSON types
-   are enforced by the approved schema. These are design requirements, not a
-   migration supplied by this PR.
-4. Keep database connections and row locks out of the long-poll sleep. After a
-   wakeup or timeout, open a fresh transaction and authenticate again before
-   exposing data or consuming a command. A revocation transaction committed
-   first must prevent the later operation. A response whose authorized
-   transaction committed first cannot be recalled by later revocation.
-5. Bound connection, statement and lock waits. Retry complete transactions only
-   where their failure semantics permit it; do not assume that a connection
-   failure during commit proves rollback. A consumed response lost on the network
-   is not a reason to automatically replay a device command.
+Do not call the current demo fallback. A future adapter should accept an authenticated account object produced by the session layer and expose trusted in-process operations only:
 
-[PostgreSQL row-lock documentation](https://www.postgresql.org/docs/18/explicit-locking.html)
-describes conflicting row operations waiting for transaction completion and
-the need for consistent lock ordering. This is the concurrency primitive to
-validate with independent native database connections; the candidate's SQLite
-`BEGIN IMMEDIATE` serializes writers database-wide and is not evidence for
-PostgreSQL behavior or scalability.
+- resolve_actor(headers): call the corrected session authority; require an active account; reject missing, expired, revoked or suspended sessions.
+- get_owned_device(account_id, device_id): query by the immutable device database ID and account_id, require an active device; never infer ownership from MAC, serial text, request body owner_id or a device-reported field.
+- bind_device(account_id, one_time_proof): verify a high-entropy, short-lived, single-use proof, then conditionally claim the unbound device in one transaction. Use a cryptographically secure random source, store only a digest, enforce expiry and attempt rate limits, and make the final UPDATE conditional on the proof still being valid and account_id still being unbound.
+- issue_device_credential(device_id): generate a per-device 256-bit random credential, store only its digest, increment a credential version and return the plaintext once through an approved secure pairing channel. Do not log it, reuse the web session token, or expose it in query strings.
+- rotate_device_credential(account_id, device_id): require owner authorization, invalidate the previous digest atomically and return the new credential once.
+- revoke_device(account_id, device_id): require owner authorization, clear the digest, increment credential version, invalidate outstanding command leases, and append an audit record in the same transaction.
+- unbind_device(account_id, device_id): revoke first, then clear ownership under the same agreed lock order; reassignment is a separate explicit operation.
+- authorize_staff(actor, target_account, device): support/staff access must have an explicit role and target-account scope; it must not become a blanket bypass.
 
-### Notifications are wakeup hints
+Before this adapter can be integrated, the existing session lookup must enforce session revocation and account status. The Portal device ownership check must also cover feedback, configuration, command enqueue, telemetry, firmware/OTA and every read/write endpoint. The current Portal code is not modified by this candidate PR.
 
-For native long polling, commit `LISTEN` first, inspect current state in a new
-transaction, and then use notifications to trigger another state check. This
-ordering handles the initial registration race documented for
-[LISTEN](https://www.postgresql.org/docs/18/sql-listen.html).
+### Device request authentication
 
-Never use a notification as a credential decision, a durable command, or the
-only record that state changed. Recheck persisted revisions and authorization
-after reconnects, timeouts and notifications. Keep notification transactions
-short: [NOTIFY](https://www.postgresql.org/docs/18/sql-notify.html) delivery occurs
-after commit and can coalesce duplicate notifications. Notifications are visible
-to database users, so their payloads must not contain tokens or private device
-state.
+The candidate currently uses a test-only Authorization: Bearer credential and X-Device-ID selector. In production, the selector is only a lookup hint; the random credential must authenticate the exact device row. The account_id must be loaded from the authoritative device row and checked against an active account. A MAC address is metadata, never a credential. Missing, malformed, revoked and unknown credentials should have a uniform denial response.
 
-Native acceptance must include concurrent enqueue/dequeue, revoke-versus-sync in
-both transaction orders, rotation during a wait, rollback after an injected
-failure, unknown commit outcome, listener reconnect/registration races, and
-independent progress for different devices. Approved migration, backup and
-restore tests are also required. None is replaced by SQLite or mocked SQL tests.
+Unmodified TF-X1 firmware has no credential header and must be rejected by a shared authenticated service. Do not add an unauthenticated compatibility bypass. Firmware credential provisioning and a coordinated protocol version are prerequisites.
 
-### Database transport
+## 2. PostgreSQL schema and transaction design
 
-`pgwrap.cfg()` does not supply an explicit SSL context or timeout. The cited
-pg8000 documentation permits plaintext fallback with its default `ssl_context`,
-and describes `ssl_context=True` as using minimum checks. For TCP database access,
-select an explicit verified SSL context with an approved CA and hostname checking;
-fail when TLS or identity verification fails. Do not copy examples that disable
-`check_hostname` or set `CERT_NONE`. Local Unix-socket policy, when applicable,
-requires a separately documented deployment decision.
+### Why the current wrapper cannot be reused as-is
 
-## Legacy request and payload compatibility
+app_db.db() caches one process-global connection. app_db.ex() commits after each statement. pgwrap serializes individual execute/commit/rollback calls with a process-wide lock, but it does not own a complete multi-statement transaction. This is insufficient for atomic authenticate → read state → dequeue command and revoke → invalidate credential → cancel pending delivery operations.
 
-The source of truth for existing requests is
-[firmware/tfx1/net.h](../firmware/tfx1/net.h), with event callers in
-[tfx1.ino](../firmware/tfx1/tfx1.ino). The
-[protocol document](protocol-v2.md) describes the separate sync and market
-channels; neither channel should inherit another device's state.
+### Proposed logical schema (not a migration)
 
-| Legacy behavior | Candidate handling and remaining limit |
+| Relation | Proposed fields / purpose |
 |---|---|
-| Sync/wait sends `mac`, `fw`, `rev`, `page`, rendering diagnostics and RSSI; wait also sends `t` | Source-shaped metadata is accepted but ignored for identity and telemetry. The candidate's mandatory authentication headers are new and remain an unapproved integration proposal. |
-| Market sends `rev` without a MAC or credential | The candidate selects the device through authentication. Market state/revision stays independent and never consumes commands. |
-| `applySyncBody()` reads `face` and `time_format` before checking `changed` | Sync and wait include these even when unchanged. Uninitialized display values default to `flip` and `24h`. Tests exercise non-default values across unchanged polls. |
-| `page_change` reports a selected page | Only the authenticated device's page changes. No event consumes commands. |
-| `boot`, `face_change`, `ota_ok` and numeric `ota_fail_...` events are informational | Known forms are acknowledged without generic state writes or queue consumption. An event acknowledgment does not establish OTA success. |
-| `/device/heartbeat` exists in the old backend | No such network call was found in this firmware. Its `heartbeatTask` is a local software watchdog. Candidate heartbeat tests cover the backend endpoint, not an observed firmware request. |
+| devices | existing device identity and owner; add credential_digest BYTEA nullable and credential_version BIGINT only after schema approval |
+| device_runtime | device_id primary/foreign key, state JSONB, state_rev BIGINT, market JSONB, market_rev BIGINT, telemetry JSONB, updated_at |
+| device_commands | command_id UUID, device_id, sequence, payload JSONB, state, lease_until, attempts, expires_at, receipt/ack timestamps, result JSONB |
+| audit | actor, action, target device/account, credential version, timestamp and request correlation ID; never store plaintext credentials |
 
-Unmodified firmware has no device credential on these requests. It must therefore
-be rejected by the authenticated candidate. Compatibility with request and JSON
-shapes is not compatibility with unauthenticated deployment. Until firmware can
-authenticate safely, use only a separate, access-controlled single-device test
-environment with synthetic data; do not enable an unsigned bypass on a shared
-instance or infer identity from a MAC.
+All IDs, ownership relations, revision ranges, command state transitions, JSON types and queue limits require database constraints. No DDL or migration is included in this PR.
 
-The runtime still returns a **partial** payload. Apart from the safe display
-defaults above, new devices start with empty state. Complete per-device defaults,
-schema/type validation, `local`/calendar/i18n payload construction, timer/alarm
-evaluation, weather/market workers and subscriptions remain integration work.
-Never seed a new device from another device's live state. Device enrollment,
-owner portal controls, ownership transfer and role enforcement are not exposed
-by this HTTP harness.
+### Connection and lock ownership
 
-The firmware allocates 6144 bytes for its sync JSON document and 8192 bytes for
-market. The candidate's 4096-byte UTF-8 response budget is a conservative wire
-limit; it does not prove the parser's memory allocation is sufficient. Validate
-the actual ArduinoJson parser, strings, nesting, payload limits and rendering on
-the pinned firmware build before claiming device compatibility.
+- Acquire one dedicated connection from a bounded pool per operation. One connection belongs to one request/transaction at a time. Do not share the current global _LOCAL connection across request threads.
+- Use a short explicit transaction; rollback on every pre-commit error and release the connection in finally. Do not call app_db.ex() inside this transaction.
+- Use a consistent account → device → runtime/command lock order for Portal mutations and device operations.
+- A device request may first read account_id from devices without a lock to discover the account row. It must then lock the account row with SELECT ... FOR SHARE, lock the exact device row with SELECT ... FOR UPDATE, and re-check that account_id has not changed, that the account/device are active, and that the credential digest/version still match. If the owner changed during discovery, abort and retry from the beginning.
+- A Portal revoke/rotate/bind operation obtains the authenticated account ID from the session, locks the account row first, then the device row, verifies account ownership, and changes credential state and command leases atomically. Account suspension/update operations must conflict with the account lock used by device authentication.
+- Staff operations involving more than one account must lock account IDs in ascending order before the device row, to avoid lock-order inversion.
+- For sync, read the per-device state and the selected command batch, serialize the exact response and enforce the byte budget before committing command removal. A serialization failure or rollback must leave the commands pending.
+- Revoke-versus-sync has a clear transaction boundary: if revocation commits first, the old credential cannot read or dequeue; if an already-authorized sync transaction commits first, a later revocation cannot recall the response already committed for delivery.
 
-Commands are removed atomically as bounded FIFO batches; remaining commands make
-subsequent same-revision sync/wait polls report a change. If state or the first
-command cannot fit the response budget, the request fails without dequeuing it.
-This is **at-most-once dequeue**, not confirmed delivery, execution, or exactly-once
-behavior. A successful database commit followed by a lost HTTP response can lose
-the command from the device's perspective. A future receipt/retry protocol
-requires a coordinated contract change.
+### PostgreSQL long polling
 
-## TLS: verify every device transport path
+Do not hold a row lock or pooled connection during the wait. Use a dedicated LISTEN connection:
 
-The reviewed `net.h` defaults `TLS_VERIFY` to zero and calls `setInsecure()` in
-both ordinary/long-poll setup and the separate OTA downloader. Non-HTTPS backend
-URLs can take the plaintext HTTP path. There is no actual CA-loading call in this
-firmware, so changing only the macro does not establish verified HTTPS.
+1. Execute LISTEN for the device notification channel and commit the registration.
+2. Read the current device revision and authorization in a fresh short transaction.
+3. If the revision already changed, return immediately; otherwise wait for a notification or timeout.
+4. After every notification, timeout or reconnect, use a fresh transaction and re-authenticate before reading state or consuming a command.
+5. Treat NOTIFY as a wake-up hint only. Persisted state/revisions and command rows remain the source of truth. Never put tokens or private state in notification payloads.
 
-[Build documentation](build.md) identifies ESP32 Arduino core 2.0.12. Its pinned
-upstream [WiFiClientSecure implementation](https://github.com/espressif/arduino-esp32/blob/2.0.12/libraries/WiFiClientSecure/src/WiFiClientSecure.cpp)
-clears insecure mode when a CA is configured. Its
-[TLS implementation](https://github.com/espressif/arduino-esp32/blob/2.0.12/libraries/WiFiClientSecure/src/ssl_client.cpp)
-uses required verification with CA material, sets the peer hostname and checks
-verification results. The
-[ESP-TLS guide](https://docs.espressif.com/projects/esp-idf/en/v4.4.5/esp32s3/api-reference/protocols/esp_tls.html)
-also describes trust configuration and the risks of skipped verification.
-Verify these APIs against the actual selected build rather than assuming newer
-library examples apply unchanged.
+The LISTEN registration must be committed before the state re-check to close the initial notification race. Notifications may coalesce; reconnect always requires a new state check.
 
-Before adding credentials to firmware:
+### Native PostgreSQL acceptance tests (NOT RUN)
 
-- Configure approved CA trust or an explicitly managed bundle for short requests,
-  long polling and OTA. Preserve separate long/short clients for concurrency.
-  Define CA renewal and recovery; do not fall back to insecure mode after errors.
-- Require HTTPS before sending credentials. Preserve hostname/SAN validation and
-  reject HTTP downgrade or cross-authority redirects that could forward a token.
-- Resolve time bootstrap. Current firmware learns time from `server_time` in a
-  sync response; verified TLS may need usable time before that first response.
-  An approved clock/bootstrap strategy must not disable certificate checks or
-  send credentials first to an unverified endpoint.
-- Apply bounded handshake/read/reconnect behavior without weakening verification.
-  TLS transport authentication does not replace device authentication, and HTTPS
-  alone does not establish firmware image authenticity. Signed firmware and OTA
-  rollback policy require independent validation.
-- Replace embedded default network credentials through an approved provisioning
-  change. Record their source location and risk only; never copy their values to
-  tests, reports or logs. Credential rotation is a separate authorized operation.
+- Concurrent enrollment attempts for one device: exactly one succeeds.
+- Concurrent syncs: no command is consumed twice.
+- Revoke commits before sync: old token is denied and queue remains untouched.
+- Sync commits before revoke: response is authorized by the earlier transaction boundary.
+- Rotation during long poll: old token is rejected after wakeup.
+- Injected SQL failure before commit: state and command changes roll back.
+- Connection loss during commit: treat outcome as unknown; query durable state before retrying.
+- LISTEN registration race, duplicate notifications, listener reconnect and timeout.
+- Two devices under one account and two accounts under one process: no cross-device or cross-tenant state leakage.
+- Migration, backup and restore against the approved PostgreSQL version.
+- Database TLS must use an explicit verified CA/hostname context and fail closed; do not assume pgwrap's current configuration provides it.
 
-| TLS acceptance case | Required result |
+SQLite BEGIN IMMEDIATE tests are not evidence of PostgreSQL row-lock correctness or production scalability.
+
+## 3. Command delivery and ACK compatibility proposal
+
+### Current legacy behavior
+
+The current v2 firmware reads cmd as a list of strings. The backend removes the selected command batch when the sync response transaction commits. The firmware has no command ID or delivery/execution receipt. This is at-most-once dequeue, not confirmed delivery, execution or exactly-once processing. A response lost after commit can lose a command.
+
+### Future versioned envelope (design only)
+
+Keep the old cmd string array unchanged for legacy firmware. A separately negotiated future protocol version could return a command envelope such as:
+
+    {
+      "protocol": 3,
+      "commands": [
+        {"id": "UUID", "seq": 42, "cmd": "PAGE:clock",
+         "issued_at": 0, "expires_at": 0}
+      ]
+    }
+
+The future ACK request would contain command_id, sequence, stage (received, executed or failed), result_code and an optional bounded result object. Credentials remain in the Authorization header over verified HTTPS; never put them in a URL or ACK body.
+
+Proposed command states: pending → leased → received → executed/failed, with expired as a terminal state. A lease expiry permits redelivery if no receipt arrives. Duplicate ACKs are idempotent and return the recorded state. The server verifies that the command belongs to the authenticated device and that its sequence/lease is valid.
+
+A device should persist the highest accepted sequence or recent command IDs in NVS and avoid repeating non-idempotent actions. Even with ACK, a power loss between physical execution and receipt can cause a retry; exactly-once physical effects are not generally guaranteed. Use idempotent commands or explicit deduplication. Old firmware remains on the current string-list, at-most-once behavior.
+
+No command ID, ACK route, lease or wire change is implemented in this PR.
+
+## 4. ESP32 TLS certificate verification design
+
+### Current firmware source findings
+
+The reviewed firmware/tfx1/net.h defaults TLS_VERIFY to 0. httpBeginEx() calls setInsecure() for both the short-request and long-poll WiFiClientSecure instances when verification is disabled. otaRun() separately calls setInsecure() on its short client. No setCACert() call was found in the reviewed path. The backend URL can also use plaintext HTTP. configTime() is called on Wi-Fi connection, but the code does not wait for a trusted/plausible clock before beginning TLS requests.
+
+Changing only TLS_VERIFY to 1 is insufficient without loading a trust anchor and establishing a usable clock.
+
+### Proposed future firmware change
+
+1. Keep the separate short and long TLS clients. Load the approved CA trust bundle into both using the API supported by the pinned ESP32 Arduino core 2.0.12. Apply the same verification policy to the OTA downloader.
+2. Require TLS_VERIFY=1 in the release build and remove setInsecure() fallback paths. If CA loading, certificate validation or clock validation fails, fail closed and do not send a device credential.
+3. Preserve hostname/SAN verification for the URL host. Disable automatic redirects or follow only an explicitly allowlisted same-origin HTTPS redirect. Reject HTTPS→HTTP downgrade and cross-authority redirects; never forward credentials to another host.
+4. Bootstrap time before the first credential-bearing TLS request. Wait for SNTP to produce a plausible date later than the firmware build-time floor; persist a last-known-good epoch in NVS and do not move it backwards. SNTP is a clock bootstrap, not a server-authentication root. The pinned CA and hostname verification remain mandatory. If trustworthy time cannot be established, fail closed rather than bypassing certificate validity checks.
+5. Use an overlapping CA rotation plan so old and new trust anchors coexist during firmware transition. Define expiry, renewal and recovery before shipping.
+6. Treat HTTPS transport and firmware authenticity separately. OTA must verify the signed image/hash and anti-rollback policy in addition to TLS, and preserve the known-good application partition on failure.
+7. Provision per-device credentials only after TLS is verified. Store them in the device's protected storage, support owner-authorized rotation/revocation, and never log them.
+
+### ESP32 acceptance matrix (NOT RUN)
+
+| Case | Required behavior |
 |---|---|
-| Approved CA, correct host, valid dates | Connection and authenticated request succeed |
-| Unknown CA, wrong host, expired or not-yet-valid certificate | Fail before application credentials are sent |
-| Missing/invalid trust material or unusable bootstrap time | Fail closed under the approved recovery policy |
-| HTTP downgrade or redirect to another authority | No automatic credential forwarding or insecure retry |
-| Approved certificate/CA renewal | Tested recovery without disabling verification |
-| Short request, long poll and OTA | Equivalent trust policy on each path |
-| TLS errors, malformed requests and retries | No credential contents in logs or error responses |
+| Approved CA, correct SAN/hostname, valid dates | TLS succeeds; authenticated request succeeds |
+| Unknown CA, wrong hostname, expired or not-yet-valid certificate | TLS fails before sending credentials |
+| Missing CA or unusable clock | Fail closed; no insecure fallback |
+| HTTPS redirect to HTTP or another authority | Reject; never forward credential |
+| CA overlap/renewal | Both approved chains work during the migration window |
+| Short sync, long poll, market and OTA | Same trust and hostname policy |
+| Network loss/reconnect and clock rollback | Revalidate; no downgrade or stale credential forwarding |
+| OTA image signature/hash invalid | Reject image independently of TLS |
 
-Host TLS tests provide useful negative-path evidence for the local candidate.
-The same matrix must still be exercised using the actual ESP32 build and device.
+Host TLS tests in this PR exercise Python/OpenSSL only. They do not verify the ESP32 mbedTLS stack, ArduinoJson parser, NVS provisioning, OTA image signature or physical hardware.
 
-## Integration decisions still required
+## 5. Integration sequence and A0 gates
 
-Freeze the identity/enrollment/rotation contract and ownership rules before
-changing shared routes. Approve native PostgreSQL schema and migration separately.
-Implement complete per-device payloads and worker isolation, then verify portal
-controls, load limits, durable recovery, certificate bootstrap and the actual
-firmware parser. Production rollout and physical-device acceptance remain
-separate decisions; this review does not authorize either.
+1. **A0 interface freeze:** approve device identity, enrollment proof, credential rotation/revocation, version negotiation, owner/staff scopes, payload schema and command ACK versioning.
+2. **Portal prerequisite:** fix session-current/revocation enforcement and account-status checks; add transactional device ownership checks to every Portal operation. This must be a separately reviewed production Portal PR.
+3. **PostgreSQL prerequisite:** approve schema and connection-pool policy; implement owner→device lock order, transaction boundaries, audit and LISTEN wake-up design; execute native multi-connection tests and backup/restore.
+4. **Firmware prerequisite:** separately implement secure credential provisioning, CA verification, trusted-time bootstrap, redirect policy and signed OTA; compile the pinned firmware and run certificate-negative tests on the target ESP32.
+5. **Staging acceptance:** only after all gates pass, use a separate single-device staging environment with synthetic data and an explicit rollout/rollback approval. Production migration and deployment are separate decisions.
+
+## 6. Explicit non-goals in this PR
+
+- No production Portal code, session handling, binding endpoint or ownership query is changed.
+- No production PostgreSQL schema, database, pool or migration is created or touched.
+- No command ACK wire format or old-firmware protocol is changed.
+- No firmware source, TLS setting, NVS credential or OTA code is changed.
+- No production service, real device, deployment or customer data is used.

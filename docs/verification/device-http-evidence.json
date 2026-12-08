@@ -1,110 +1,61 @@
 {
-  "recorded_at": "2026-12-07T14:34:49+08:00",
-  "base_main": "e570a83792167396786c9c7413b7fe1fbb7b4290",
-  "parent_head": "22474273091972f1c0208b9ecfea33f50d3c4ce8",
-  "scope": "Isolated synthetic SQLite and loopback HTTP/TLS; production integration NOT_RUN",
+  "recorded_at": "2026-12-08T15:04:00+08:00",
+  "main_baseline": "e570a83792167396786c9c7413b7fe1fbb7b4290",
+  "tested_code_commit": "337436c511cbb22418824a8ed9a27484f48c162e",
+  "tested_code_tree": "a00b12faaed76bdec6cb23cf024a1c043ce5f045",
+  "scope": "Independent synthetic SQLite runtime and loopback HTTP/TLS candidate; Portal/PostgreSQL/firmware integration NOT_RUN",
   "environment": {
+    "runner_image": "ubuntu-26.04",
+    "runner_image_version": "20261129.15.1",
     "python": "3.12.16",
-    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
-    "sqlite": "3.53.1",
-    "openssl": "OpenSSL 3.5.9 29 Sep 2026",
-    "openssl_executable": true
+    "openssl_cli_required_for_tls_tests": true,
+    "tls_tests_skipped": 0
   },
-  "results": [
-    {
-      "command": [
-        "python",
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        "tests",
-        "-v"
-      ],
-      "exit_code": 0,
-      "tests": 60,
-      "failures": 0,
-      "errors": 0,
-      "skipped": 0,
-      "log": "device-http-tests.txt"
-    },
-    {
-      "command": [
-        "python",
-        "-m",
-        "compileall",
-        "-q",
-        "backend/core/device_runtime.py",
-        "backend/device_http_candidate.py",
-        "tests"
-      ],
-      "exit_code": 0
-    },
-    {
-      "command": [
-        "git",
-        "diff",
-        "--check"
-      ],
-      "exit_code": 0
-    },
-    {
-      "command": [
-        "git",
-        "diff",
-        "--quiet",
-        "22474273091972f1c0208b9ecfea33f50d3c4ce8",
-        "--",
-        "backend/server.py",
-        "backend/app_db.py",
-        "backend/pgwrap.py",
-        "firmware",
-        ".github",
-        "deploy",
-        "docs/protocol-v2.md"
-      ],
-      "exit_code": 0
-    }
-  ],
+  "github_actions": {
+    "run_id": 48010970074,
+    "run_url": "https://github.com/korllo/AlterMater/actions/runs/48010970074",
+    "backend_job_id": 147288553940,
+    "shell_job_id": 147288554347,
+    "conclusion": "success",
+    "unittest_command": "python -m unittest discover -s tests -v",
+    "tests": 81,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "duration_seconds": 2.535,
+    "smoke_test": "success",
+    "bash_syntax": "success",
+    "systemd_lint": "success"
+  },
   "counts": {
     "tests/test_device_runtime.py": 19,
     "tests/test_device_http.py": 32,
-    "tests/test_device_http_tls.py": 9
+    "tests/test_device_http_tls.py": 9,
+    "tests/test_device_runtime_hardening.py": 21
   },
-  "tested_files": {
-    "backend/core/device_runtime.py": {
-      "git_blob_sha": "064bcdcac0b3782f2b1f5f36b909adabb6116a0e",
-      "sha256": "ff91dc8e57d71e4e91320a4dd51680ebdcb7067a2088d9f27edbb3b9aaa73232",
-      "bytes": 12542
-    },
-    "backend/device_http_candidate.py": {
-      "git_blob_sha": "bf6400e8dcbc13f012815b1298d428e71515df28",
-      "sha256": "1b15f000df6d5006493c3a4bcd666cc4904dc30596e597c6bf2fadde16b5cfba",
-      "bytes": 14279
-    },
-    "tests/test_device_runtime.py": {
-      "git_blob_sha": "66f96a0cfa599cef6076ed0e98b16ed0ba82b2c8",
-      "sha256": "0c955968f86eb17b1218dfc47177517246720874d15d6cabc35fece4bd99904e",
-      "bytes": 11994
-    },
-    "tests/test_device_http.py": {
-      "git_blob_sha": "7dc9e58aaab4197419d626547369ee2ba4c8b08d",
-      "sha256": "aa1067d310d0a30ab5fd09ef5ee6df1dd4956df3a93bb6d1bc4ed9dbfc32a7b2",
-      "bytes": 26584
-    },
-    "tests/test_device_http_tls.py": {
-      "git_blob_sha": "c9f6cbdfeaf9d9ef0e30fe83cdde6ecc28d8c138",
-      "sha256": "55c8494e479517d524777d4f39c1076511d14a8cc6a7fc116c8d88ffeea31c9c",
-      "bytes": 8528
-    }
+  "tested_blobs": {
+    "backend/core/device_runtime.py": "c1ea51293e1d54ea75b2f629a2b48fe18dead498",
+    "tests/test_device_runtime.py": "9e35b3f9d15e456568310977397ade2ddad5ea4b",
+    "tests/test_device_http.py": "2779991cd9c76d6b5fae0bc2980f27f3afc4de3f",
+    "tests/test_device_http_tls.py": "c9f6cbdfeaf9d9ef0e30fe83cdde6ecc28d8c138",
+    "tests/test_device_runtime_hardening.py": "735626d67142daa4544bc8f30dad6319d3025b1c",
+    ".github/workflows/ci.yml": "113f09f4e44c99d77cf6dadd493066a79449c9d4"
+  },
+  "checks": {
+    "compileall": "PASS",
+    "unittest": "81/81 PASS",
+    "import_boot_smoke": "PASS",
+    "bash_syntax": "PASS",
+    "systemd_lint": "PASS"
   },
   "not_run": [
-    "native PostgreSQL",
-    "production router and portal integration",
-    "firmware build/parser",
-    "ESP32 TLS/OTA",
-    "hardware",
-    "deployment",
-    "production migration"
+    "production Portal session/device binding or revocation integration",
+    "native PostgreSQL transactions, schema, migration, LISTEN/NOTIFY and backup/restore",
+    "production database or customer data",
+    "firmware compilation and ArduinoJson parsing on the pinned build",
+    "ESP32 CA loading, trusted time bootstrap, hostname/redirect verification",
+    "OTA signature verification",
+    "physical hardware",
+    "deployment or production migration"
   ]
 }

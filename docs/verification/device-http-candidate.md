@@ -1,106 +1,71 @@
-# Independent device HTTP verification — 2026-12-07
+# AlterMater independent device runtime verification — 2026-12-08
 
-**Result: 60 local tests passed, 0 failures, 0 errors, 0 skipped.** The candidate
-now has real loopback HTTP/TLS coverage. Production HTTP/portal integration,
-native PostgreSQL, firmware compilation/parser validation and physical-device
-testing remain **NOT_RUN**.
+**Result: 81 tests passed, 0 failures, 0 errors, 0 skipped.** The SQLite storage hardening, device Schema, complete per-device legacy initialization and multi-device isolation were executed by GitHub Actions on the candidate branch. Production Portal, native PostgreSQL, firmware and hardware remain NOT_RUN.
 
-This report covers changes built on PR parent
-`22474273091972f1c0208b9ecfea33f50d3c4ce8`; the unchanged main baseline is
-`e570a83792167396786c9c7413b7fe1fbb7b4290`. The exact tested source/test Git blob
-IDs and SHA-256 hashes are in [machine-readable evidence](device-http-evidence.json).
-The commit containing this report identifies the published source snapshot; the
-PR conversation records subsequent CI receipts without editing shared workflows.
+## Tested source and execution evidence
 
-## Execution record
+- Main baseline: e570a83792167396786c9c7413b7fe1fbb7b4290
+- Tested code/test commit: 337436c511cbb22418824a8ed9a27484f48c162e
+- Tested tree: a00b12faaed76bdec6cb23cf024a1c043ce5f045
+- Runner: ubuntu-26.04, image 20261129.15.1
+- Python: 3.12.16
+- GitHub Actions: [run 48010970074](https://github.com/korllo/AlterMater/actions/runs/48010970074)
+- Backend job 147288553940: syntax check PASS; candidate offline unittest suite PASS; import/boot smoke PASS.
+- Shell job 147288554347: bash syntax PASS; systemd unit lint PASS.
 
-Recorded at **2026-12-07 14:34:49 Asia/Shanghai (UTC+08:00)** in a complete local
-clone of the PR branch. Environment: Linux x86_64, Python **3.12.16**, SQLite
-**3.53.1**, OpenSSL **3.5.9**. All credentials, owners, devices, payloads and
-certificates were generated for local tests. No real customer or production data
-was used.
+The exact executed test output is in [device-http-tests.txt](device-http-tests.txt); machine-readable environment, job IDs and Git blob identifiers are in [device-http-evidence.json](device-http-evidence.json).
 
-| Command/check | Actual result |
-|---|---|
-| `python -m unittest discover -s tests -v` | 60/60 PASS, 0 skipped, exit 0 |
-| `python -m compileall -q backend/core/device_runtime.py backend/device_http_candidate.py tests` | PASS, exit 0 |
-| `git diff --check` | PASS, exit 0 |
-| Diff against the parent for production server, app_db/pgwrap, firmware, workflows, deployment and protocol document | Unchanged, exit 0 |
-
-The complete unittest output is [device-http-tests.txt](device-http-tests.txt).
-These are the current aggregate counts; do not add earlier runs or the previous
-12-test baseline to this total. The unchanged GitHub workflow performs backend
-compile/import smoke and shell checks. It does **not** run these 60 tests.
-
-| Suite | Count | What actually ran |
+| Suite | Tests | Result |
 |---|---:|---|
-| `test_device_runtime.py` | 19 | Temporary SQLite operations, concurrent connections, rollback/cancellation and persistence checks |
-| `test_device_http.py` | 32 | Actual TCP/HTTP requests through the isolated threaded loopback server |
-| `test_device_http_tls.py` | 9 | Actual host TLS handshakes with ephemeral OpenSSL CA/leaf certificates, followed by HTTP where trusted |
+| Runtime behavior | 19 | PASS |
+| Real loopback HTTP | 32 | PASS |
+| Host TLS with ephemeral OpenSSL certificates | 9 | PASS |
+| SQLite permissions, schema, initialization and isolation | 21 | PASS |
+| **Total** | **81** | **81/81 PASS, 0 skipped** |
 
-## Acceptance evidence
+The CI command was exactly: python -m unittest discover -s tests -v. It ran in 2.535 seconds and printed Ran 81 tests / OK. Host TLS tests generated temporary local CA/leaf certificates; no certificate or private key was committed. No production credentials, account records or customer data were used.
 
-| Requirement | Evidence and observed behavior |
-|---|---|
-| Account/device isolation | Two owners and three devices, including two devices belonging to one owner; each state, market, revision and queue remains separate. Wrong-device credentials are rejected. |
-| Authentication | Missing, malformed, duplicated, invalid, revoked and unknown-device credentials receive the same 401. URL credentials and request identity overrides do not authorize a request. |
-| Revocation and rotation | Revoking a device rejects all covered reads, page/informational events and heartbeat. A waiting request using an old credential receives 401 after revoke/rotate; another device remains unaffected. |
-| Long polling | Same-revision timeout returns an authenticated unchanged response. A committed update through another runtime instance wakes the correct device. Other-device updates, heartbeat and market-only changes do not complete it as changed sync. |
-| Wait resource controls | Auth happens before wait admission; global and per-device caps return 429. Shutdown cancels admitted waits. Slow header bytes cannot evade the absolute read deadline. |
-| Command ownership and consumption | Market, heartbeat and events never remove commands. Same-revision sync/wait consumes pending commands. Concurrent sync and wait requests consume a queued command once. |
-| Queue size and persistence | Large legal queues drain as bounded FIFO batches across same-revision responses. Oversized state/market is rejected; sync size failure retains commands. Reopening the DB and restarting the test HTTP server does not replay consumed commands. |
-| Transaction failure | An injected exception after dequeue SQL but before commit rolls the transaction back and preserves the command. Deliberately discarding a committed response does not replay it on retry. |
-| Cancellation with a blocked DB lock | A second SQLite writer holds the transaction lock; cancellation before release causes the waiter to raise `WaitCancelled` without removing its newly committed command. |
-| Legacy-shaped requests | Existing sync/wait query metadata and event bodies work when test authentication is added. MAC/rendering metadata never selects or updates another device. Non-default `face` and `time_format` survive unchanged sync/wait responses. |
-| Request validation | Invalid JSON/types/RSSI/events, duplicate JSON keys, malformed revisions/timeouts, oversized bodies, wrong content type, conflicting framing and wrong routes/methods are rejected without state mutation. |
-| TLS validation | Correct CA/host/dates succeeds but still requires a device credential. Unknown CA, wrong hostname, expired and future certificates fail with the expected verification category and retain queued commands. Missing trust material fails closed. |
-| TLS lifecycle | Plain HTTP on the TLS listener fails. One incomplete handshake does not block another client. HTTPS long polling reauthenticates after revocation. |
+## A0 items 1–3: implemented and tested
 
-During development, the cancellation regression first failed against the version
-that checked cancellation only before entering `sync()`. Moving the check inside
-the transaction, after lock acquisition and before dequeue, made it pass. A
-bounded-queue regression also first failed while the whole queue was required to
-fit one response; FIFO batch selection fixed it. These observations concern
-intermediate candidate code, not a deployed production service.
+### SQLite and WAL permissions
+- Private parent directory owner/mode 0700.
+- DB/WAL/SHM/journal owner/mode 0600, regular files only, link count one.
+- Symlink path components, database/WAL symlinks, hard links, wrong owner and insecure existing modes fail closed.
+- WAL and FULL synchronous mode; checks run before opening and while transactions hold the connection.
+- Existing candidate rows receive validated missing defaults; malformed legacy candidate data fails closed rather than being silently repaired.
 
-## Interpretation and limits
+### State Schema and byte limits
+- Exact top-level/nested allowlists, strict types and bounded numeric ranges.
+- Boolean-as-integer, NaN/Infinity, unknown fields, invalid enums and malformed nested values rejected.
+- String, array, nesting and UTF-8 serialized-size limits applied before commit.
+- State ≤3072 bytes, complete sync base ≤3584 bytes, market ≤3072 bytes, HTTP response ≤4096 bytes.
 
-- **Source-shaped compatibility is partial.** Unmodified firmware sends no
-  device credential and is rejected. Tests do not run ArduinoJson, compile the
-  firmware, or prove its 6144/8192-byte JSON document capacity. New devices still
-  need complete per-device defaults and local time/calendar/i18n; runtime workers,
-  timers/alarms, subscriptions and portal controls remain separate integration work.
-- **Commands are at-most-once dequeue.** Response loss after commit can lose a
-  command from the device's perspective. No execution receipt exists. If state
-  plus the first queued command cannot fit the wire budget, the queue stays intact
-  but cannot progress until the producer/runtime data is corrected. Concurrent
-  response arrival order is not guaranteed by FIFO database removal.
-- **Revocation has a transaction boundary.** A revocation committed first wins;
-  already committed responses cannot be recalled. SQLite's 10-second lock timeout
-  can extend an HTTP wait past its requested `t`. Production cancellation, pool
-  limits and latency need native storage/load validation.
-- **Shutdown is scoped.** Admitted waits are cancelled. Accepted read-phase
-  connections expire under their deadline; daemon workers are not synchronously
-  joined by `server_close()`. The harness is restricted to IPv4 loopback and is
-  not a production HTTP server or reverse-proxy deployment.
-- **Host TLS is host evidence.** No ESP32 CA configuration, device clock bootstrap,
-  redirect policy, OTA validation or firmware transport has been changed or tested.
-  Temporary TLS private keys and certificates are deleted with the fixtures and
-  are not included in the repository.
-- **PostgreSQL is reviewed, not implemented/tested.** The current global connection
-  and per-statement commit wrapper cannot simply replace the runtime transaction.
-  Native connection ownership, common device-row locking, post-wait reauthentication,
-  notification races, migration and database TLS requirements are documented in
-  the [integration review](../device-runtime-integration.md).
+### Complete legacy initialization and isolation
+- Full sync field set includes local time, calendar, i18n, location, settings, agent, weather, todos, timers, active alarm, alert, chime and command list.
+- Each device's timezone, locale and calendar are derived from its own stored state.
+- Timers, alarm schedules, weather, alert and market data remain scoped to the device ID, including two devices under the same owner.
+- State and market revisions remain independent.
+- Existing unchanged-revision face/time_format behavior is retained.
 
-## Changed scope and rollback
+## A0 items 4–7: design only
 
-The implementation changes are confined to the isolated runtime, new HTTP harness,
-their three test modules, candidate/integration documentation and these evidence
-files. Existing `server.py`, `app_db.py`, `pgwrap.py`, shared protocol, firmware,
-workflows and deployment files are unchanged.
+The updated [integration review](../device-runtime-integration.md) records:
+- Existing Portal session-current/revocation enforcement gaps, demo account-ID fallback and missing device ownership checks.
+- A trusted Portal device-authority boundary for owner-scoped bind, credential issue, rotation, revocation, unbind and audit.
+- PostgreSQL per-operation connections, account→device lock order, atomic revoke/dequeue, LISTEN registration race and native concurrency tests.
+- A future command-ID/lease/receipt/ACK envelope while retaining the legacy string-list protocol unchanged.
+- ESP32 Arduino core 2.0.12 CA, hostname, trusted-time, redirect, CA rotation and signed-OTA verification requirements.
 
-Leave the candidate unconnected or revert its branch commits to withdraw it. No
-production migration, merge, deployment, device operation or firmware flash was
-performed. Integration requires coordinated interface/schema review and separate
-native database and hardware evidence.
+No Portal handler, production schema, PostgreSQL connection, shared HTTP contract or firmware file was modified.
+
+## Limits and NOT_RUN
+
+- The SQLite tests establish behavior on the GitHub runner; they do not establish PostgreSQL row-lock or multi-process production behavior.
+- Host TLS tests do not verify ESP32 mbedTLS, device clock bootstrap, redirect handling, NVS credential storage or OTA image signatures.
+- Source-shaped legacy payload tests do not compile firmware or run ArduinoJson on the target.
+- The candidate has no production alarm scheduler, weather/market fetch worker, Portal adapter or command ACK implementation.
+- Unmodified firmware has no device credential and must not be allowed through an unauthenticated bypass on a shared service.
+
+Not run: production Portal integration, native PostgreSQL, production database/migration, firmware build/parser, ESP32 TLS/OTA, physical device, deployment and flashing.
+
+The PR remains Draft. Keep this candidate unconnected until A0 approves the identity, schema and protocol contracts.
