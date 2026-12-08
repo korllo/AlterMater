@@ -464,7 +464,7 @@ def deliverable(item, now):
     return True
 
 
-def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack="", reported_firmware=None):
+def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack="", reported_firmware=None, force_full=False):
     """设备同步载荷。rev 未变时只回 changed=false，省流量也省重绘。"""
     tick_timers()
     # 有排队命令就必须发整包：否则 rev 相同会被 early-return 掉，命令永远送不出去
@@ -484,13 +484,21 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack="", repor
         save()
     # Legacy clients cannot acknowledge delivery. Send one command per poll.
     pending = queue[:1]
+    applied_revision = rev is not None and str(rev) == str(current()["rev"])
+    compact_ota = False
     if pending and pending[0]["command"].startswith("OTA:"):
         attempt = current()["_firmware_update"]
         wrong_source = (reported_firmware is not None and
                         firmware_update.version(reported_firmware) != firmware_update.version(attempt["source"]))
-        if wrong_source or not acknowledged or not firmware_update.ready(attempt, now):
+        legacy = firmware_update.version(reported_firmware) == (0, 4, 1)
+        # 0.4.1 must apply its full startup/config snapshot before accepting OTA.
+        # Absent revisions are retained for older callers that never negotiated one.
+        if wrong_source or not acknowledged or not firmware_update.ready(attempt, now) or (
+                legacy and rev is not None and not applied_revision):
             pending = []
-    if rev is not None and str(rev) == str(current()["rev"]) and not pending:
+        else:
+            compact_ota = legacy and applied_revision and not force_full
+    if applied_revision and not force_full and not pending:
         return {"rev": current()["rev"], "changed": False, "server_time": now_ts()}
 
     state = current()
@@ -536,7 +544,7 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack="", repor
     }
     if pending and pending[0].get("cmd_alert"):
         payload["cmd_alert"] = dict(pending[0]["cmd_alert"])
-    if locale_payload is not None:
+    if locale_payload is not None and not compact_ota:
         payload["i18n"] = locale_payload
 
     # 第一天有变化时才带月份网格，减少带宽

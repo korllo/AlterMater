@@ -470,8 +470,9 @@ class Handler(BaseHTTPRequestHandler):
             state["device"]["fw"] = fw
         attempt = state.get("_firmware_update", {})
         active = attempt.get("status") in firmware_update.ACTIVE
-        late_boot = attempt.get("status") == "failed" and attempt.get("timed_out") and fw == attempt.get("target")
-        if active or late_boot:
+        late_receipt = attempt.get("status") == "failed" and (attempt.get("unconfirmed") or
+                       (attempt.get("timed_out") and fw == attempt.get("target")))
+        if active or late_receipt:
             capable = (qs.get("cap") or [""])[0] == "ack1"
             now = store.now_ts()
             release = _firmware_manifest()
@@ -480,6 +481,12 @@ class Handler(BaseHTTPRequestHandler):
                 changed = True
             if firmware_update.recover_old_delivery(state, now, release, RELEASE_ORIGIN, fw, capable):
                 changed = True
+            phase = attempt.get("status")
+            if firmware_update.observe_legacy_sync(state, now, fw, capable, (qs.get("rev") or [None])[0]):
+                if phase != attempt["status"]:
+                    changed = True
+                elif not changed:
+                    store.save()
             if changed:
                 store.bump("firmware:sync")
         if time.time() - _last_touch.get(mac, 0) > 20:
@@ -502,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
             _meter(mac, minutes=1)
         return mac, fw
 
-    def _device_snapshot(self, qs):
+    def _device_snapshot(self, qs, *, force_full=False):
         """组装一次同步载荷。调用方需持有 LOCK。"""
         mac = (qs.get("mac") or [""])[0]
         rev = (qs.get("rev") or [None])[0]
@@ -517,7 +524,7 @@ class Handler(BaseHTTPRequestHandler):
                 store.bump("firmware:release")
         layout_changed = store.negotiate_page_layout(g("page_layout") == "1")
         if store.negotiate_reminders(acknowledged and g("reminders") == "1") or layout_changed:
-            rev = None
+            force_full = True
         device = store.current()["device"]
         if device.get("reminders") and g("focus_state") in ("idle", "running", "paused", "done"):
             remain, due = g("focus_remain"), g("focus_due")
@@ -531,7 +538,7 @@ class Handler(BaseHTTPRequestHandler):
         store.current()["device"]["speech"] = acknowledged and g("speech") == "1"
         store.current()["device"]["voice16"] = store.current()["device"]["speech"] and g("voice16") == "1"
         payload = store.snapshot(rev, i18n.device_payload(store.current()["locale"]),
-                                 acknowledged=acknowledged, ack=g("ack"), reported_firmware=g("fw"))
+                                 acknowledged=acknowledged, ack=g("ack"), reported_firmware=g("fw"), force_full=force_full)
         device_key = store.current()["device"]["mac"]
         if payload.get("cmd_alert") and payload.get("cmd_id"):
             recent = _delivered_alerts.setdefault(device_key, {})
@@ -719,9 +726,7 @@ class Handler(BaseHTTPRequestHandler):
                     # when its replacement starts syncing. Never undo that handoff.
                     payload = {"changed": False, "rev": store.current()["rev"], "server_time": store.now_ts()}
                 else:
-                    if changed:
-                        qs.pop("rev", None)
-                    payload = self._device_snapshot(qs)
+                    payload = self._device_snapshot(qs, force_full=changed)
             self._json(payload)
             return
 

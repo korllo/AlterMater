@@ -299,7 +299,15 @@ class AccountTests(unittest.TestCase):
         again, _ = self.request("POST", "mch/firmware/push" + q, owner, {})
         self.assertEqual(again["firmware"]["status"], "queued")
         self.assertEqual(len(store.for_device(mac)["cmd"]), 1)
-        wire = sync()
+        # A 0.4.1 reboot may change negotiated capabilities on its first long
+        # poll. Forcing a full response must retain the actual revision of -1.
+        path = "device/wait" + q + "&fw=tfx1-0.4.1&cap=ack1&page_layout=1&t=1&rev="
+        cold = self.request("GET", path + "-1")[0]
+        self.assertEqual(cold["cmd"], [])
+        self.assertIn("i18n", cold)
+        self.assertEqual(store.for_device(mac)["_firmware_update"]["offers"], 0)
+        wire = self.request("GET", path + str(cold["rev"]))[0]
+        self.assertNotIn("i18n", wire)
         self.assertEqual(wire["cmd"], ["OTA:https://release.example.invalid" + manifest["url"] +
                                       "#" + str(len(binary)) + "#" + digest + "#" + release])
         ident = wire["cmd_id"]
@@ -335,12 +343,12 @@ class AccountTests(unittest.TestCase):
         issued = sync(other)["cmd_id"]
         with store.LOCK:
             store.select_device(other)
-            state = store.current()
-            old = state["_firmware_update"]
+            other_state = store.current()
+            old = other_state["_firmware_update"]
             now = store.now_ts()
             old.pop("offer_limit")
             old.update(offers=2, started_at=now-500, last_offer=now-495, deadline=now+400)
-            state["cmd"] = []
+            other_state["cmd"] = []
             store.save()
         before, _ = self.request("GET", "admin/firmware?mac=" + other, owner)
         self.assertFalse(before["firmware"]["delivery_confirmed"])
@@ -353,6 +361,29 @@ class AccountTests(unittest.TestCase):
         confirmed, _ = self.request("GET", "admin/firmware?mac=" + other, owner)
         self.assertTrue(confirmed["firmware"]["delivery_confirmed"])
         self.assertEqual(confirmed["firmware"]["status"], "installing")
+        # An independent unacknowledged attempt on the buyer's device has used
+        # its last offer. Polling the portal cannot manufacture device evidence.
+        sync()
+        self.request("POST", op, buyer, {})
+        last = sync()["cmd_id"]
+        device_state = store.for_device(mac)
+        with store.LOCK:
+            old = device_state["_firmware_update"]
+            old.update(offer_limit=old["offers"], last_offer=store.now_ts()-180)
+        for _ in range(3):
+            self.assertEqual(state()["status"], "installing")
+        self.assertNotIn("legacy_idle_since", old)
+        sync(extra="&rev=" + str(device_state["rev"]))
+        self.assertIn("legacy_idle_since", old)
+        with store.LOCK:
+            old["legacy_idle_since"] -= 31
+        self.assertEqual(state()["status"], "installing")
+        sync(extra="&rev=" + str(device_state["rev"]))
+        self.assertTrue(state()["can_update"])
+        self.assertEqual(state()["status"], "failed")
+        sync(fw=release, extra="&ack=" + last)
+        self.assertEqual(state()["status"], "succeeded")
+
 
 
     def test_page_layout_management_and_device_compatibility(self):

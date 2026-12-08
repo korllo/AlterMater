@@ -130,6 +130,62 @@ class FirmwareLifecycleTests(unittest.TestCase):
                 self.s["device"]["fw"] = "tfx1-0.4.1"
                 self.clock.return_value = self.now
 
+    def test_041_startup_and_stale_revisions_get_full_config_without_consuming_offer(self):
+        ident = self.start()
+        texts = {"states": {"idle": "Ready"}}
+        for revision in ("-1", "invalid", str(self.s["rev"]-1)):
+            snap = store.snapshot(revision, texts, acknowledged=True, reported_firmware="tfx1-0.4.1")
+            self.assertTrue(snap["changed"])
+            self.assertEqual(snap["i18n"], texts)
+            self.assertEqual(snap["cmd"], [])
+            self.assertEqual(self.s["_firmware_update"]["offers"], 0)
+        snap = store.snapshot(str(self.s["rev"]), texts, acknowledged=True, reported_firmware="tfx1-0.4.1")
+        self.assertEqual(snap["cmd_id"], ident)
+        self.assertNotIn("i18n", snap)
+        self.assertIn("pages", snap)
+        self.assertEqual(self.s["_firmware_update"]["offers"], 1)
+
+    def test_only_spaced_applied_revision_polls_prove_unconfirmed_delivery(self):
+        ident = self.start()
+        store.snapshot(acknowledged=True)
+        attempt = self.s["_firmware_update"]
+        attempt["offer_limit"] = 1
+        rev = str(self.s["rev"])
+        def poll(t, revision=rev, fw="tfx1-0.4.1"):
+            return ota.observe_legacy_sync(self.s, self.now+t, fw, True, revision)
+        self.assertFalse(poll(119))
+        self.assertFalse(poll(120, None))
+        self.assertFalse(poll(120, rev, "tfx1-0.4.2"))
+        self.assertTrue(poll(120))
+        self.assertFalse(poll(130))
+        self.assertTrue(poll(133, "-1"))
+        self.assertTrue(poll(140))
+        self.assertTrue(poll(300))  # An intervening offline interval restarts the evidence window.
+        self.assertFalse(poll(329))
+        self.assertEqual(attempt["status"], "installing")
+        self.assertTrue(poll(330))
+        self.assertEqual(attempt["status"], "failed")
+        self.assertFalse(self.s["cmd"])
+        self.s["device"]["last_seen"] = self.clock.return_value = self.now+330
+        self.assertTrue(self.view()["can_update"])
+        store.bump()
+        self.restart()
+        self.assertTrue(ota.event(self.s, {"type": "ota_ok", "fw": "tfx1-0.4.2", "cmd_id": ident}, self.now+331))
+        self.assertEqual(self.view()["status"], "succeeded")
+
+    def test_late_ack_cancels_unconfirmed_retry_without_sending_another_command(self):
+        ident = self.start()
+        store.snapshot(acknowledged=True)
+        attempt = self.s["_firmware_update"]
+        attempt["offer_limit"] = 1
+        for seconds in (120, 150):
+            self.assertTrue(ota.observe_legacy_sync(self.s, self.now+seconds, "tfx1-0.4.1", True, self.s["rev"]))
+        self.assertTrue(ota.acknowledge(self.s, ident, self.now+151))
+        self.assertEqual(attempt["status"], "installing")
+        self.assertTrue(self.view()["delivery_confirmed"])
+        self.assertFalse(ota.observe_legacy_sync(self.s, self.now+200, "tfx1-0.4.1", True, self.s["rev"]))
+        self.assertFalse(self.s["cmd"])
+
     def test_queue_expires_without_offering_or_claiming_success(self):
         self.start()
         now = self.now + ota.QUEUE_SECONDS

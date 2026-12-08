@@ -7,6 +7,9 @@ INSTALL_SECONDS = 35 * 60
 OFFER_SECONDS = 8 * 60
 RETRY_DELAYS = (30, 60, 90, 120)
 MAX_OFFERS = 1 + len(RETRY_DELAYS)
+RECEIPT_GRACE = 120
+PROBE_INTERVAL = 30
+PROBE_MAX_GAP = 120
 SENT = "服务器已发送更新，尚未收到设备确认"
 ACCEPTED = "设备已接收更新，等待新版固件上线"
 ACTIVE = ("queued", "installing")
@@ -48,7 +51,7 @@ def reconcile(state, now, release, reported="", capable=None):
     attempt = state.get("_firmware_update")
     if not attempt:
         return False
-    late_boot = attempt["status"] == "failed" and attempt.get("timed_out") and attempt["offers"]
+    late_boot = attempt["status"] == "failed" and (attempt.get("timed_out") or attempt.get("unconfirmed")) and attempt["offers"]
     if (late_boot or attempt["status"] == "installing") and version(reported) == version(attempt["target"]):
         return finish(state, "succeeded", "设备已运行更新后的版本", now)
     if attempt["status"] not in ACTIVE:
@@ -123,10 +126,12 @@ def command(release, origin):
 
 def acknowledge(state, ident, now):
     attempt = state.get("_firmware_update") or {}
-    if attempt.get("status") != "installing" or ident != attempt["id"] or attempt.get("acknowledged"):
+    late = attempt.get("status") == "failed" and attempt.get("unconfirmed") and now < attempt["deadline"]
+    if (attempt.get("status") != "installing" and not late) or ident != attempt["id"] or attempt.get("acknowledged"):
         return False
     remove_command(state, ident)
-    attempt.update(acknowledged=True, updated_at=now)
+    attempt.pop("unconfirmed", None)
+    attempt.update(acknowledged=True, status="installing", updated_at=now)
     if now < attempt["deadline"]:
         attempt["deadline"] = attempt["started_at"] + INSTALL_SECONDS
     return True
@@ -155,6 +160,29 @@ def recover_old_delivery(state, now, release, origin, reported, capable):
     return True
 
 
+def observe_legacy_sync(state, now, reported, capable, revision):
+    """Only device requests can establish that the old main loop kept polling."""
+    attempt = state.get("_firmware_update") or {}
+    if (attempt.get("status") != "installing" or not capable or version(reported) != (0, 4, 1)
+            or version(attempt["source"]) != (0, 4, 1) or not attempt["offers"]
+            or attempt.get("acknowledged") or attempt.get("progress") is not None):
+        return False
+    exhausted = (attempt["offers"] >= attempt.get("offer_limit", MAX_OFFERS) or
+                 now >= attempt.get("offer_until", attempt["started_at"] + OFFER_SECONDS))
+    if not exhausted or now - attempt["last_offer"] < RECEIPT_GRACE or revision is None:
+        return False
+    if str(revision) != str(state["rev"]):
+        return attempt.pop("legacy_idle_since", None) is not None
+    first = attempt.get("legacy_idle_since")
+    if first is None or not 0 <= now-first <= PROBE_MAX_GAP:
+        attempt["legacy_idle_since"] = now
+        return True
+    if now-first < PROBE_INTERVAL:
+        return False
+    attempt["unconfirmed"] = True
+    return finish(state, "failed", "设备持续以旧版本同步，未确认接收更新。可手动重试", now)
+
+
 def ready(attempt, now):
     count = attempt["offers"]
     return not count or now >= attempt["last_offer"] + RETRY_DELAYS[min(count, len(RETRY_DELAYS)) - 1]
@@ -176,6 +204,7 @@ def offer(state, now):
     if not attempt["offers"]:
         attempt.update(status="installing", started_at=now, deadline=now+INSTALL_SECONDS,
                        message=SENT, updated_at=now)
+    attempt.pop("legacy_idle_since", None)
     attempt["offers"] += 1
     attempt["last_offer"] = now
 
@@ -183,9 +212,9 @@ def offer(state, now):
 def event(state, data, now):
     attempt = state.get("_firmware_update") or {}
     kind, ident = data.get("type"), data.get("cmd_id")
-    late_boot = (kind == "ota_ok" and attempt.get("status") == "failed" and attempt.get("timed_out")
-                 and attempt.get("offers"))
-    if attempt.get("status") != "installing" and not late_boot:
+    late_receipt = attempt.get("status") == "failed" and attempt.get("unconfirmed") and attempt.get("offers")
+    late_boot = kind == "ota_ok" and attempt.get("status") == "failed" and attempt.get("timed_out") and attempt.get("offers")
+    if attempt.get("status") != "installing" and not (late_receipt or late_boot):
         return False
     if ident is not None and ident != attempt["id"]:
         return False
@@ -202,14 +231,16 @@ def event(state, data, now):
         if not ident and not attempt["legacy_failure_safe"]:
             return False  # An untagged retry from an earlier attempt is ambiguous.
         code = int(failure[1])
+        attempt.pop("unconfirmed", None)
         attempt["error_code"] = code
         return finish(state, "failed", FAILURES.get(code, "设备报告更新失败"), now)
-    if ident and kind in ("ota_start", "ota_progress"):
+    if ident and kind in ("ota_start", "ota_progress") and now < attempt["deadline"]:
         value = 0 if kind == "ota_start" else data.get("progress")
         old = attempt.get("progress")
         if type(value) is int and 0 <= value <= 100 and (old is None or value > old):
             remove_command(state, attempt["id"])
-            attempt.update(progress=value, updated_at=now, message="设备正在下载和校验固件")
+            attempt.pop("unconfirmed", None)
+            attempt.update(status="installing", progress=value, updated_at=now, message="设备正在下载和校验固件")
             if now < attempt["deadline"]:
                 attempt["deadline"] = attempt["started_at"] + INSTALL_SECONDS
             return True
