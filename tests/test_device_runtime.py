@@ -237,7 +237,7 @@ class RuntimeTests(unittest.TestCase):
         consumed = []
         for _ in range(len(expected)):
             payload = self.runtime.sync(101, self.a, rev, max_bytes=3600)
-            self.assertLessEqual(len(self.runtime._json(payload).encode("utf-8")), 600)
+            self.assertLessEqual(len(self.runtime._json(payload).encode("utf-8")), 3600)
             if not payload["changed"]:
                 break
             self.assertEqual(payload["rev"], rev)

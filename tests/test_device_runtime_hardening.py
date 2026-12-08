@@ -61,6 +61,7 @@ class RuntimeHardeningTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid"), "POSIX symlink checks")
     def test_symlinked_wal_sidecar_fails_closed(self):
         sqlite3.connect(self.path).close()
+        os.chmod(self.path, 0o600)
         target = self.root / "outside"
         target.write_text("synthetic", encoding="utf-8")
         Path(str(self.path) + "-wal").symlink_to(target)
@@ -70,6 +71,7 @@ class RuntimeHardeningTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid"), "POSIX permission checks")
     def test_existing_insecure_shm_sidecar_fails_closed(self):
         sqlite3.connect(self.path).close()
+        os.chmod(self.path, 0o600)
         shm = Path(str(self.path) + "-shm")
         shm.write_bytes(b"synthetic")
         os.chmod(shm, 0o644)
@@ -79,6 +81,7 @@ class RuntimeHardeningTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid"), "POSIX hard-link checks")
     def test_hard_linked_database_fails_closed(self):
         sqlite3.connect(self.path).close()
+        os.chmod(self.path, 0o600)
         alias = self.root / "alias.sqlite3"
         os.link(self.path, alias)
         with self.assertRaises(PermissionError):
@@ -243,6 +246,15 @@ class RuntimeHardeningTests(unittest.TestCase):
             market = runtime.market(device, tokens[device])
             self.assertEqual(payload["agent"]["title"], expected)
             self.assertEqual([s["id"] for s in market["symbols"]], [expected * 3])
+
+    def test_state_serialized_size_limit_is_enforced(self):
+        runtime = DeviceRuntime(self.path)
+        runtime.provision(1, 101)
+        alarms = [{"id": i + 1, "time": "08:00", "days": [0, 1, 2, 3, 4, 5, 6],
+                   "enabled": True, "label": "W" * 48, "last_fire": "2026-12-08"}
+                  for i in range(16)]
+        with self.assertRaises(ValueError):
+            runtime.update_state(1, 101, {"alarms": alarms})
 
     def test_state_and_market_revisions_remain_independent(self):
         runtime = DeviceRuntime(self.path)
