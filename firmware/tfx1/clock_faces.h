@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <initializer_list>
 #include "font/clock_numerals.h"
 
 namespace clock_faces {
@@ -55,22 +56,26 @@ class Painter {
   void flip() {
     constexpr Color bg=0x111315, upper=0x2a2d30, lower=0x222528, ink=0xf4efe5;
     c.fill(bg);
-    c.text(v.city,13,26,156,Align::Left,0xa4acaa,bg);
+    c.text(v.city,15,26,156,Align::Left,0xc8c9bd,bg);
     c.text(ampm,226,26,44,Align::Right,0xa4acaa,bg);
     for (int i=0;i<2;++i) {
       int x=i?124:10;
-      c.round(x,48,106,112,11,lower);
-      c.round(x,48,106,68,11,upper);
+      c.round(x,50,106,114,13,0x080a0c);
+      c.round(x,47,106,113,12,0x474a4b);
+      c.round(x,49,106,111,11,lower);
+      c.round(x+1,48,104,67,10,upper);
       c.rect(x,95,106,9,upper);
       c.rect(x,104,106,12,lower);
       char pair[3]={time[i*3],time[i*3+1],0};
       number(pair,clock_numerals::flip,x+53,66,ink);
       c.rect(x,104,106,2,bg);
       c.rect(x+3,106,100,1,0x373a3c);
-      c.round(x,100,3,9,1,0x141619);
-      c.round(x+103,100,3,9,1,0x141619);
+      for (int hinge : {x+1,x+101}) {
+        c.round(hinge,100,4,10,2,0x101214);
+        c.rect(hinge+1,101,2,6,0x59605e);
+      }
     }
-    c.text(v.date,120,188,208,Align::Center,0xbfc2bd,bg);
+    c.text(v.date,120,187,208,Align::Center,0xc7c8c0,bg);
   }
 
   void hand(float turns,float from,float to,float weight,Color color) {
@@ -82,13 +87,16 @@ class Painter {
     constexpr Color bg=0x131b1b, ink=0xf1eadb, orange=0xf18b59;
     c.fill(bg);
     c.arc(120,110,101,1,360,0x33403c,bg);
+    c.arc(120,110,82,1,360,0x26302e,bg);
     for (int i=0;i<60;++i) {
       bool major=i%5==0;
-      hand(i/60.f,major?85:92,97,major?3:1.4f,major?0xd2cebb:0x65726c);
+      hand(i/60.f,major?85:93,97,major?3:1.25f,major?0xd2cebb:0x738079);
+      if (major) hand(i/60.f,90,95,1.4f,0xf7f0dc);
     }
     number("12",clock_numerals::analog,120,32,ink);
     number("9",clock_numerals::analog,51,101,ink);
     number("6",clock_numerals::analog,120,171,ink);
+    c.round(171,99,30,22,5,0x56625b);
     c.round(172,100,28,20,4,0x303b34);
     char day[4]="--";
     if (v.valid) snprintf(day,sizeof day,"%02d",v.day);
@@ -97,6 +105,7 @@ class Painter {
     if (!v.valid) return;
     float min=(v.minute+v.second/60.f)/60.f;
     hand(((v.hour24%12)+min)/12.f,-6,50,7,ink);
+    hand(((v.hour24%12)+min)/12.f,14,44,2.1f,0x899f91);
     hand(min,-9,77,4,ink);
     hand(v.second/60.f,-17,86,1.8f,orange);
     c.dot(120,110,4.5f,orange);
@@ -109,6 +118,8 @@ class Painter {
     const float minute=(v.minute+v.second/60.f)/60.f;
     const float progress[]={((v.hour24%12)+minute)/12.f,minute,v.second/60.f};
     c.fill(bg);
+    for (int tick=0; tick<12; ++tick)
+      hand(tick/12.f,103,106,tick%3==0?1.8f:1.1f,tick%3==0?0x61716d:0x344340);
     for (int i=0;i<3;++i) {
       int r=96-i*16;
       c.arc(120,110,r,9,360,track,bg);
@@ -116,6 +127,8 @@ class Painter {
         int sweep=(int)lroundf(progress[i]*360);
         if (sweep>0) c.arc(120,110,r,9,sweep,ink[i],bg);
         else c.dot(120,110-r,4,ink[i]);
+        float end=sweep*pi/180.f;
+        c.dot(120+r*sinf(end),110-r*cosf(end),1.5f,0xe6ece1);
       }
     }
     c.text(ampm,120,70,42,Align::Center,0x9caca9,bg);
@@ -128,12 +141,14 @@ class Painter {
   void minimal() {
     constexpr Color bg=0xeee9de, ink=0x282c2a;
     c.fill(bg);
-    c.text(ampm,120,45,52,Align::Center,0x697167,bg);
+    c.text(v.city,16,37,159,Align::Left,0x505b53,bg);
+    c.text(ampm,225,37,43,Align::Right,0x505b53,bg);
+    c.rect(16,52,208,1,0xcac8b9);
     number(time,clock_numerals::minimal,120,69,ink);
-    c.text(v.date,120,171,208,Align::Center,0x586156,bg);
+    c.text(v.date,120,165,208,Align::Center,0x535e55,bg);
     for (int i=0;i<30;++i) {
       float x=32+i*(176.f/29); bool live=v.valid && i==v.second/2;
-      c.line(x,198,x,198+(live?6:3),live?2:1.2f,live?ink:0xbdbdb0);
+      c.line(x,200-(live?7:(i%5==0?5:2)),x,200,live?2.4f:1.2f,live?0x3f6653:0xb1b5a5);
     }
   }
 
@@ -144,8 +159,12 @@ class Painter {
     c.text(v.date,14,27,176,Align::Left,0xb2beb7,bg);
     c.text(ampm,225,27,44,Align::Right,0xb2beb7,bg);
     number(time,clock_numerals::modular,120,48,0xf3f0e9);
-    c.round(12,133,104,78,10,tileA);
-    c.round(124,133,104,78,10,tileB);
+    c.round(12,133,104,78,13,0x39484a);
+    c.round(13,134,102,76,12,tileA);
+    c.round(124,133,104,78,13,0x394940);
+    c.round(125,134,102,76,12,tileB);
+    c.line(24,164,103,164,1.0f,0x38494b);
+    c.line(136,164,215,164,1.0f,0x394a3e);
     c.arc(27,151,3,1,360,cool,tileA);
     for (int i=0;i<8;++i) {
       float a=i*pi/4, sx=sinf(a), sy=cosf(a);
@@ -197,8 +216,9 @@ class Painter {
     for (int i=0;i<60;++i) {
       float x,y; perimeter(i,x,y);
       bool live=v.valid && i==v.second;
-      c.dot(x,y,live?3.4f:(i%5==0?2.1f:1.45f),
-            live?ink:(v.valid && i<v.second?0x9d6939:0x513a28));
+      if (live) c.dot(x,y,5.1f,0x674224);
+      c.dot(x,y,live?3.1f:(i%5==0?2.1f:1.25f),
+            live?0xffdc9d:(v.valid && i<v.second?0xb17b44:0x644931));
     }
     c.text(ampm,120,49,42,Align::Center,0xb89b78,bg);
     number(time,clock_numerals::pixel,120,68,ink);

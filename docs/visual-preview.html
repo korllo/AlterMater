@@ -19,15 +19,45 @@ h2{font-size:17px;font-weight:620;margin:0 0 14px}.faces{display:grid;grid-templ
 .play{background:#26392e;color:#fff;border:0;border-radius:8px;padding:9px 15px}.note{color:#57614f;line-height:1.7;font-size:13px;margin:12px 0}.sl{accent-color:#4b6955;width:min(180px,50vw)}
 @media(max-width:760px){header{height:56px}.layout{grid-template-columns:1fr;gap:10px}.stage{min-height:290px}main{max-width:550px;padding:20px 16px}.faces{grid-template-columns:repeat(3,1fr)}.tile canvas{width:64px}h1{margin-bottom:12px}.meta{margin:8px 1px 13px}}
 </style>
+<style>
+.exports{margin-top:36px;border-top:1px solid #d9dcd1;padding-top:24px}
+.exports h3{margin:20px 0 10px;font-size:15px}
+.exports a{color:#344e3f;text-underline-offset:3px}
+.frames{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(148px,100%),1fr));gap:16px;margin:0}
+.frames figure{margin:0}.frames img{display:block;width:min(100%,240px);height:auto;border-radius:5px;background:#101716}
+.frames figcaption{font-size:13px;margin-top:6px}
+</style>
 <header><div class="brand"><i class="mark" aria-hidden="true"></i>TF-X1</div><nav aria-label="预览内容"><button id="faceTab" aria-pressed="true">表盘</button><button id="alertTab" aria-pressed="false">预警动效</button></nav></header>
 <main><h1 id="title">桌面表盘</h1><div class="layout"><div><div class="stage"><div class="device"><canvas id="screen" width="240" height="240" aria-label="当前小屏画面"></canvas></div></div><div class="meta"><strong id="caption">仪表</strong><span class="mono">240 × 240</span></div></div>
 <section id="facePanel"><h2>表盘库</h2><div class="faces" id="faces"></div><div class="controls"><label>时间制 <select id="format"><option value="24h">24 小时</option><option value="12h">12 小时</option></select></label></div></section>
 <section id="alertPanel" hidden><h2>预警示例</h2><div id="hazards" class="choices"></div><p class="note">本机模拟播报画面。示例播放完毕后返回所选表盘。</p>
 <div class="controls"><button id="play" class="play">播放动效</button><button id="restart" class="small">从头播放</button><label><input id="asPreview" type="checkbox" checked> 显示试听标识</label></div>
 <div class="controls"><label for="seek">播放进度</label><input id="seek" class="sl" type="range" min="0" max="12000" step="100" value="0"><output id="elapsed">0 / 12 秒</output></div></section>
-</div></main><script src="../backend/web/assets/preview.js"></script>
+</div>
+<section class="exports" aria-labelledby="framesTitle">
+<h2 id="framesTitle">固件原寸画面</h2>
+<p class="note">使用示例数据绘制。点图可查看 240 × 240 原图。 <a href="screen-ui/overview.png">查看六款表盘与六个桌面页面总览</a></p>
+<div id="frameGroups"></div>
+<p><a href="screen-ui/alert-flood.gif">播放洪水预警循环动图</a></p>
+</section></main><script src="../backend/web/assets/preview.js"></script>
 <script>
 const get=id=>document.getElementById(id);
+for(const [heading,frames] of [
+ ["日常页面",[["weather","天气"],["calendar","日历"],["market","行情"],["timer","专注与计时"],["todo","待办"],["agent","助手"]]],
+ ["灾害预警",[["alert-flood","洪水"],["alert-wind","大风"],["alert-general","通用预警"]]],
+ ["提醒与设备状态",[["alarm","闹钟提醒"],["wifi-boot","正在连接 Wi-Fi"],["wifi-setup","手机配网"],["ota","固件升级"]]]
+]){
+ const title=document.createElement("h3");title.textContent=heading;
+ const grid=document.createElement("div");grid.className="frames";
+ for(const [file,name] of frames){
+  const figure=document.createElement("figure"),caption=document.createElement("figcaption");
+  const link=document.createElement("a"),img=document.createElement("img");
+  link.href="screen-ui/"+file+".png";img.src=link.href;img.width=img.height=240;img.loading="lazy";
+  img.alt=name+"的固件画面";caption.textContent=name;
+  link.append(img);figure.append(link,caption);grid.append(figure);
+ }
+ get("frameGroups").append(title,grid);
+}
 const cards={flip:"翻页",analog:"仪表",rings:"轨道",minimal:"极简",modular:"模块",pixel:"琥珀"};
 const cases=[
  {name:"洪水",event:"Flood Warning",severity:"Severe",area:"Jackson, AR; Woodruff, AR",ends:"2026-12-10T08:00:00-06:00"},

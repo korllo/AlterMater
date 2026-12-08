@@ -3,7 +3,7 @@
  */
 (function (global) {
   const C = {
-    bg: "#0b0f14", card: "#141b24", cardEdge: "#232c38", seam: "#080b0f",
+    bg: "#080c08", card: "#141b24", cardEdge: "#232c38", seam: "#080b0f",
     txt: "#e6edf3", dim: "#8b949e", faint: "#4d5763", track: "#1b232e",
     acc: "#39d0a8", blue: "#58a6ff", purple: "#a371f7", cyan: "#39c5cf",
     amber: "#e3b341", green: "#39d0a8", red: "#f85149", orange: "#db6d28",
@@ -15,8 +15,6 @@
     done: C.green, error: C.red, confirm: C.orange, off: C.off,
   };
 
-  const SEG = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];
-
   function rr(ctx, x, y, w, h, r) {
     ctx.beginPath();
     ctx.moveTo(x + r, y);
@@ -27,57 +25,11 @@
     ctx.closePath();
   }
 
-  function segDigit(ctx, x, y, w, h, m, color, thin) {
-    const t = thin ? Math.max(3, Math.round(h / 10)) : Math.max(3, Math.round(h / 8));
-    const hh = Math.round(h / 2);
-    ctx.fillStyle = color;
-    if (m & 0x01) ctx.fillRect(x + t, y, w - 2 * t, t);
-    if (m & 0x02) ctx.fillRect(x + w - t, y + t, t, hh - t);
-    if (m & 0x04) ctx.fillRect(x + w - t, y + hh, t, hh - t);
-    if (m & 0x08) ctx.fillRect(x + t, y + h - t, w - 2 * t, t);
-    if (m & 0x10) ctx.fillRect(x, y + hh, t, hh - t);
-    if (m & 0x20) ctx.fillRect(x, y + t, t, hh - t);
-    if (m & 0x40) ctx.fillRect(x + t, y + hh - Math.floor(t / 2), w - 2 * t, t);
-  }
-
-  function bigTime(ctx, str, cx, y, h, color, thin) {
-    const w = Math.round(h * 0.5);
-    const gap = Math.max(2, Math.round(w / 3));
-    const colon = Math.max(5, Math.round(w / 2.2));
-    let total = 0;
-    for (const ch of str) total += ch === ":" ? colon : w + gap;
-    total -= gap;
-    let x = Math.round(cx - total / 2);
-    for (const ch of str) {
-      if (ch === ":") {
-        const r = Math.max(2, Math.round(h / 16));
-        ctx.fillStyle = color;
-        ctx.beginPath(); ctx.arc(x + colon / 2, y + h / 3, r, 0, 7); ctx.fill();
-        ctx.beginPath(); ctx.arc(x + colon / 2, y + (h * 2) / 3, r, 0, 7); ctx.fill();
-        x += colon;
-      } else if (ch >= "0" && ch <= "9") {
-        segDigit(ctx, x, y, w, h, SEG[+ch], color, thin);
-        x += w + gap;
-      } else {
-        x += w + gap;
-      }
-    }
-    return total;
-  }
-
-  function text(ctx, str, x, y, size, color, align, weight) {
-    ctx.font = (weight || 400) + " " + size + "px -apple-system,'Segoe UI','Microsoft YaHei',sans-serif";
-    ctx.fillStyle = color;
-    ctx.textAlign = align || "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(str, x, y);
-  }
-
   function ellipsis(ctx, str, maxW) {
     if (ctx.measureText(str).width <= maxW) return str;
-    let s = str;
-    while (s.length > 1 && ctx.measureText(s + "…").width > maxW) s = s.slice(0, -1);
-    return s + "…";
+    const chars=Array.from(str), suffix="…";
+    while (chars.length && ctx.measureText(chars.join("")+suffix).width>maxW) chars.pop();
+    return ctx.measureText(suffix).width<=maxW ? chars.join("")+suffix : "";
   }
 
   function topBar(ctx, st, t) {
@@ -202,8 +154,10 @@
     const p = clockParts(st);
     [p.hh, p.mm].forEach((pair, i) => {
       const x = 10 + i * 114;
+      panel(ctx,x,50,106,114,13,"#080A0C");
+      panel(ctx,x,47,106,113,12,"#474A4B");
       ctx.save();
-      rr(ctx, x, 48, 106, 112, 8);
+      rr(ctx, x, 48, 106, 112, 11);
       ctx.clip();
       ctx.fillStyle = "#2A2D30";
       ctx.fillRect(x, 48, 106, 112);
@@ -211,7 +165,11 @@
       ctx.fillRect(x, 104, 106, 56);
       digits(ctx, pair, x + 53, 66, "flip", "#F4EFE5");
       line(ctx, x, 104, x + 106, 104, "#161819", 2);
-      line(ctx, x + 2, 49, x + 104, 49, "#414346");
+      line(ctx,x+3,106,x+103,106,"#373A3C");
+      for (const hx of [x+1,x+101]) {
+        panel(ctx,hx,100,4,10,2,"#101214");
+        ctx.fillStyle="#59605E"; ctx.fillRect(hx+1,101,2,6);
+      }
       ctx.restore();
     });
     label(ctx, st.location?.city || st.city || "", 14, 31, 12, "#B9BBB7", "left", 550, 158);
@@ -230,20 +188,25 @@
     ctx.strokeStyle = "#364342";
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(cx, cy, 100, 0, TAU); ctx.stroke();
+    ctx.strokeStyle="#26302E";
+    ctx.beginPath(); ctx.arc(cx,cy,82,0,TAU); ctx.stroke();
     for (let i = 0; i < 60; i++) {
       const major = i % 5 === 0;
       radial(ctx, cx, cy, TAU * i / 60, major ? 85 : 92, 97,
         major ? "#C4CCC2" : "#63716C", major ? 2.7 : 1);
+      if (major) radial(ctx,cx,cy,TAU*i/60,90,95,"#F7F0DC",1.4);
     }
     for (const [n, a] of [[12, 0], [6, Math.PI], [9, 1.5 * Math.PI]]) {
       digits(ctx, String(n), cx + 70 * Math.sin(a), cy - 70 * Math.cos(a) - 9, "analog", "#EDEEE4");
     }
-    panel(ctx, 172, 100, 28, 20, 3, "#293532");
+    panel(ctx,171,99,30,22,5,"#56625B");
+    panel(ctx,172,100,28,20,4,"#303B34");
     label(ctx, p.loc.day || "—", 186, 110, 12, "#F4EEE1", "center", 600);
     if (p.suffix) label(ctx, p.suffix, cx, 142, 10, "#A6B1AA", "center");
     if (p.valid) {
       const minutes = p.loc.minute + p.second / 60;
       radial(ctx, cx, cy, TAU * ((p.loc.hour % 12) + minutes / 60) / 12, -6, 50, "#F3EBDB", 7);
+      radial(ctx,cx,cy,TAU*((p.loc.hour%12)+minutes/60)/12,14,44,"#899F91",2.1);
       radial(ctx, cx, cy, TAU * minutes / 60, -8, 77, "#F3EBDB", 4);
       radial(ctx, cx, cy, TAU * p.second / 60, -17, 86, "#F18B59", 1.7);
     }
@@ -256,6 +219,7 @@
     const m = p.valid ? p.loc.minute + p.second / 60 : 0;
     const h = p.valid ? (p.loc.hour % 12) + m / 60 : 0;
     const rings = [[96,h / 12,"#54CFAB"],[80,m / 60,"#91CFE4"],[64,p.second / 60,"#F3A46D"]];
+    for(let i=0;i<12;i++) radial(ctx,cx,cy,TAU*i/12,103,106,i%3===0?"#61716D":"#344340",i%3===0?1.8:1.1);
     for (const [r, fraction, col] of rings) {
       ctx.lineCap = "round";
       ctx.lineWidth = 9;
@@ -265,20 +229,28 @@
         ctx.strokeStyle = col;
         ctx.beginPath(); ctx.arc(cx, cy, r, -TAU / 4, TAU * (fraction - 0.25)); ctx.stroke();
       }
+      if (p.valid) {
+        const a=TAU*fraction, x=cx+r*Math.sin(a), y=cy-r*Math.cos(a);
+        if (!fraction) dot(ctx,x,y,4,col);
+        dot(ctx,x,y,1.5,"#E6ECE1");
+      }
     }
     digits(ctx, p.time, cx, 86, "rings", "#F2F4EA");
     const date = p.loc.month && p.loc.day ? two(p.loc.month) + "/" + two(p.loc.day) : "—";
-    label(ctx, [date, p.suffix].filter(Boolean).join("  "), cx, 140, 11, "#A3B6B9", "center");
+    label(ctx,date,cx,140,11,"#A3B6B9","center");
+    if (p.suffix) label(ctx,p.suffix,cx,70,11,"#9CACA9","center");
   }
 
   function faceMinimal(ctx, st, t) {
     const p = clockParts(st);
     digits(ctx, p.time, 120, 69, "minimal", "#282C2A");
-    if (p.suffix) label(ctx, p.suffix, 215, 49, 11, "#696D65", "right", 600);
-    label(ctx, dateStr(st, t), 120, 171, 14, "#565C53", "center");
+    label(ctx,st.location?.city || st.city || "",16,37,13,"#505B53","left",550,159);
+    if (p.suffix) label(ctx,p.suffix,225,37,11,"#505B53","right",600);
+    line(ctx,16,52,224,52,"#CAC8B9");
+    label(ctx,dateStr(st,t),120,165,14,"#535E55","center");
     for (let i = 0; i < 30; i++) {
       const x = 32 + i * 176 / 29, active = p.valid && i === Math.floor(p.second / 2);
-      line(ctx, x, 198 - (active ? 4 : 2), x, 201, active ? "#282C2A" : "#C5C4B8", active ? 2 : 1);
+      line(ctx,x,200-(active?7:i%5===0?5:2),x,200,active?"#3F6653":"#B1B5A5",active?2.4:1.2);
     }
   }
 
@@ -334,7 +306,9 @@
     }
     tiles.forEach((tile, i) => {
       const x = 12 + 112 * i;
-      panel(ctx, x, 133, 104, 78, 10, tile.bg);
+      panel(ctx,x,133,104,78,13,i?"#394940":"#39484A");
+      panel(ctx,x+1,134,102,76,12,tile.bg);
+      line(ctx,x+12,164,x+91,164,i?"#394A3E":"#38494B");
       miniIcon(ctx, tile.icon, x + 16, 149, tile.ink);
       label(ctx, tile.title, x + (tile.wideTitle ? 23 : 29), 150, 10, tile.ink, "left", 650, tile.wideTitle ? 79 : 68);
       const val = String(tile.value), degree = val.endsWith("°");
@@ -373,337 +347,264 @@
     const p = clockParts(st);
     amberDots.forEach(([x,y], i) => {
       const active = p.valid && i === p.second;
-      dot(ctx, x, y, active ? 3 : i % 5 === 0 ? 2.2 : 1.5,
-        active ? "#FFC275" : p.valid && i < p.second ? "#9D6939" : "#513A28");
+      if (active) dot(ctx,x,y,5.1,"#674224");
+      dot(ctx,x,y,active?3.1:i%5===0?2.1:1.25,active?"#FFDC9D":p.valid&&i<p.second?"#B17B44":"#644931");
     });
     digits(ctx, p.time, 120, 68, "pixel", "#FFC275");
-    label(ctx, [dateStr(st, t), p.suffix].filter(Boolean).join("   "), 120, 165, 13, "#C3AA8A", "center");
+    if (p.suffix) label(ctx,p.suffix,120,49,11,"#B89B78","center");
+    label(ctx,dateStr(st,t),120,165,13,"#B89B78","center");
   }
 
-  function pageAgent(ctx, st, t) {
-    const agent = st.agent || {};
-    const s = agent.state || "idle";
-    const col = STATE_COLOR[s] || C.blue;
-    const cx = 120, cy = 82, r = 30;
-
-    ctx.strokeStyle = col; ctx.lineWidth = 1.6;
-    if (s === "done") {
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx - 14, cy); ctx.lineTo(cx - 4, cy + 11);
-      ctx.lineTo(cx + 15, cy - 12); ctx.stroke();
-    } else if (s === "error") {
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx - 12, cy - 12); ctx.lineTo(cx + 12, cy + 12);
-      ctx.moveTo(cx + 12, cy - 12); ctx.lineTo(cx - 12, cy + 12); ctx.stroke();
-    } else if (s === "confirm") {
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
-      ctx.fillStyle = col; ctx.fillRect(cx - 2, cy - 14, 4, 20);
-      ctx.beginPath(); ctx.arc(cx, cy + 13, 3, 0, 7); ctx.fill();
-    } else if (s === "thinking") {
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
-      for (let i = 0; i < 3; i++) {
-        ctx.beginPath(); ctx.arc(cx - 12 + i * 12, cy, 3.2, 0, 7); ctx.fillStyle = col; ctx.fill();
+  const desk = {
+    panel:"#19272C", ink:"#F2EBDC", muted:"#ABBAB7", edge:"#3C5154",
+    mint:"#75D8BC", amber:"#F2B77E", blue:"#92C9E6", rose:"#F29B90"
+  };
+  function localeEn(st,t) { return (t.locale || st.locale || "").startsWith("en"); }
+  function deskLabel(ctx,value,x,y,w,color=desk.ink,align="left") {
+    label(ctx,value,x,y,16,color,align,400,w);
+  }
+  function deskHeader(ctx,title,right,color) {
+    panel(ctx,13,14,4,15,2,color);
+    deskLabel(ctx,title,24,22,124);
+    deskLabel(ctx,right,226,22,79,desk.muted,"right");
+  }
+  function deskLine(ctx,x,y,ex,ey,width,color) {
+    ctx.save(); ctx.lineCap="round"; line(ctx,x,y,ex,ey,color,width); ctx.restore();
+  }
+  function figureWidth(value,style) {
+    const [w]=CLOCK_STYLES[style];
+    return [...value].reduce((n,ch)=>n+(ch===":"||ch==="-" ? Math.floor(w/3) : w)+2,-2);
+  }
+  function deskFigure(ctx,value,style,x,y,color) {
+    const [w,h,stroke]=CLOCK_STYLES[style];
+    for(const ch of value) {
+      let width=w;
+      if(ch===":" || ch==="-") {
+        width=Math.floor(w/3);
+        if(ch==="-") deskLine(ctx,x,y+h/2,x+width-1,y+h/2,Math.max(2,Math.floor(h/15)),color);
+        else for(const pos of [1/3,2/3]) dot(ctx,x+width/2,y+h*pos,Math.max(1,Math.floor(h/20)),color);
+      } else {
+        ctx.save(); ctx.translate(x,y); ctx.scale(w/40,h/64);
+        ctx.lineCap=ctx.lineJoin="round"; ctx.lineWidth=stroke; ctx.strokeStyle=color;
+        ctx.stroke(CLOCK_PATHS[Number(ch)]); ctx.restore();
       }
-    } else if (s === "running" || s === "writing") {
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
-      ctx.fillStyle = col;
-      for (let a = 0; a < 270; a += 12) {
-        const rad = (a * Math.PI) / 180;
-        ctx.beginPath();
-        ctx.arc(cx + Math.cos(rad) * (r - 4), cy + Math.sin(rad) * (r - 4), 2, 0, 7);
-        ctx.fill();
-      }
-    } else if (s === "off") {
-      ctx.beginPath(); ctx.moveTo(cx - 15, cy); ctx.lineTo(cx + 15, cy); ctx.stroke();
-    } else {
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
+      x+=width+2;
     }
-
-    text(ctx, (t.states && t.states[s]) || s, 120, 136, 20, col, "center", 500);
-
-    ctx.font = "18px -apple-system,'Segoe UI','Microsoft YaHei',sans-serif";
-    const title = agent.title || (t.labels && t.labels.waiting_task) || "";
-    text(ctx, ellipsis(ctx, title, 208), 120, 168, 18, C.txt, "center", 500);
-    ctx.font = "14px -apple-system,'Segoe UI','Microsoft YaHei',sans-serif";
-    if (agent.detail) text(ctx, ellipsis(ctx, agent.detail, 208), 120, 194, 14, C.dim, "center");
   }
 
-  function pageCalendar(ctx, st, t) {
-    const cal = st.calendar || { year: 0, month: 0, today: 1, rows: [] };
-    const isEn = t.locale === "en-US";
-    const monName = (t.months || [])[cal.month - 1] || String(cal.month);
+  function pageAgent(ctx,st,t) {
+    const en=localeEn(st,t), a=st.agent||{}, s=a.state||"idle", x=119,y=77;
+    const col=({done:desk.mint,writing:desk.mint,error:desk.rose,confirm:desk.amber,
+      running:desk.amber,thinking:"#C2A6E9",off:desk.muted})[s]||desk.blue;
+    deskHeader(ctx,en?"Assistant":"助手","",col);
+    panel(ctx,12,40,216,110,15,desk.panel);
+    dot(ctx,x,y,34,desk.edge);dot(ctx,x,y,32,desk.panel);
+    const stroke=(x1,y1,x2,y2,w)=>deskLine(ctx,x+x1,y+y1,x+x2,y+y2,w,col);
+    if(s==="done"){stroke(-12,0,-4,8,4);stroke(-4,8,14,-10,4);}
+    else if(s==="error"){stroke(-9,-9,9,9,4);stroke(9,-9,-9,9,4);}
+    else if(s==="confirm"){stroke(0,-12,0,2,4);dot(ctx,x,y+11,2,col);}
+    else if(s==="thinking") for(const dx of [-10,0,10]) dot(ctx,x+dx,y,3,col);
+    else if(s==="writing"){stroke(-11,10,7,-9,5);stroke(-12,13,12,13,2);}
+    else if(s==="running"){stroke(-14,4,-8,4,3);stroke(-8,4,-4,-9,3);stroke(-4,-9,2,11,3);stroke(2,11,7,-2,3);stroke(7,-2,15,-2,3);}
+    else if(s==="off") stroke(-11,0,11,0,3);
+    else {dot(ctx,x,y,13,col);dot(ctx,x+5,y-5,12,desk.panel);}
+    deskLabel(ctx,t.states?.[s]||s,120,128,190,col,"center");
+    deskLabel(ctx,a.title||t.labels?.waiting_task||(en?"Waiting for task":"等待任务"),16,174,208);
+    deskLabel(ctx,a.detail||"",16,202,208,desk.muted);
+  }
 
-    text(ctx, isEn ? (monName + " " + cal.year) : (cal.year + "年" + monName),
-         18, 24, 17, C.txt, "left", 600);
-
-    const wdIdx0 = (st.local && st.local.weekday) || 0;
-    const wdName0 = (t.weekdays_full || [])[wdIdx0] || "";
-    if (wdName0) text(ctx, wdName0, 224, 24, 11, C.faint, "right");
-
-    ctx.strokeStyle = "#1e2733"; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(18, 40.5); ctx.lineTo(222, 40.5); ctx.stroke();
-
-    const desktop = !!st.device?.reminders;
-    const x0 = 20, cw = 29, y0 = desktop ? 56 : 68, ch = desktop ? 19 : 23;
-    const wds = t.weekdays || ["M", "T", "W", "T", "F", "S", "S"];
-    for (let c = 0; c < 7; c++) {
-      text(ctx, wds[c], x0 + c * cw + cw / 2, desktop ? 48 : 56, 10, "#39424f", "center", 500);
-    }
-
-    (cal.rows || []).forEach((row, r) => {
-      for (let c = 0; c < 7; c++) {
-        const d = row[c];
-        if (!d) continue;
-        const cx = x0 + c * cw + cw / 2;
-        const cy = y0 + r * ch + ch / 2;
-        let dcol = (c >= 5) ? "#5c6673" : C.txt;
-        if (d === cal.today) {
-          ctx.fillStyle = C.acc;
-          ctx.beginPath(); ctx.arc(cx, cy, 10, 0, 7); ctx.fill();
-          dcol = "#04150f";
+  function pageCalendar(ctx,st,t) {
+    const en=localeEn(st,t), cal=st.calendar||{}, ready=st.server_time>1600000000;
+    if(ready && cal.month) {
+      const month=t.months?.[cal.month-1]||cal.month;
+      deskHeader(ctx,en?month+" "+cal.year:cal.year+"年"+cal.month+"月",t.weekdays_full?.[st.local?.weekday]||"",desk.mint);
+      const days=t.weekdays||(en?["M","T","W","T","F","S","S"]:["一","二","三","四","五","六","日"]);
+      days.slice(0,7).forEach((day,c)=>deskLabel(ctx,day,27+c*31,47,29,c>=5?desk.amber:desk.muted,"center"));
+      line(ctx,15,59,225,59,desk.edge);
+      (cal.rows||[]).slice(0,6).forEach((row,r)=>row.slice(0,7).forEach((d,c)=>{
+        if(!d) return;
+        const rowStep=cal.rows.length>=6?17:cal.rows.length===5?21:25;
+        const x=27+c*31,y=71+r*rowStep,selected=d===cal.today,num=String(d);
+        if(selected) panel(ctx,x-13,y-8,26,17,7,desk.mint);
+        const color=selected?C.bg:c>=5?desk.amber:desk.ink;
+        let xx=x-(num.length*9+(num.length-1)*2)/2;
+        for(const digit of num) {
+          ctx.save();ctx.translate(xx,y-6);ctx.scale(9/40,13/64);ctx.strokeStyle=color;
+          ctx.lineCap=ctx.lineJoin="round";ctx.lineWidth=CLOCK_STYLES.analog[2];
+          ctx.stroke(CLOCK_PATHS[Number(digit)]);ctx.restore();xx+=11;
         }
-        text(ctx, String(d), cx, cy, 13, dcol, "center", d === cal.today ? 600 : 400);
-      }
+      }));
+    } else {
+      deskHeader(ctx,en?"Calendar":"日历","",desk.mint);deskLine(ctx,102,97,138,97,3,desk.muted);
+    }
+    panel(ctx,12,169,216,47,10,desk.panel);
+    const next=st.next_reminder, quiet=!!st.quiet_active;
+    if(!ready || !next) {
+      deskLabel(ctx,en?"Up next":"下一项",22,181,80,desk.mint);
+      if(quiet) deskLabel(ctx,en?"Quiet":"免打扰",217,181,74,desk.amber,"right");
+      deskLabel(ctx,!ready?(en?"Waiting for clock":"等待校时"):(en?"No reminders":"暂无提醒"),22,202,195);
+      return;
+    }
+    const m=Math.max(0,Math.ceil((next.due-st.server_time)/60)),h=Math.floor(m/60);
+    const relative=m>=1440 ? (en?"in "+Math.floor(h/24)+"d "+h%24+"h":Math.floor(h/24)+"天"+h%24+"小时后"):
+      m>=60 ? (en?"in "+h+"h "+m%60+"m":h+"小时"+m%60+"分后"):(en?"in "+m+"m":m+"分钟后");
+    deskLabel(ctx,reminderTime(st,next.due),22,181,66,desk.mint);
+    deskLabel(ctx,relative,218,181,129,desk.muted,"right");
+    const kind=(en?{focus:"Focus",timer:"Timer",alarm:"Alarm"}:{focus:"专注",timer:"倒计时",alarm:"闹钟"})[next.kind]||"";
+    deskLabel(ctx,st.quiet?.hide_labels===false && next.kind!=="focus" && next.label?next.label:kind,22,202,quiet?126:196);
+    if(quiet) deskLabel(ctx,en?"Quiet":"免打扰",218,202,65,desk.amber,"right");
+  }
+
+  function weatherScene(ctx,text) {
+    const s=String(text||"").toLowerCase(),x=177,y=76;
+    const sky=/雷|storm|thunder|hail|冰雹/.test(s)?"storm":/雪|snow/.test(s)?"snow":
+      /雨|rain|drizzle|shower/.test(s)?"wet":/雾|霾|fog|haze|mist/.test(s)?"fog":
+      /多云|partly|间晴|mostly sunny/.test(s)?"partial":/阴|云|cloud|overcast/.test(s)?"cloud":
+      /晴|clear|sunny/.test(s)?"clear":"unknown";
+    if(sky==="unknown"){deskLine(ctx,x-13,y+8,x+13,y+8,3,desk.muted);return;}
+    if(sky==="clear"||sky==="partial") {
+      const sx=x+(sky==="clear"?0:10),sy=y-(sky==="clear"?0:5);
+      for(let i=0;i<8;++i){const a=i*Math.PI/4;
+        deskLine(ctx,sx+18*Math.cos(a),sy+18*Math.sin(a),sx+23*Math.cos(a),sy+23*Math.sin(a),2,desk.amber);}
+      dot(ctx,sx,sy,13,desk.amber); if(sky==="clear")return;
+    }
+    if(sky==="fog"){for(let i=0;i<4;++i)deskLine(ctx,x-21+(i%2)*7,y-8+i*8,x+16+(i%2)*7,y-8+i*8,3,desk.muted);return;}
+    const cloud=sky==="storm"?"#B8B1D1":"#C1D7DC";
+    dot(ctx,x-15,y+6,10,cloud);dot(ctx,x-3,y,15,cloud);dot(ctx,x+12,y+4,10,cloud);panel(ctx,x-22,y+7,46,10,5,cloud);
+    if(sky==="wet" || sky==="snow") for(let i=0;i<3;++i) {
+      const dx=x-13+i*12;
+      if(sky==="wet")deskLine(ctx,dx,y+23,dx-3,y+29,2,desk.blue);else dot(ctx,dx,y+24+i%2*4,2,desk.ink);
+    }
+    if(sky==="storm"){deskLine(ctx,x+3,y+17,x-4,y+27,3,desk.amber);deskLine(ctx,x-4,y+27,x+3,y+26,2,desk.amber);deskLine(ctx,x+3,y+26,x-3,y+34,3,desk.amber);}
+  }
+
+  function pageWeather(ctx,st,t) {
+    const w=st.weather||{}, en=localeEn(st,t);
+    deskHeader(ctx,w.city||(en?"Weather":"天气"),Number.isInteger(w.aqi)&&w.aqi>=0?"AQI "+w.aqi:"",desk.blue);
+    panel(ctx,12,41,216,108,15,desk.panel);weatherScene(ctx,w.text);
+    if(!Number.isInteger(w.temp)) deskLine(ctx,26,80,56,80,4,desk.muted);
+    else {
+      const value=String(w.temp), unit=w.unit==="F"?"°F":"°C";
+      const style=figureWidth(value,"modular")<=103?"modular":"rings", width=figureWidth(value,style);
+      if(width<=103){deskFigure(ctx,value,style,24,79-CLOCK_STYLES[style][1]/2,desk.ink);deskLabel(ctx,unit,27+width,67,31,desk.muted);}
+      else deskLabel(ctx,value+unit,24,79,112);
+    }
+    deskLabel(ctx,w.text||(en?"No conditions":"暂无实况"),24,131,190);
+    const names=en?["Low","High","Humidity"]:["最低","最高","湿度"];
+    const temp=v=>Number.isInteger(v)?v+"°":"-";
+    [temp(w.low),temp(w.high),Number.isInteger(w.humidity)?w.humidity+"%":"-"].forEach((v,i)=>{
+      const x=16+i*73;deskLabel(ctx,names[i],x,165,68,desk.muted);deskLabel(ctx,v,x,186,68,i===2?desk.blue:desk.ink);
+      if(i<2)line(ctx,x+63,159,x+63,191,desk.edge);
     });
-
-    if (desktop) {
-      const next = st.next_reminder;
-      line(ctx, 16, 174, 224, 174, C.track);
-      text(ctx, isEn ? "Up next" : "下一项", 16, 186, 11, C.dim);
-      if (st.quiet_active) text(ctx, isEn ? "Quiet" : "免打扰", 224, 186, 11, C.dim, "right");
-      if (!next || !st.server_time) {
-        text(ctx, !st.server_time ? (isEn ? "Waiting for time" : "等待校时") : (isEn ? "No reminders" : "暂无提醒"), 16, 207, 12, C.dim);
-      } else {
-        const clock = reminderTime(st, next.due);
-        const kind = (isEn ? {focus:"Focus", timer:"Timer", alarm:"Alarm"} : {focus:"专注", timer:"倒计时", alarm:"闹钟"})[next.kind] || "";
-        const label = next.kind !== "focus" && st.quiet?.hide_labels === false && next.label ? next.label : kind;
-        const minutes = Math.max(0, Math.ceil((next.due - st.server_time) / 60));
-        const hours = Math.floor(minutes / 60);
-        let delta = minutes + (isEn ? "m" : "分钟");
-        if (minutes >= 1440) delta = Math.floor(hours / 24) + (isEn ? "d " : "天") + hours % 24 + (isEn ? "h" : "小时");
-        else if (minutes >= 60) delta = hours + (isEn ? "h " : "小时") + minutes % 60 + (isEn ? "m" : "分");
-        const relative = isEn ? "in " + delta : delta + "后";
-        ctx.font = "12px 'Segoe UI','Microsoft YaHei',sans-serif";
-        text(ctx, ellipsis(ctx, clock + " " + label, 198 - ctx.measureText(relative).width), 16, 207, 12, C.txt);
-        text(ctx, relative, 224, 207, 12, C.acc, "right");
-      }
-    }
+    if(w.obs_time)deskLabel(ctx,w.obs_time,225,207,210,desk.muted,"right");
   }
 
-  function pageWeather(ctx, st, t) {
-    const w = st.weather || {};
-
-    text(ctx, w.city || "—", 16, 28, 15, C.dim, "left", 500);
-
-    const aqi = w.aqi || 0;
-    if (aqi) {
-      const col = aqi <= 50 ? C.green : aqi <= 100 ? C.amber : aqi <= 150 ? C.orange : C.red;
-      const label = "AQI " + aqi;
-      ctx.font = "11px -apple-system,'Segoe UI','Microsoft YaHei',sans-serif";
-      const tw = ctx.measureText(label).width;
-      ctx.fillStyle = "rgba(255,255,255,0.05)";
-      rr(ctx, 224 - tw - 16, 19, tw + 16, 19, 9.5); ctx.fill();
-      text(ctx, label, 224 - 8, 29, 11, col, "right", 500);
+  function pageTodo(ctx,st,t) {
+    const en=localeEn(st,t), todos=st.todos||[], open=Array.isArray(st.todos)?todos.filter(v=>!v.done).length:"-";
+    deskHeader(ctx,en?"Tasks":"待办",en?open+" open":"待做 "+open,desk.mint);
+    if(!todos.length){
+      panel(ctx,12,42,216,151,15,desk.panel);panel(ctx,100,66,40,43,7,desk.edge);panel(ctx,102,68,36,39,6,desk.panel);
+      deskLine(ctx,108,88,116,96,3,desk.mint);deskLine(ctx,116,96,131,80,3,desk.mint);
+      deskLabel(ctx,t.labels?.no_todo||(en?"No tasks":"暂无待办"),120,145,185,desk.ink,"center");return;
     }
-
-    const wdt = bigTime(ctx, String(w.temp ?? 0), 108, 62, 64, C.amber);
-    text(ctx, "°", 108 + wdt / 2 + 9, 76, 24, C.amber, "left");
-
-    text(ctx, w.text || "", 120, 152, 18, C.txt, "center", 500);
-
-    if (w.humidity) text(ctx, `${t.labels?.humidity || ""} ${w.humidity}%`, 120, 178, 12, C.dim, "center");
-
-    if (w.low || w.high) {
-      text(ctx, `${w.low ?? 0}° / ${w.high ?? 0}°`, 16, 204, 12, C.dim, "left");
-    }
-    if (w.obs_time) text(ctx, w.obs_time, 224, 204, 11, C.faint, "right");
-  }
-
-  function priceStr(v) {
-    if (!isFinite(v)) return "—";
-    if (Math.abs(v) >= 1000) return v.toFixed(2);
-    if (Math.abs(v) >= 1) return v.toFixed(2);
-    return v.toFixed(4);
-  }
-
-  // 走势图：面积 + 折线 + 昨收基准虚线
-  function sparkline(ctx, x, y, w, h, ser, prev, col, labels) {
-    if (!ser || ser.length < 2) {
-      text(ctx, (labels && labels.market_warming) || "…", x + w / 2, y + h / 2, 11, C.faint, "center");
-      return;
-    }
-    let mn = Math.min(...ser), mx = Math.max(...ser);
-    if (prev && prev > 0) { mn = Math.min(mn, prev); mx = Math.max(mx, prev); }
-    if (mx - mn < 1e-6) { mx = mn + 1; }
-    const py = (v) => y + h - 1 - ((v - mn) / (mx - mn)) * (h - 1);
-    const px = (i) => x + (i * (w - 1)) / (ser.length - 1);
-
-    ctx.beginPath();
-    ctx.moveTo(x, y + h);
-    for (let i = 0; i < ser.length; i++) ctx.lineTo(px(i), py(ser[i]));
-    ctx.lineTo(x + w - 1, y + h);
-    ctx.closePath();
-    ctx.fillStyle = col + "1f";
-    ctx.fill();
-
-    if (prev && prev > 0) {
-      const by = Math.round(py(prev)) + 0.5;
-      ctx.save();
-      ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = "rgba(255,255,255,0.22)";
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(x, by); ctx.lineTo(x + w, by); ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.beginPath();
-    for (let i = 0; i < ser.length; i++) {
-      i ? ctx.lineTo(px(i), py(ser[i])) : ctx.moveTo(px(i), py(ser[i]));
-    }
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1.6;
-    ctx.lineJoin = "round";
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(px(ser.length - 1), py(ser[ser.length - 1]), 2, 0, 7);
-    ctx.fillStyle = col;
-    ctx.fill();
-  }
-
-  const MK_STATE = { PRE: "PRE", REGULAR: "LIVE", POST: "AH", CLOSED: "CLOSE", "24H": "24H" };
-  const MK_STATE_COLOR = { PRE: C.amber, REGULAR: C.green, POST: "#6aa9ff", CLOSED: C.faint, "24H": C.green };
-
-  function pageMarket(ctx, st, t) {
-    const mk = st.market || {};
-    const syms = mk.symbols || [];
-    const labels = (t && t.labels) || {};
-
-    text(ctx, (labels.page_market || "MARKETS"), 14, 16, 11, C.faint, "left", 600);
-    text(ctx, mk.range || "1D", 92, 16, 11, C.acc, "left", 600);
-
-    if (!syms.length) {
-      text(ctx, labels.market_empty || "—", 120, 120, 13, C.dim, "center");
-      return;
-    }
-
-    const list = syms.slice(0, 3);
-    const compact = list.length >= 3;
-    const x0 = 12, w = 216, gap = 7;
-    const h = compact ? 62 : 80;
-    let y = 24;
-
-    list.forEach((m) => {
-      const up = (m.pct || 0) >= 0;
-      const us = !(st.settings && st.settings.color_scheme === "cn");
-      const col = up ? (us ? C.green : C.red) : (us ? C.red : C.green);
-      const stt = m.state || "CLOSED";
-      const stag = MK_STATE[stt] || stt;
-
-      ctx.fillStyle = C.card;
-      rr(ctx, x0, y, w, h, 10); ctx.fill();
-
-      if (m.stale) {
-        ctx.strokeStyle = "rgba(240,180,90,0.45)";
-        ctx.lineWidth = 1;
-        rr(ctx, x0 + 0.5, y + 0.5, w - 1, h - 1, 9); ctx.stroke();
-      }
-
-      text(ctx, m.ticker || m.id || "", x0 + 11, y + 18, 15, C.txt, "left", 600);
-      text(ctx, priceStr(m.price), x0 + w - 11, y + 18, 16, col, "right", 500);
-
-      // 交易所 + 盘前/盘中/盘后状态
-      let ex = (m.exchange || "").replace(/\s*(NasdaqGS|NasdaqCM|NasdaqGM)/i, "NASDAQ");
-      if (stt === "24H") ex = "CRYPTO";
-      const meta = (ex.length > 12 ? ex.slice(0, 11) + "." : ex) || "—";
-      ctx.beginPath();
-      ctx.arc(x0 + 15, y + 33, 2, 0, 7);
-      ctx.fillStyle = MK_STATE_COLOR[stt] || C.faint;
-      ctx.fill();
-      text(ctx, meta, x0 + 22, y + 33, 10, C.faint, "left", 400);
-      if (stag) text(ctx, stag, x0 + 78, y + 33, 10, MK_STATE_COLOR[stt] || C.faint, "left", 500);
-
-      text(ctx, (up ? "+" : "") + (m.pct || 0).toFixed(2) + "%",
-           x0 + w - 11, y + 33, 13, col, "right", 500);
-
-      const gy = y + (compact ? 46 : 50);
-      const gh = compact ? 14 : 26;
-      sparkline(ctx, x0 + 11, gy, w - 22, gh, m.series, m.prev, col, labels);
-
-      y += h + gap;
+    todos.slice(0,4).forEach((task,i)=>{
+      const y=41+i*43;panel(ctx,12,y,216,38,9,desk.panel);
+      panel(ctx,22,y+10,19,19,5,task.done?desk.mint:desk.edge);
+      if(task.done){deskLine(ctx,26,y+19,30,y+23,2,C.bg);deskLine(ctx,30,y+23,37,y+15,2,C.bg);}
+      else panel(ctx,24,y+12,15,15,3,desk.panel);
+      deskLabel(ctx,task.text,51,y+19,167,task.done?desk.muted:desk.ink);
     });
   }
 
-  function pageTodo(ctx, st, t) {
-    const todos = (st.todos || []).slice(0, 4);
-    const open = (st.todos || []).filter((x) => !x.done).length;
-    const lbl = (t.labels && t.labels.open_todos) || "{n}";
-    text(ctx, lbl.replace("{n}", open), 16, 44, 14, C.dim, "left");
-
-    if (!todos.length) {
-      text(ctx, (t.labels && t.labels.no_todo) || "—", 120, 130, 14, C.dim, "center");
-      return;
+  function pageTimer(ctx,st,t) {
+    const en=localeEn(st,t), tm=(st.timers||[]).slice(-1)[0], f=st.device?.focus||{};
+    const supported=!!st.device?.reminders, active=f.state==="running"||f.state==="paused";
+    const focus=supported && (active||!tm?.total_sec||(f.state==="done"&&!tm?.running));
+    const running=focus?f.state==="running":!!tm?.running;
+    const waiting=!!(focus?f.waiting:tm?.waiting);
+    const title=focus?(en?"25 min focus":"25分钟专注"):(st.quiet?.hide_labels===false&&tm?.label?tm.label:(en?"Timer":"倒计时"));
+    deskHeader(ctx,title,st.quiet_active?(en?"Quiet":"免打扰"):"",desk.amber);
+    panel(ctx,12,41,216,116,15,desk.panel);
+    let sec=focus?(f.remain??1500):(tm?.live_remain??tm?.remain_sec??0);
+    if(focus && running && f.due && st.device_online)sec=Math.max(0,f.due-st.server_time);
+    const total=focus?1500:tm?.total_sec, clock=two(Math.floor(sec/60))+":"+two(sec%60);
+    if(waiting)deskLabel(ctx,"--:--",120,93,184,desk.muted,"center");
+    else {
+      const style=figureWidth(clock,"modular")<=190?"modular":"rings",width=figureWidth(clock,style);
+      if(width<=190)deskFigure(ctx,clock,style,120-width/2,94-CLOCK_STYLES[style][1]/2,desk.ink);
+      else deskLabel(ctx,clock,120,94,190,desk.ink,"center");
     }
-    todos.forEach((td, i) => {
-      const y = 72 + i * 34;
-      if (td.done) {
-        ctx.strokeStyle = C.acc; ctx.lineWidth = 1.5;
-        ctx.strokeRect(16.5, y + 4.5, 12, 12);
-        ctx.beginPath(); ctx.moveTo(19, y + 10); ctx.lineTo(22, y + 13);
-        ctx.lineTo(27, y + 7); ctx.stroke();
-      } else {
-        ctx.strokeStyle = C.faint; ctx.lineWidth = 1;
-        ctx.strokeRect(16.5, y + 4.5, 12, 12);
-      }
-      text(ctx, ellipsis(ctx, td.text, 172), 36, y + 11, 15, td.done ? C.faint : C.txt, "left");
-    });
+    panel(ctx,25,141,190,4,2,desk.edge);
+    const progress=Math.floor(190*Math.min(1,Math.max(0,(total-sec)/total)));
+    if(!waiting && total>0 && progress>=4)panel(ctx,25,141,progress,4,2,desk.amber);
+    const status=waiting?(en?"Waiting for clock":"等待校时"):running?(en?"Running":"运行中"):
+      focus&&f.state==="done"?(en?"Finished":"已完成"):active||tm?.total_sec?(en?"Paused":"已暂停"):(en?"Ready":"就绪");
+    deskLabel(ctx,status,120,177,205,running?desk.amber:desk.muted,"center");
+    if(supported){
+      const hint=f.state==="running"?(en?"Hold 1s, release to pause":"按住1秒松开暂停"):
+        f.state==="paused"?(en?"Hold 1s, release to resume":"按住1秒松开继续"):(en?"Hold 1s, release for focus":"按住1秒松开启动专注");
+      deskLabel(ctx,hint,120,205,217,desk.ink,"center");
+    }
   }
 
-  function pageTimer(ctx, st, t) {
-    const timers = st.timers || [];
-    const tm = timers[timers.length - 1];
-    const desktop = !!st.device?.reminders;
-    const f = st.device?.focus;
-    const session = desktop && f && (f.state === "running" || f.state === "paused" || (f.state === "done" && !tm?.running));
-    const local = desktop && (session || !tm);
-    const en = t.locale === "en-US";
-    const running = local ? session && f.state === "running" : !!tm?.running;
-    let left = tm ? (tm.live_remain ?? tm.remain_sec) : 0;
-    if (local) {
-      left = session ? f.remain : 1500;
-      if (running && f.due && st.device_online) left = Math.max(0, f.due - st.server_time);
+  function marketCurve(ctx,m,x,y,w,h,color,t,en) {
+    const series=m.series||[];
+    if(series.length<2){deskLabel(ctx,t.labels?.market_warming||(en?"Sampling":"采样中"),x+w/2,y+h/2,w,desk.muted,"center");return;}
+    const values=m.prev>0?[...series,m.prev]:series,lo=Math.min(...values),hi=Math.max(...values);
+    const cy=v=>hi===lo?y+h/2:y+h-1-(v-lo)/(hi-lo)*(h-1);
+    if(m.prev>0) for(let xx=x;xx<x+w;xx+=6)line(ctx,xx,cy(m.prev),xx+2,cy(m.prev),desk.edge);
+    ctx.save();ctx.beginPath();ctx.moveTo(x,cy(series[0]));
+    series.slice(1).forEach((v,i)=>ctx.lineTo(x+(i+1)*(w-1)/(series.length-1),cy(v)));
+    ctx.strokeStyle=color;ctx.lineWidth=1.4;ctx.lineJoin=ctx.lineCap="round";ctx.stroke();ctx.restore();
+    dot(ctx,x+w-1,cy(series[series.length-1]),2,color);
+  }
+  function pageMarket(ctx,st,t) {
+    const en=localeEn(st,t), mk=st.market||{}, list=(mk.symbols||[]).slice(0,3);
+    deskHeader(ctx,en?"Markets":"行情",mk.range||"1D",desk.blue);
+    if(!list.length) {
+      panel(ctx,12,41,216,151,15,desk.panel);
+      deskLine(ctx,91,105,104,91,3,desk.blue);deskLine(ctx,104,91,115,100,3,desk.blue);
+      deskLine(ctx,115,100,138,77,3,desk.blue);dot(ctx,138,77,3,desk.blue);
+      deskLabel(ctx,t.labels?.market_empty||(en?"No market data":"暂无行情"),120,146,187,desk.ink,"center");return;
     }
-    let title = tm?.label || t.labels?.focus || "FOCUS";
-    if (local) title = en ? "25 min focus" : "25分钟专注";
-    else if (desktop && (st.quiet?.hide_labels !== false || !tm?.label)) title = en ? "Timer" : "倒计时";
-    text(ctx, title, 120, desktop ? 37 : 46, 14, C.dim, "center");
-    const digits = two(Math.floor(left / 60)) + ":" + two(left % 60);
-    bigTime(ctx, digits, 120, 70, desktop && digits.length > 5 ? 42 : 58, running ? C.green : desktop ? C.txt : C.off);
-    let status = desktop ? (en ? "Ready" : "就绪") : t.labels?.not_started || "—";
-    if (running) status = desktop ? (en ? "Running" : "运行中") : t.labels?.running_timer || "RUNNING";
-    else if (session && f.state === "done") status = en ? "Finished" : "已完成";
-    else if (session || (!local && tm)) status = desktop ? (en ? "Paused" : "已暂停") : t.labels?.paused || "PAUSED";
-    text(ctx, status, 120, desktop ? 153 : 176, 14, running ? C.green : C.dim, "center");
-    if (desktop) {
-      const action = session && f.state === "running" ? (en ? "pause" : "暂停") :
-        session && f.state === "paused" ? (en ? "resume" : "继续") : (en ? "start focus" : "启动专注");
-      const hint = session && (f.state === "running" || f.state === "paused") ? "Hold 1s, release to " + action : "Hold 1s, release for focus";
-      text(ctx, en ? hint : "按住1秒松开" + action, 120, 187, 13, C.acc, "center");
-      if (st.quiet_active) text(ctx, en ? "Quiet" : "免打扰", 120, 208, 11, C.dim, "center");
-    }
+    const compact=list.length===3,h=compact?55:list.length===2?83:168;
+    list.forEach((m,i)=>{
+      const y=41+i*(h+5);panel(ctx,12,y,216,h,9,desk.panel);
+      const col=m.stale||!m.pct?desk.muted:((m.pct>0)===(st.settings?.color_scheme!=="cn")?desk.mint:desk.rose);
+      const price=Number.isFinite(m.price)?m.price.toFixed(m.price>=1?2:4):"-";
+      const delta=Number.isFinite(m.pct)?(m.pct>=0?"+":"")+m.pct.toFixed(2)+"%":"-";
+      const exch=(/nasdaq/i.test(m.exchange)?"NASDAQ":/nyse/i.test(m.exchange)?"NYSE":/arca/i.test(m.exchange)?"ARCA":/bats/i.test(m.exchange)?"CBOE":"");
+      const sessions=en?{REGULAR:"Live",PRE:"Pre",POST:"After",CLOSED:"Closed","24H":"24H"}:
+        {REGULAR:"交易中",PRE:"盘前",POST:"盘后",CLOSED:"休市","24H":"24H"};
+      const status=m.stale?(en?"Stale":"旧报价"):(sessions[m.state]||"-");
+      deskLabel(ctx,m.ticker||m.id||"-",22,y+13,90);deskLabel(ctx,price,217,y+13,98,desk.ink,"right");
+      const metaWidth=compact?77:116, full=status+" "+exch;
+      ctx.font="400 16px 'Segoe UI','Microsoft YaHei',sans-serif";
+      deskLabel(ctx,exch&&ctx.measureText(full).width<=metaWidth?full:status,22,y+(compact?36:34),metaWidth,desk.muted);
+      deskLabel(ctx,delta,217,y+(compact?36:34),compact?66:77,col,"right");
+      if(compact){if(m.series?.length>=2)marketCurve(ctx,m,102,y+29,45,15,col,t,en);}
+      else marketCurve(ctx,m,23,y+46,193,h-49,col,t,en);
+    });
   }
 
   function alarmOverlay(ctx, st, t) {
     if (!st.alarm) return;
-    ctx.fillStyle = "rgba(8,11,15,0.92)";
+    ctx.fillStyle = "#181C18";
     ctx.fillRect(0, 0, 240, 240);
     const cx = 120;
-    ctx.strokeStyle = C.amber; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(cx, 84, 26, 0, 7); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(cx, 70); ctx.lineTo(cx, 86); ctx.lineTo(cx + 10, 92); ctx.stroke();
-    text(ctx, (t.labels && t.labels.alarm) || "ALARM", cx, 136, 13, C.amber, "center", 500);
-    text(ctx, st.alarm.time || "", cx, 164, 22, C.txt, "center", 500);
-    if (st.alarm.label && (!st.device?.reminders || st.quiet?.hide_labels === false)) text(ctx, st.alarm.label, cx, 192, 11, C.dim, "center");
+    const amber="#F7B580";
+    dot(ctx,cx,65,34,"#313839");
+    ctx.strokeStyle=amber; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.arc(cx,65,28,0,TAU); ctx.stroke();
+    for(let i=0;i<12;i++) radial(ctx,cx,65,i*TAU/12,22,25,amber,1.3);
+    deskLine(ctx,cx,50,cx,65,2.6,desk.ink);
+    deskLine(ctx,cx,65,130,71,2.6,desk.ink);
+    dot(ctx,cx,65,2,amber);
+    label(ctx,t.labels?.alarm||"ALARM",cx,117,16,amber,"center");
+    const value=st.alarm.time || "";
+    if (/^[0-9:]{1,5}$/.test(value)) deskFigure(ctx,value,"tile",cx-figureWidth(value,"tile")/2,135,desk.ink);
+    else label(ctx,value,cx,149,16,desk.ink,"center",500,200);
+    if (st.alarm.label && (!st.device?.reminders || st.quiet?.hide_labels === false)) label(ctx,st.alarm.label,cx,182,16,desk.muted,"center",450,206);
   }
 
   const CLOCK_FACES = {
@@ -729,88 +630,159 @@
     const page = st.pages?.current || "clock";
     const order = displayOrder(st.pages);
     const cur = order.indexOf(page);
-    if (cur < 0) return;
-    const ink = page === "clock" && st.face === "minimal" ? ["#4E554C", "#C3C4B8"] :
-                page === "clock" && st.face === "pixel" ? ["#DDAA6E", "#61472E"] : [C.acc, "#354044"];
-    const firstX = 120 - (order.length - 1) * 11 / 2;
-    order.forEach((_, i) => dot(ctx, firstX + i * 11, 228, i === cur ? 2.6 : 1.6, ink[i === cur ? 0 : 1]));
+    if (cur < 0 || order.length < 2) return;
+    const ink = page === "clock" && st.face === "minimal" ? ["#396552","#9C9E63"] :
+                page === "clock" && st.face === "pixel" ? ["#F7C273","#6B4D21"] : ["#94D2A5","#42494A"];
+    let x = 120-Math.floor((8+(order.length-1)*9)/2);
+    order.forEach((_,i)=>{
+      const w=i===cur?8:3;
+      if (i===cur) deskLine(ctx,x+1,231,x+w-2,231,3,ink[0]);
+      else dot(ctx,x+1,231,1.5,ink[1]);
+      x+=w+6;
+    });
   }
 
   function alertSummary(ctx, alert) {
     const urgent = /^(severe|extreme)$/i.test(alert.severity);
-    ctx.fillStyle = urgent ? "#8B3E35" : "#73522C";
+    const ink=urgent?"#FF797B":"#F7CB84";
+    ctx.fillStyle = urgent ? "#521C21" : "#393829";
     ctx.fillRect(0, 220, 240, 20);
-    const count = alert.count > 1 ? " +" + (alert.count - 1) : "";
-    label(ctx, alert.event + count, 9, 230, 12, "#FFF7E9", "left", 600, 222);
-  }
-
-  function twoLines(ctx, value, x, y, size, step, color, weight) {
-    const words = String(value || "").trim().split(/\s+/);
-    ctx.font = weight + " " + size + "px 'Segoe UI','Microsoft YaHei',sans-serif";
-    let first = "";
-    while (words.length) {
-      const next = [first, words[0]].filter(Boolean).join(" ");
-      if (first && ctx.measureText(next).width > 204) break;
-      first = next;
-      words.shift();
-    }
-    label(ctx, first, x, y, size, color, "left", weight, 204);
-    if (words.length) label(ctx, words.join(" "), x, y + step, size, color, "left", weight, 204);
+    line(ctx,0,220.5,240,220.5,ink);
+    ctx.fillStyle=ink; ctx.beginPath(); ctx.moveTo(9,234); ctx.lineTo(14,224); ctx.lineTo(19,234); ctx.fill();
+    ctx.fillStyle="#362125"; ctx.fillRect(14,228,1,3); ctx.fillRect(14,232,1,1);
+    const count=alert.count>1?"+"+(alert.count-1):"";
+    ctx.font="500 16px 'Segoe UI',sans-serif";
+    const available=205-(count?ctx.measureText(count).width+8:0);
+    label(ctx,alert.event,26,230,16,"#FFF7E9","left",500,available);
+    if (count) label(ctx,count,231,230,16,ink,"right",500);
   }
 
   function alertArt(ctx, event, elapsed) {
-    const x0 = 18, y0 = 99, width = 204, height = 48;
-    ctx.save();
-    ctx.beginPath(); ctx.rect(x0, y0, width, height); ctx.clip();
-    ctx.translate(x0, y0);
-    ctx.lineCap = "round";
-    const ts = Math.max(0, Number(elapsed) || 0) / 1000;
-    if (/flood|high water|inundation|surge/i.test(event)) {
-      for (let i = 0; i < 3; i++) {
-        ctx.beginPath();
-        for (let x = 0; x <= width; x += 2) {
-          const y = 8 + 14 * i + 4.5 * Math.sin(x / (19 + i * 3) + i * 1.7 - ts * (1 - i * 0.13));
-          if (x === 0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
-        }
-        ctx.strokeStyle = ["#88D9D8","#539CAB","#336775"][i];
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
+    const phase = ((Math.max(0, Number(elapsed) || 0) % 4800) / 4800) * TAU;
+    const top = 87, bottom = 159;
+    ctx.save(); ctx.beginPath(); ctx.rect(0, top, 240, bottom - top); ctx.clip();
+    function rect(x,y,w,h,c) { ctx.fillStyle=c; ctx.fillRect(x,y,w,h); }
+    function polygon(points,c) {
+      ctx.fillStyle=c; ctx.beginPath(); points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y)); ctx.closePath(); ctx.fill();
+    }
+    function dot(x,y,r,c) {ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,r,0,TAU);ctx.fill();}
+    function ridge(ys,c,base=159) {polygon([[0,base],...ys.map((y,i)=>[24*i,top+y]),[240,base]],c);}
+    function pine(x,foot,h,c) {
+      polygon([[x,foot-h],[x-h/4,foot-2],[x+h/4,foot-2]],c); rect(x,foot-3,1,4,c);
+    }
+    if (/flood|surge|inundation|high water/i.test(event)) {
+      rect(0,87,240,41,"#38565e"); rect(0,102,240,26,"#49666a"); dot(173,105,11,"#e0bc89");
+      for(let i=0;i<9;i++) {const x=7+i*18,y=91+i*11%12;line(ctx,x,y,x-3,y+5,"#638184",1);}
+      ridge([27,25,28,23,25,18,21,13,18,15,19],"#617f7d",128);
+      ridge([23,29,28,34,35,31,29,24,31,27,23],"#385e61",128);
+      for(let i=0;i<6;i++) {pine(5+i*8,120+i%3,7+i%4,"#294f53");pine(199+i*8,122-i%3,6+i%4,"#294f53");}
+      ridge([35,38,39,40,40,40,39,38,37,36,34],"#284c4e",128);
+      rect(164,105,5,23,"#e7cf9d");rect(163,104,7,3,"#efaa88");for(let y=111;y<128;y+=5) rect(164,y,3,1,"#735f54");
+      rect(0,128,240,8,"#618d8b");rect(0,136,240,10,"#497879");rect(0,146,240,13,"#346467");
+      for(let i=0;i<15;i++) {
+        const row=i%5,x=(i*61+13)%235-5+Math.round(4*Math.sin(phase+i*1.7)),y=130+row*5+i%2,len=6+i*7%21;
+        const c=i%5===0?"#b0c5ac":row<2?"#91b5aa":"#709b95";
+        rect(x,y,len,1,c);if(len>15) rect(x+len-2,y-1,5,1,c);
       }
-    } else if (/wind|gust|tornado|hurricane|gale|tropical storm/i.test(event)) {
-      for (let i = 0; i < 3; i++) {
-        const y = 9 + i * 13;
-        const shift = Math.sin(ts * 1.1 + i * 1.9) * 11;
-        ctx.beginPath();
-        ctx.moveTo(4 + i * 9 + shift, y + 3);
-        ctx.bezierCurveTo(67 + shift, y + 3, 82 + shift, y - 7, 126 + shift, y - 2);
-        ctx.quadraticCurveTo(143 + shift, y + 1, 165 + shift - i * 8, y);
-        ctx.strokeStyle = ["#A0DADA","#639DA3","#376976"][i]; ctx.lineWidth = 2; ctx.stroke();
-        line(ctx, 180 + shift - i * 8, y, 197 + shift - i * 8, y, ctx.strokeStyle, 1.5);
+      for(let i=0;i<3;i++) {
+        const x=14+i*63+5*Math.sin(phase+i), y=135+i*5;
+        let oldY=y;
+        for(let k=1;k<=8;k++) {
+          const nextY=y+1.6*(Math.sin(k*.64-phase)-Math.sin(-phase))-k*.25;
+          line(ctx,x+(k-1)*5,oldY,x+k*5,nextY,i===1?"#aac5b2":"#81aaa0",1);
+          oldY=nextY;
+        }
+      }
+      rect(161+Math.round(2*Math.sin(phase)),130,9,1,"#c1ba99");
+      ridge([53,56,62,65,70,71,71,69,65,62,59],"#2a5052");
+      ridge([58,62,66,70,71,71,71,71,69,66,63],"#1b393d");
+      for(let i=0;i<6;i++) line(ctx,4+i*3,146+i%3,2+i*3,139+i*3%6,"#28494a",1);
+    } else if (/wind|gust|hurricane|tornado|gale|tropical storm/i.test(event)) {
+      rect(0,87,240,72,"#45495b");dot(198,119,12,"#ddb398");
+      ridge([39,33,35,28,32,31,26,30,25,29,25],"#777583");
+      ridge([49,48,45,46,49,51,46,42,44,42,39],"#515866");
+      for(let i=0;i<4;i++) for(let k=0;k<9;k++){
+        const x=7+i*12+k*9,y=100+9*i;
+        line(ctx,x,y+3*Math.sin(phase+(x-10)*.041+i),x+9,y+3*Math.sin(phase+(x-1)*.041+i),i%2?"#b5b5b5":"#959aa7",1);
+      }
+      ridge([59,60,62,64,62,60,59,56,54,55,52],"#2e3c49");
+      rect(145,101,1,45,"#d2c2ac");dot(145,100,2,"#e7d5ad");
+      const sockY=i=>106+i*.7+i*.8*Math.sin(phase+i*.7);
+      for(let i=0;i<5;i++){
+        const x=146+i*7,a=7-i,b=a-1;
+        polygon([[x,sockY(i)-a],[x+7,sockY(i+1)-b],[x+7,sockY(i+1)+b],[x,sockY(i)+a]],i%2?"#efd4b3":"#e99d83");
       }
     } else {
-      for (let i = 0; i < 3; i++) {
-        const radius = 29 + i * 20 + 2.5 * Math.sin(ts + i * 0.4);
-        ctx.beginPath(); ctx.ellipse(102, 54, radius * 1.38, radius * 0.66, 0, Math.PI, TAU);
-        ctx.strokeStyle = ["#9EBFB6","#658E92","#3C6672"][i]; ctx.lineWidth = 1.8; ctx.stroke();
+      rect(0,87,240,72,"#2e4854");
+      ridge([41,38,31,35,28,32,33,29,35,30,32],"#526c72");
+      ridge([52,50,47,48,45,43,48,45,43,45,40],"#40585f");
+      for(let layer=0;layer<3;layer++){
+        ctx.strokeStyle="rgba(222,196,155,"+((100+62*(1+Math.cos(phase-layer*1.6)))/255)+")";ctx.lineWidth=1;
+        for(const side of [-1,1]){
+          ctx.beginPath();const r=8+layer*8;
+          for(let k=0;k<=10;k++){const a=-.92+.184*k,x=138+side*r*Math.cos(a),y=113+r*Math.sin(a);if(k)ctx.lineTo(x,y);else ctx.moveTo(x,y);}
+          ctx.stroke();
+        }
       }
+      polygon([[138,113],[129,148],[147,148]],"#e1c9a7");polygon([[138,126],[134,146],[142,146]],"#40585f");
+      line(ctx,133,137,143,143,"#e1c9a7",1);dot(138,113,2,"#f4cf95");
+      ridge([64,66,63,61,59,60,58,56,54,57,52],"#273b44");
     }
     ctx.restore();
   }
 
   function alertCard(ctx, a) {
-    ctx.fillStyle = "#101820"; ctx.fillRect(0,0,240,240);
-    const severity = String(a.severity || "").trim();
-    label(ctx, a.preview ? "PREVIEW" : "NWS ALERT", 18, 19, 11, "#C3D3D2", "left", 650, 100);
-    label(ctx, severity.toUpperCase(), 222, 19, 11,
-      /^(severe|extreme)$/i.test(severity) ? "#FF826F" : "#EDBA72", "right", 700, 100);
-    twoLines(ctx, a.event || "Weather alert", 18, 53, 21, 25, "#F1F4EE", 650);
-    alertArt(ctx, a.event || "", a.elapsed_ms);
-    twoLines(ctx, a.area, 18, 165, 15, 20, "#CEDBD9", 500);
-    if (a.ends) {
-      line(ctx, 18,201.5,222,201.5,"#374952");
-      const iso = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(String(a.ends));
-      const end = iso ? [iso[1],iso[2],iso[3] === "Z" ? "UTC" : iso[3]].filter(Boolean).join(" ") : a.ends;
-      label(ctx, "Until " + end, 18, 218, 12, "#B1C2C6", "left", 500, 204);
+    ctx.fillStyle="#101e25";ctx.fillRect(0,0,240,240);
+    const severity=String(a.severity||"").trim().toUpperCase();
+    const accent=/^(SEVERE|EXTREME)$/.test(severity)?"#ff9779":"#eec47b";
+    ctx.fillStyle=accent;ctx.beginPath();ctx.moveTo(20,11);ctx.lineTo(15,21);ctx.lineTo(25,21);ctx.closePath();ctx.fill();
+    ctx.fillStyle="#101e25";ctx.fillRect(20,15,1,3);ctx.fillRect(20,19,1,1);
+    label(ctx,a.preview?"NWS PREVIEW":"NWS ALERT",31,16,12,"#c6d6d1","left",550,104);
+    if (/^(EXTREME|SEVERE|MODERATE|MINOR|UNKNOWN)$/.test(severity)) {
+      ctx.font="550 12px 'Segoe UI',sans-serif";
+      const w=Math.ceil(ctx.measureText(severity).width)+17,x=225-w;
+      ctx.beginPath();ctx.roundRect(x,7,w,20,5);ctx.fillStyle=/^(SEVERE|EXTREME)$/.test(severity)?"#39322f":"#363832";ctx.fill();
+      ctx.beginPath();ctx.arc(x+6,17,2,0,TAU);ctx.fillStyle=accent;ctx.fill();
+      label(ctx,severity,x+12,17,12,accent,"left",550,w-12);
+    }
+    function rows(value, size, weight, limit, byCounty=false) {
+      ctx.font=weight+" "+size+"px 'Segoe UI','Microsoft YaHei',sans-serif";
+      let rest=String(value||"").replace(/[\x00-\x20\x7f]+/g," ").trim();
+      const parts=[];
+      for(let row=0;row<2&&rest;row++){
+        if(ctx.measureText(rest).width<=limit){parts.push(rest);break;}
+        const letters=Array.from(rest),suffix=row?"..":"";
+        let n=0,space=0;
+        while(n<letters.length&&ctx.measureText(letters.slice(0,n+1).join("")+suffix).width<=limit){if(letters[n]===" ")space=n;n++;}
+        const county=byCounty&&!row?letters.slice(0,n+1).lastIndexOf(";"):-1;
+        if(county>0)n=county;
+        else if(space&&!row)n=space;
+        parts.push(letters.slice(0,n).join("").trim()+suffix);
+        rest=letters.slice(n+(county>0?1:0)).join("").trim();
+      }
+      return parts;
+    }
+    const event=a.event||"Weather alert";
+    let size=24,weight=600,title=rows(event,size,weight,210);
+    if(title[1]?.endsWith("..") || /[^\x20-\x7e]/.test(event)){
+      size=16;weight=500;title=rows(event,size,weight,210);
+    }
+    title.forEach((v,i)=>label(ctx,v,15,(title.length>1?44:58)+i*25,size,"#f3f1e6","left",weight,210));
+    alertArt(ctx,a.event||"",a.elapsed_ms);
+    const area=rows(a.area,16,450,192,true);
+    if(area.length){
+      const y=area.length>1?164:174;
+      ctx.fillStyle="#95aca9";ctx.beginPath();ctx.arc(20,y+7,4,0,TAU);ctx.fill();
+      ctx.beginPath();ctx.moveTo(16,y+8);ctx.lineTo(24,y+8);ctx.lineTo(20,y+14);ctx.fill();
+      ctx.fillStyle="#101e25";ctx.beginPath();ctx.arc(20,y+7,1,0,TAU);ctx.fill();
+      area.forEach((v,i)=>label(ctx,v,33,y+10+i*19,16,"#c6d6d1","left",450,192));
+    }
+    const iso=/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.exec(String(a.ends||"").trim());
+    if(iso){
+      const zone=iso[3]==="Z"?"UTC":iso[3].replace(/^([+-]\d\d)(\d\d)$/,"$1:$2");
+      line(ctx,15,210.5,225,210.5,"#30464b",1);
+      label(ctx,"UNTIL",15,226,10,"#95aca9","left",550,37);
+      label(ctx,iso[1]+" "+iso[2]+" "+zone,225,225,13,"#f3f1e6","right",500,170);
     }
   }
 

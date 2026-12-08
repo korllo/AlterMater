@@ -395,14 +395,8 @@ void loop() {
     static int shownPercent=-1;
     if(g_updating && !app.alarmActive) {
       int percent=g_otaPercent.load();
-      if(shownPercent<0) {
-        tft.fillScreen(C_BG);
-        tft.setTextColor(TFT_WHITE,C_BG);tft.setTextDatum(MC_DATUM);
-        tft.drawString("Updating firmware",120,96,2);
-      }
       if(percent!=shownPercent) {
-        tft.fillRect(60,126,120,24,C_BG);
-        tft.drawString(String(percent)+"%",120,138,4);
+        drawOtaProgress(percent,shownPercent<0);
         shownPercent=percent;
       }
       return;

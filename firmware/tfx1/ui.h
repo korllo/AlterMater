@@ -93,62 +93,14 @@ inline void DT(const String& raw, int x, int y) {
 inline String fitText(const String& in, int maxW) {
   String s = sanitize(in);
   if (spacedWidth(s) <= maxW) return s;
-  while (s.length() > 1) {
+  if (spacedWidth("..") > maxW) return "";
+  while (s.length()) {
     int cut = s.length() - 1;
     while (cut > 0 && (s[cut] & 0xC0) == 0x80) cut--;
     s.remove(cut);
     if (spacedWidth(s + "..") <= maxW) return s + "..";
   }
-  return s;
-}
-
-inline void thickLine(int x0, int y0, int x1, int y1, int w, uint16_t col) {
-  int dx = x1 - x0, dy = y1 - y0;
-  int steps = max(abs(dx), abs(dy));
-  int r = max(1, w / 2);
-  if (steps == 0) { spr.fillCircle(x0, y0, r, col); return; }
-  for (int i = 0; i <= steps; i++) {
-    spr.fillCircle(x0 + dx * i / steps, y0 + dy * i / steps, r, col);
-  }
-}
-
-// ---------------- 七段 ----------------
-static const uint8_t SEG_MAP[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
-
-inline void segDigit(int x, int y, int w, int h, uint8_t m, uint16_t col, bool thin = false) {
-  int t = thin ? max(3, h / 10) : max(3, h / 8);
-  int hh = h / 2;
-  if (m & 0x01) spr.fillRect(x + t, y, w - 2 * t, t, col);
-  if (m & 0x02) spr.fillRect(x + w - t, y + t, t, hh - t, col);
-  if (m & 0x04) spr.fillRect(x + w - t, y + hh, t, hh - t, col);
-  if (m & 0x08) spr.fillRect(x + t, y + h - t, w - 2 * t, t, col);
-  if (m & 0x10) spr.fillRect(x, y + hh, t, hh - t, col);
-  if (m & 0x20) spr.fillRect(x, y + t, t, hh - t, col);
-  if (m & 0x40) spr.fillRect(x + t, y + hh - t / 2, w - 2 * t, t, col);
-}
-
-inline int drawBigTime(const String& text, int cx, int y, int h, uint16_t col, bool thin = false) {
-  int w = h * 5 / 10;
-  int gap = max(2, w / 3);
-  int colon = max(5, w * 10 / 22);
-  int total = 0;
-  for (unsigned int i = 0; i < text.length(); i++) total += (text[i] == ':') ? colon : (w + gap);
-  total -= gap;
-  int x = cx - total / 2;
-  for (unsigned int i = 0; i < text.length(); i++) {
-    char c = text[i];
-    if (c == ':') {
-      spr.fillCircle(x + colon / 2, y + h / 3, max(2, h / 16), col);
-      spr.fillCircle(x + colon / 2, y + h * 2 / 3, max(2, h / 16), col);
-      x += colon;
-    } else if (c >= '0' && c <= '9') {
-      segDigit(x, y, w, h, SEG_MAP[c - '0'], col, thin);
-      x += w + gap;
-    } else {
-      x += w + gap;
-    }
-  }
-  return total;
+  return "..";
 }
 
 // ---------------- 时间与日期 ----------------
@@ -220,403 +172,49 @@ struct ClockCanvas {
 };
 
 // ---------------- 状态页 ----------------
-inline void drawStateIcon(int cx, int cy, int r, const String& st, uint16_t col) {
-  if (st == "done") {
-    spr.drawCircle(cx, cy, r, col);
-    spr.drawLine(cx - r / 2, cy, cx - r / 8, cy + r / 2, col);
-    spr.drawLine(cx - r / 8, cy + r / 2, cx + r / 2, cy - r / 2, col);
-  } else if (st == "error") {
-    spr.drawCircle(cx, cy, r, col);
-    spr.drawLine(cx - r / 2, cy - r / 2, cx + r / 2, cy + r / 2, col);
-    spr.drawLine(cx + r / 2, cy - r / 2, cx - r / 2, cy + r / 2, col);
-  } else if (st == "confirm") {
-    spr.drawCircle(cx, cy, r, col);
-    spr.fillRect(cx - 2, cy - r / 2, 4, r * 2 / 3, col);
-    spr.fillCircle(cx, cy + r / 2, 3, col);
-  } else if (st == "thinking") {
-    spr.drawCircle(cx, cy, r, col);
-    for (int i = 0; i < 3; i++) spr.fillCircle(cx - r / 2 + i * r / 2, cy, 3, col);
-  } else if (st == "running" || st == "writing") {
-    spr.drawCircle(cx, cy, r, col);
-    for (int a = 0; a < 270; a += 12) {
-      float rad = a * PI_F / 180.0f;
-      spr.fillCircle(cx + (int)(cos(rad) * (r - 4)), cy + (int)(sin(rad) * (r - 4)), 2, col);
-    }
-  } else if (st == "off") {
-    spr.drawFastHLine(cx - r / 2, cy, r, col);
-  } else {
-    spr.drawCircle(cx, cy, r, col);
-  }
-}
-
-inline void pageAgent() {
-  uint16_t col = stateColor(app.agent);
-  drawStateIcon(120, 82, 30, app.agent, col);
-
-  datum(MC_DATUM);
-  spr.setTextColor(col, C_BG);
-  DT(LS(app.agent.c_str(), app.agent.c_str()), 120, 136);
-
-  spr.setTextColor(C_TXT, C_BG);
-  String title = app.title.length() ? app.title : LL("waiting_task", "-");
-  DT(fitText(title, 208), 120, 168);
-
-  spr.setTextColor(C_DIM, C_BG);
-  DT(fitText(app.detail, 208), 120, 194);
-}
-
-inline const char *reminderName(reminders::Kind kind) {
-  if (app.localeEn) return local_reminders::name(kind);
-  return kind==reminders::Kind::Focus ? "专注" : kind==reminders::Kind::Timer ? "倒计时" : "闹钟";
-}
-
-inline void drawNextReminder() {
-  int64_t utc=time(nullptr);
-  auto e=local_reminders::upcoming();
-  spr.drawFastHLine(14,174,212,C_SEAM2);
-  datum(ML_DATUM);
-  spr.setTextColor(C_DIM,C_BG);
-  DT(app.localeEn?"Up next":"下一项",15,186);
-  if (!local_reminders::allowed()) {
-    datum(MR_DATUM); DT(app.localeEn?"Quiet":"免打扰",225,186);
-  }
-  datum(ML_DATUM); spr.setTextColor(C_TXT,C_BG);
-  if (!reminders::clockReady(utc)) { DT(app.localeEn?"Waiting for clock":"等待校时",15,207); return; }
-  if (e.kind==reminders::Kind::None) { DT(app.localeEn?"No reminders":"暂无提醒",15,207); return; }
-  int minute=(e.due+app.tzOffset)%86400/60;
-  char stamp[12]; snprintf(stamp,sizeof stamp,"%02d:%02d",minute/60,minute%60);
-  const char *label=(!local_reminders::schedule.quiet.hideLabels && e.label && *e.label)
-                      ? e.label:reminderName(e.kind);
-  int minutes=(e.due-utc+59)/60;
-  char relative[30];
-  if (minutes>=1440) snprintf(relative,sizeof relative,app.localeEn?"in %dd %dh":"%d天%d小时后",minutes/1440,(minutes/60)%24);
-  else if (minutes>=60) snprintf(relative,sizeof relative,app.localeEn?"in %dh %dm":"%d小时%d分后",minutes/60,minutes%60);
-  else snprintf(relative,sizeof relative,app.localeEn?"in %dm":"%d分钟后",minutes);
-  int limit=max(58,204-spacedWidth(relative));
-  DT(fitText(String(stamp)+" "+label,limit),15,207);
-  datum(MR_DATUM);spr.setTextColor(C_ACC,C_BG);DT(relative,225,207);
-}
-
-// ---------------- 日历 ----------------
-inline void pageCalendar() {
-  struct tm lt;
-  localTm(lt);
-
-  if (!reminders::clockReady(time(nullptr))) { drawNextReminder(); return; }
-  int y=lt.tm_year+1900, m=lt.tm_mon+1, today=lt.tm_mday;
-  if (!app.calRows || app.calYear!=y || app.calMonth!=m || app.calToday!=today)
-    buildLocalCalendar(y,m,today);
-
-  char head[32];
-  if (app.localeEn) snprintf(head, sizeof(head), "%d %s", y, MON_NAME(m));
-  else snprintf(head, sizeof(head), "%d年%d月", y, m);
-  datum(TL_DATUM);
-  spr.setTextColor(C_TXT, C_BG);
-  DT(head, 16, 10);
-
-  datum(TR_DATUM);
-  spr.setTextColor(C_FAINT, C_BG);
-  DT(WD_FULL(wdMon(lt)), 224, 10);
-
-  spr.drawFastHLine(18, 40, 204, C_SEAM2);
-
-  const int x0 = 20, cw = 29, y0 = 56, ch = 19;
-  datum(MC_DATUM);
-  for (int c = 0; c < 7; c++) {
-    spr.setTextColor(C_FAINT, C_BG);
-    DT(WD_SHORT(c), x0 + c * cw + cw / 2, 48);
-  }
-
-  for (int r = 0; r < app.calRows && r < 6; r++) {
-    for (int c = 0; c < 7; c++) {
-      int d = app.cal[r][c];
-      if (!d) continue;
-      int cx = x0 + c * cw + cw / 2;
-      int cy = y0 + r * ch + ch / 2;
-      char num[4];
-      snprintf(num, sizeof(num), "%d", d);
-      if (d == today) {
-        spr.fillCircle(cx, cy, 10, C_ACC);
-        spr.setTextColor(C_BG, C_ACC);
-        DT(num, cx, cy);
-      } else {
-        spr.setTextColor((c >= 5) ? C_FAINT : C_TXT, C_BG);
-        DT(num, cx, cy);
-      }
-    }
-  }
-  drawNextReminder();
-}
-
-// ---------------- 天气 ----------------
-inline void pageWeather() {
-  datum(TL_DATUM);
-  spr.setTextColor(C_DIM, C_BG);
-  DT(app.city.length() ? app.city : "—", 16, 14);
-
-  if (app.aqi >= 0) {
-    char aq[16];
-    snprintf(aq, sizeof(aq), "AQI %d", app.aqi);
-    int w = spacedWidth(sanitize(aq)) + 16;
-    uint16_t col = (app.aqi <= 50) ? C_DONE : (app.aqi <= 100) ? C_RUN
-                  : (app.aqi <= 150) ? C_CONFIRM : C_ERR;
-    spr.fillRoundRect(224 - w, 12, w, 24, 12, C_CARD);
-    datum(TR_DATUM);
-    spr.setTextColor(col, C_CARD);
-    DT(aq, 216, 14);
-  }
-
-  if(app.temp==INT_MIN) {
-    spr.fillRoundRect(98,88,44,5,2,C_DIM);
-  } else {
-    char buf[12];
-    snprintf(buf,sizeof(buf),"%d",app.temp);
-    int tw=drawBigTime(buf,108,62,64,C_RUN);
-    datum(ML_DATUM);
-    spr.setTextColor(C_RUN,C_BG);
-    DT(app.wunit=="F" ? "°F" : "°",108+tw/2+6,76);
-  }
-
-  datum(MC_DATUM);
-  spr.setTextColor(C_TXT, C_BG);
-  DT(app.wtext, 120, 152);
-
-  if (app.humidity >= 0) {
-    char hb[32];
-    snprintf(hb, sizeof(hb), "%s %d%%", LL("humidity", ""), app.humidity);
-    spr.setTextColor(C_DIM, C_BG);
-    DT(hb, 120, 178);
-  }
-
-  String lh=(app.wlow==INT_MIN ? String("—") : String(app.wlow)+"°") + " / " +
-            (app.whigh==INT_MIN ? String("—") : String(app.whigh)+"°");
-  datum(BL_DATUM);
-  spr.setTextColor(C_DIM, C_BG);
-  DT(lh, 16, 218);
-
-  if (app.obsTime.length()) {
-    datum(BR_DATUM);
-    spr.setTextColor(C_FAINT, C_BG);
-    DT(app.obsTime, 224, 218);
-  }
-}
-
-// ---------------- 待办 ----------------
-inline void pageTodo() {
-  datum(TL_DATUM);
-  spr.setTextColor(C_DIM, C_BG);
-  int open = 0;
-  for (int i = 0; i < app.todoCount; i++) if (!app.todos[i].done) open++;
-  String head = String(LL("open_todos", "{n}"));
-  head.replace("{n}", String(open));
-  DT(head, 16, 32);
-
-  if (app.todoCount == 0) {
-    datum(MC_DATUM);
-    spr.setTextColor(C_DIM, C_BG);
-    DT(LL("no_todo", "—"), 120, 130);
-    return;
-  }
-
-  for (int i = 0; i < app.todoCount && i < 4; i++) {
-    int y = 72 + i * 34;
-    if (app.todos[i].done) {
-      spr.drawRect(16, y + 4, 12, 12, C_DONE);
-      spr.drawLine(18, y + 10, 21, y + 13, C_DONE);
-      spr.drawLine(21, y + 13, 26, y + 7, C_DONE);
-    } else {
-      spr.drawRect(16, y + 4, 12, 12, C_FAINT);
-    }
-    datum(TL_DATUM);
-    spr.setTextColor(app.todos[i].done ? C_FAINT : C_TXT, C_BG);
-    DT(fitText(app.todos[i].text, 178), 36, y);
-  }
-}
-
-// ---------------- 倒计时 ----------------
-inline void pageTimer() {
-  using reminders::Phase;
-  const auto phase=local_reminders::focus.saved.phase;
-  bool active=phase==Phase::Running || phase==Phase::Paused;
-  bool showFocus=active || !app.timerTotal || (phase==Phase::Done && !app.timerRunning);
-  bool running=showFocus ? phase==Phase::Running : app.timerRunning;
-  datum(MC_DATUM); spr.setTextColor(C_DIM,C_BG);
-  String title=showFocus ? (app.localeEn?"25 min focus":"25分钟专注") :
-      ((!local_reminders::schedule.quiet.hideLabels && app.timerLabel.length()) ? app.timerLabel :
-       String(app.localeEn?"Timer":"倒计时"));
-  DT(fitText(title,210),120,37);
-  int sec=showFocus?local_reminders::focus.left(millis()):currentTimer();
-  char digits[16]; snprintf(digits,sizeof digits,"%02d:%02d",sec/60,sec%60);
-  if (!showFocus && local_reminders::remoteWaiting) {
-    datum(MC_DATUM);spr.setTextColor(C_DIM,C_BG);DT("--:--",120,96);
-  } else drawBigTime(digits,120,70,strlen(digits)>5?42:58,running?C_DONE:C_TXT);
-  spr.setTextColor(running?C_DONE:C_DIM,C_BG);
-  const char *status=running ? (app.localeEn?"Running":"运行中") :
-      (showFocus && phase==Phase::Done)?(app.localeEn?"Finished":"已完成"):
-      (active || (!showFocus && app.timerTotal))?(app.localeEn?"Paused":"已暂停"):(app.localeEn?"Ready":"就绪");
-  if ((showFocus && local_reminders::focus.waiting) || (!showFocus && local_reminders::remoteWaiting)) status=app.localeEn?"Waiting for clock":"等待校时";
-  DT(status,120,153);
-  const char *gesture=phase==Phase::Running ? (app.localeEn?"Hold 1s, release to pause":"按住1秒松开暂停") :
-      phase==Phase::Paused ? (app.localeEn?"Hold 1s, release to resume":"按住1秒松开继续"):
-      (app.localeEn?"Hold 1s, release for focus":"按住1秒松开启动专注");
-  spr.setTextColor(C_ACC,C_BG);DT(fitText(gesture,222),120,187);
-  if (!local_reminders::allowed()) {spr.setTextColor(C_DIM,C_BG);DT(app.localeEn?"Quiet":"免打扰",120,208);}
-}
-
-// ---------------- 行情页 ----------------
-inline const char* mkTag(const String& st) {
-  if (st == "PRE") return "PRE";
-  if (st == "REGULAR") return "LIVE";
-  if (st == "POST") return "AH";
-  if (st == "24H") return "24H";
-  return "CLOSE";
-}
-
-inline uint16_t mkColor(const String& st) {
-  if (st == "PRE") return C_RUN;
-  if (st == "REGULAR") return C_DONE;
-  if (st == "POST") return 0x5D3F;
-  if (st == "24H") return C_DONE;
-  return C_FAINT;
-}
-
-inline const char* mkExch(const String& ex, const String& st) {
-  if (st == "24H") return "CRYPTO";
-  if (ex.indexOf("Nasdaq") >= 0) return "NASDAQ";
-  if (ex.indexOf("NYSE") >= 0) return "NYSE";
-  if (ex.indexOf("BATS") >= 0) return "CBOE";
-  if (ex.indexOf("ARCA") >= 0) return "ARCA";
-  if (ex.length() == 0) return "";
-  return "US";
-}
-
-inline void mkPrice(char* buf, size_t n, float v) {
-  if (v >= 1000) snprintf(buf, n, "%.2f", v);
-  else if (v >= 1) snprintf(buf, n, "%.2f", v);
-  else snprintf(buf, n, "%.4f", v);
-}
-
-inline void pageMarket() {
-  datum(TL_DATUM);
-  spr.setTextColor(C_FAINT, C_BG);
-  DT("MARKETS", 14, 2);
-  spr.setTextColor(C_ACC, C_BG);
-  DT(app.marketRange, 92, 2);
-
-  if (app.marketCount == 0) {
-    datum(MC_DATUM);
-    spr.setTextColor(C_DIM, C_BG);
-    DT(LL("market_empty", "No data"), 120, 124);
-    return;
-  }
-
-  int cnt = app.marketCount > 3 ? 3 : app.marketCount;
-  int h = (cnt >= 3) ? 62 : 80;
-  const int x0 = 12, w = 216, gap = 7;
-  int y = 24;
-
-  for (int i = 0; i < cnt; i++) {
-    MarketSym& m = app.market[i];
-    bool up = (m.pct >= 0);
-    uint16_t col = up ? (app.usColors ? C_DONE : C_ERR)
-                     : (app.usColors ? C_ERR : C_DONE);   // 美国绿涨 / 中国红涨
-
-    spr.fillRoundRect(x0, y, w, h, 10, C_CARD);
-
-    // 第一行：ticker + 价格
-    datum(TL_DATUM);
-    spr.setTextColor(C_TXT, C_BG);
-    DT(fitText(m.ticker.length() ? m.ticker : m.id, 78), x0 + 10, y + 3);
-
-    char pb[16];
-    mkPrice(pb, sizeof(pb), m.price);
-    datum(TR_DATUM);
-    spr.setTextColor(col, C_BG);
-    DT(pb, x0 + w - 10, y + 3);
-
-    // 第二行：交易所 · 状态 + 涨跌幅
-    spr.fillCircle(x0 + 15, y + 33, 2, mkColor(m.state));
-    datum(TL_DATUM);
-    spr.setTextColor(C_FAINT, C_BG);
-    DT(mkExch(m.exch, m.state), x0 + 22, y + 24);
-    spr.setTextColor(mkColor(m.state), C_BG);
-    DT(mkTag(m.state), x0 + 78, y + 24);
-
-    char cb[16];
-    snprintf(cb, sizeof(cb), "%+.2f%%", m.pct);
-    datum(TR_DATUM);
-    spr.setTextColor(col, C_BG);
-    DT(cb, x0 + w - 10, y + 24);
-
-    // 第三行：走势（面积 + 折线 + 昨收虚线）
-    int gx = x0 + 10, gy = y + (cnt >= 3 ? 46 : 50);
-    int gw = w - 20, gh = (cnt >= 3 ? 14 : 26);
-    if (m.n >= 2) {
-      float mn = m.series[0], mx = m.series[0];
-      for (int k = 1; k < m.n; k++) {
-        if (m.series[k] < mn) mn = m.series[k];
-        if (m.series[k] > mx) mx = m.series[k];
-      }
-      if (m.prev > 0) {
-        if (m.prev < mn) mn = m.prev;
-        if (m.prev > mx) mx = m.prev;
-      }
-      float span = mx - mn;
-      bool flat = span < 1e-4f;
-      auto norm = [&](float v) -> float { return flat ? 0.5f : (v - mn) / span; };
-
-      int px_ = gx, py_ = gy + gh - 1;
-      for (int k = 0; k < m.n; k++) {
-        int px = gx + (int)((long)k * (gw - 1) / (m.n - 1));
-        int py = gy + gh - 1 - (int)(norm(m.series[k]) * (gh - 1));
-        if (k > 0) {
-          int lo = min(py_, py), hi = max(py_, py);
-          for (int xx = (px_ + 1); xx <= px; xx++) {
-            int yy = py_ + (long)(py - py_) * (xx - px_) / max(1, px - px_);
-            spr.drawFastVLine(xx, yy + 1, gy + gh - yy - 1, C_SEAM2);
-          }
-          thickLine(px_, py_, px, py, 2, col);
-        }
-        px_ = px;
-        py_ = py;
-      }
-
-      if (m.prev > 0 && !flat) {
-        int by = gy + gh - 1 - (int)(norm(m.prev) * (gh - 1));
-        for (int xx = gx; xx < gx + gw; xx += 4) {
-          spr.drawFastHLine(xx, by, 2, C_FAINT);
-        }
-      }
-    } else {
-      datum(MC_DATUM);
-      spr.setTextColor(C_FAINT, C_BG);
-      DT(LL("market_warming", "sampling"), gx + gw / 2, gy + gh / 2 - 8);
-    }
-
-    y += h + gap;
-  }
-}
+#include "desktop_pages.h"
+using desktop_pages::pageAgent;
+using desktop_pages::pageCalendar;
+using desktop_pages::pageWeather;
+using desktop_pages::pageTodo;
+using desktop_pages::pageTimer;
+using desktop_pages::pageMarket;
+using desktop_pages::reminderName;
 
 // ---------------- 闹钟覆盖层 ----------------
 inline void drawAlarmOverlay() {
   if (!app.alarmActive) return;
-  spr.fillSprite(C_BG);
-  spr.drawCircle(120, 84, 26, C_RUN);
-  spr.drawLine(120, 68, 120, 86, C_RUN);
-  spr.drawLine(120, 86, 131, 92, C_RUN);
+  const uint16_t bg=0x18e3, face=0x31c7, amber=0xf5b0;
+  spr.fillSprite(bg);
+  spr.fillSmoothCircle(120,65,34,face,bg);
+  spr.drawArc(120,65,28,28,0,360,amber,face);
+  for (int i=0;i<12;i++) {
+    float a=i*PI_F/6, x=sinf(a), y=-cosf(a);
+    spr.drawWideLine(120+22*x,65+22*y,120+25*x,65+25*y,1.3f,amber);
+  }
+  spr.drawWideLine(120,50,120,65,2.6f,C_TXT);
+  spr.drawWideLine(120,65,130,71,2.6f,C_TXT);
+  spr.drawSpot(120,65,2,amber);
 
   datum(MC_DATUM);
-  spr.setTextColor(C_RUN, C_BG);
+  spr.setTextColor(amber,bg);
   DT(local_reminders::noticeKind!=reminders::Kind::None ? reminderName(local_reminders::noticeKind) :
-     LL("alarm","ALARM"),120,136);
-  spr.setTextColor(C_TXT, C_BG);
-  DT(app.alarmTime, 120, 164);
-  spr.setTextColor(C_DIM, C_BG);
-  if (!local_reminders::schedule.quiet.hideLabels) DT(fitText(app.alarmLabel,206),120,190);
+     LL("alarm","ALARM"),120,117);
+  spr.setTextColor(C_TXT,bg);
+  if (app.alarmTime.length()) {
+    const char *time=app.alarmTime.c_str();
+    if (app.alarmTime.length()<=5 && strspn(time,"0123456789:")==app.alarmTime.length()) {
+      const auto &font=clock_numerals::metric;
+      desktop_pages::figure(time,font,120-desktop_pages::figureWidth(time,font)/2,148-font.h/2,0xf2ebdc);
+    } else DT(fitText(app.alarmTime,200),120,149);
+  }
+  spr.setTextColor(0xce37,bg);
+  if (!local_reminders::schedule.quiet.hideLabels) DT(fitText(app.alarmLabel,206),120,182);
   if (local_reminders::noticeKind!=reminders::Kind::None) {
     String hint=app.localeEn?"Tap to dismiss":"轻点关闭";
     if(local_reminders::noticeQuiet) hint=String(app.localeEn?"Quiet | ":"免打扰 ")+hint;
-    DT(hint,120,211);
+    spr.drawFastHLine(88,202,64,face);
+    DT(hint,120,220);
   }
 }
 
@@ -624,10 +222,17 @@ inline void drawAlarmOverlay() {
 inline void pageDots() {
   int cur=navigation.order.position(navigation.current);
   int count=navigation.order.count;
-  int gap=11, base=120-(count-1)*gap/2;
+  if (count < 2) return;
+  const bool paper=app.page=="clock" && app.face=="minimal";
+  const bool amber=app.page=="clock" && app.face=="pixel";
+  uint16_t active=paper?0x3b2a:(amber?0xf60e:0x9694);
+  uint16_t inactive=paper?0x9cec:(amber?0x6a64:0x4249);
+  int base=120-(8+(count-1)*3+(count-1)*6)/2;
   for (int i=0;i<count;i++) {
-    int r = (i == cur) ? 3 : 2;
-    spr.fillCircle(base + i * gap, 230, r, (i == cur) ? C_ACC : C_SEAM2);
+    int w=i==cur?8:3;
+    if (i==cur) spr.drawWideLine(base+1,231,base+w-2,231,3,active);
+    else spr.drawSpot(base+1,231,1.5f,inactive);
+    base+=w+6;
   }
 }
 
@@ -653,6 +258,8 @@ inline void drawSelfTest() {
   DT("240 x 240", 120, 96);
   spr.setTextColor(C_ACC, TFT_BLACK);
   DT("4 corners = edge", 120, 150);
+  const uint16_t channels[]={TFT_RED,TFT_GREEN,TFT_BLUE,TFT_WHITE};
+  for (int i=0;i<4;++i) spr.fillRoundRect(76+i*23,180,19,5,2,channels[i]);
   spr.pushSprite(0, 0);
 }
 
@@ -670,45 +277,73 @@ inline void uiBegin() {
 
 inline void drawWifiBoot() {
   tft.fillScreen(C_BG);
+  tft.setTextSize(1);
+  tft.fillSmoothCircle(120,69,29,C_CARD,C_BG);
+  for (int r=10;r<=21;r+=5)
+    tft.drawArc(120,80,r,r-1,140,220,C_ACC,C_CARD);
+  tft.fillCircle(120,80,2,C_ACC);
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(TFT_WHITE, C_BG);
-  tft.drawString("TF-X1", 120, 66, 4);
-  tft.drawString("Connecting to Wi-Fi", 120, 120, 2);
-  tft.setTextColor(C_ACC, C_BG);
-  tft.drawString("Hold touch 3s for Wi-Fi setup", 120, 183, 2);
+  tft.drawString("TF-X1",120,123,4);
+  tft.setTextColor(0xc616,C_BG);
+  tft.drawString("Connecting to Wi-Fi",120,155,2);
+  tft.drawFastHLine(101,182,38,C_EDGE);
+  tft.drawString("Hold touch 3s for Wi-Fi setup",120,207,2);
 }
 
 inline void drawWifiSetup() {
   // Built-in GLCD font has a fixed six-pixel advance. At scale 3 the
   // twelve-character password occupies 216 of the panel's 240 pixels.
-  tft.fillScreen(TFT_BLACK);
+  tft.fillScreen(C_BG);
   tft.setTextDatum(TL_DATUM);
-  tft.setTextFont(1);
-  tft.setTextSize(2);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  int titleWidth = tft.drawString("Wi-Fi setup", 12, 12, 1);
+  tft.setTextSize(1);
+  tft.setTextColor(TFT_WHITE,C_BG);
+  int titleWidth=tft.drawString("Wi-Fi setup",12,8,4);
   ota_health::require(titleWidth > 0, "setup_font");
-  tft.setTextSize(1);
-  tft.drawString("1. Join this network on your phone", 12, 45, 1);
+  tft.setTextColor(0xc616,C_BG);
+  tft.drawString("1. Join this network on your phone",12,40,2);
+  tft.setTextColor(TFT_WHITE,C_BG);
+  tft.drawString(g_apSsid,12,59,4);
+  tft.fillRoundRect(5,91,230,65,10,C_CARD);
+  tft.setTextColor(0xc616,C_CARD);
+  tft.drawString("Hotspot password",12,96,2);
+  tft.setTextColor(0xa6f8,C_CARD);
   tft.setTextSize(3);
-  tft.drawString(g_apSsid, 12, 62, 1);
-  tft.setTextSize(2);
-  tft.drawString("Hotspot password", 12, 102, 1);
-  tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-  tft.setTextSize(3);
-  tft.drawString(g_apPassword, 12, 127, 1);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.drawString(g_apPassword,12,120,1);
   tft.setTextSize(1);
-  tft.drawString("2. Open in your phone browser", 12, 169, 1);
-  tft.setTextSize(2);
-  tft.drawString("http://" + WiFi.softAPIP().toString(), 12, 185, 1);
+  tft.setTextColor(0xc616,C_BG);
+  tft.drawString("2. Open in your phone browser",12,164,2);
+  tft.setTextColor(TFT_WHITE,C_BG);
+  tft.drawString("http://" + WiFi.softAPIP().toString(),12,185,2);
   const char *status = "Hold touch 3s to cancel";
   if (setupPhase == SetupPhase::Testing) status = "Testing home Wi-Fi...";
   if (setupPhase == SetupPhase::Failed) status = "Try again on your phone";
   if (setupPhase == SetupPhase::Joined) status = "Saved. Restarting...";
   if (setupPhase == SetupPhase::Cancel) status = "Returning to device...";
   tft.setTextSize(1);
-  tft.drawString(status, 12, 220, 1);
+  tft.drawFastHLine(12,211,216,C_EDGE);
+  tft.setTextColor(setupPhase==SetupPhase::Failed ? 0xf5b0 : 0xc616,C_BG);
+  tft.drawString(status,12,216,2);
+}
+
+inline void drawOtaProgress(int percent,bool first) {
+  constexpr uint16_t mint=0x9694;
+  if (first) {
+    tft.fillScreen(C_BG);
+    tft.setTextSize(1);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(TFT_WHITE,C_BG);
+    tft.drawString("Firmware update",120,40,4);
+    tft.setTextColor(0xc616,C_BG);
+    tft.drawString("Keep the screen powered",120,206,2);
+  }
+  int p=constrain(percent,0,100);
+  tft.drawArc(120,122,47,43,0,360,C_EDGE,C_BG);
+  if (p) tft.drawArc(120,122,47,43,p==100 ? 0 : 180,p==100 ? 360 : (180+p*360/100)%360,mint,C_BG);
+  tft.fillRect(83,102,74,37,C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(TFT_WHITE,C_BG);
+  tft.drawString(String(p)+"%",120,122,4);
 }
 
 inline void drawClockFace() {
@@ -804,14 +439,22 @@ inline void render(bool animate = true) {
 
   // 灾害预警条：有预警时压在底部，盖住页码点（有告警比页码重要）
   if (app.alertCount > 0 && app.alertEvent.length()) {
-    uint16_t bg = (app.alertSev == "Extreme" || app.alertSev == "Severe") ? 0xA000 : 0xB3E0;
+    bool severe=app.alertSev=="Extreme" || app.alertSev=="Severe";
+    uint16_t bg=severe?0x50e4:0x39c5, ink=severe?0xfbcf:0xf650;
     spr.fillRect(0, 220, 240, 20, bg);
-    spr.setTextDatum(ML_DATUM);
-    spr.setTextColor(TFT_WHITE, bg);
-    spr.setTextFont(1);
-    String txt = app.alertEvent;
-    if (app.alertCount > 1) txt += " +" + String(app.alertCount - 1);
-    spr.drawString(txt, 8, 230, 1);
+    spr.drawFastHLine(0,220,240,ink);
+    spr.fillTriangle(9,234,14,224,19,234,ink);
+    spr.drawFastVLine(14,228,3,bg);
+    spr.drawPixel(14,232,bg);
+    datum(ML_DATUM);
+    spr.setTextColor(TFT_WHITE,bg);
+    String more=app.alertCount>1 ? String("+")+String(app.alertCount-1) : String();
+    DT(fitText(app.alertEvent,205-(more.length()?spacedWidth(more)+8:0)),26,230);
+    if (more.length()) {
+      datum(MR_DATUM);
+      spr.setTextColor(ink,bg);
+      DT(more,231,230);
+    }
   } else {
     pageDots();
   }
