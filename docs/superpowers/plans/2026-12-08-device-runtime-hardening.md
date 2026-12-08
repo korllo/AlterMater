@@ -1,6 +1,6 @@
 # AlterMater runtime hardening implementation plan
 
-**Status: complete for the A0-approved candidate scope (2026-12-08).** Tasks 1–3 are implemented and verified. Portal, PostgreSQL, ACK and ESP32 TLS are design-only gates; no production integration is authorized by this plan.
+**Status: complete for the A0-approved candidate scope (2026-12-08).** Tasks 1–3 are implemented and verified. Existing-candidate default backfill increments the relevant sync/market revision. Portal, PostgreSQL, ACK and ESP32 TLS are design-only gates; no production integration is authorized by this plan.
 
 **Goal:** Harden the independent SQLite runtime, validate complete per-device legacy payloads, and publish integration designs for Portal, PostgreSQL, command ACK and ESP32 TLS.
 
@@ -40,7 +40,7 @@
 - [x] Record exact tests, CI results, source SHAs and all NOT_RUN gates.
 
 ## Verification
-- GitHub Actions run 48010970074 on code/test commit 337436c511cbb22418824a8ed9a27484f48c162e: 81/81 tests passed, 0 failures/errors/skips.
-- Suite counts: runtime 19, loopback HTTP 32, host TLS 9, SQLite/schema/payload hardening 21.
+- GitHub Actions run 48011781025 on code/test commit 069bbb234d6ad94c964e352303a673af52985f04: 82/82 tests passed, 0 failures/errors/skips.
+- Suite counts: runtime 19, loopback HTTP 32, host TLS 9, SQLite/schema/payload hardening 22.
 - Backend syntax check, import/boot smoke test, bash syntax and systemd lint all succeeded.
 - Production Portal, native PostgreSQL, firmware build/parser, ESP32 TLS/OTA, hardware, deployment and migration remain NOT_RUN.

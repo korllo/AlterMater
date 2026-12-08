@@ -1,4 +1,4 @@
-GitHub Actions run 48010970074; job 147288553940 (backend)
+GitHub Actions run 48011781025; job 147291185836 (backend)
 Runner image: ubuntu-26.04, image version 20261129.15.1
 Python: 3.12.16
 Execution: python -m unittest discover -s tests -v
@@ -65,6 +65,7 @@ test_wait_rejects_nonfinite_or_unbounded_duration (test_device_runtime.RuntimeTe
 test_wrong_device_token_denied (test_device_runtime.RuntimeTests.test_wrong_device_token_denied) ... ok
 test_database_directory_db_and_wal_sidecars_are_private (test_device_runtime_hardening.RuntimeHardeningTests.test_database_directory_db_and_wal_sidecars_are_private) ... ok
 test_database_symlink_fails_closed (test_device_runtime_hardening.RuntimeHardeningTests.test_database_symlink_fails_closed) ... ok
+test_existing_candidate_rows_backfill_defaults_and_bump_revisions (test_device_runtime_hardening.RuntimeHardeningTests.test_existing_candidate_rows_backfill_defaults_and_bump_revisions) ... ok
 test_existing_database_with_group_or_other_access_fails_closed (test_device_runtime_hardening.RuntimeHardeningTests.test_existing_database_with_group_or_other_access_fails_closed) ... ok
 test_existing_insecure_shm_sidecar_fails_closed (test_device_runtime_hardening.RuntimeHardeningTests.test_existing_insecure_shm_sidecar_fails_closed) ... ok
 test_existing_insecure_wal_sidecar_fails_closed (test_device_runtime_hardening.RuntimeHardeningTests.test_existing_insecure_wal_sidecar_fails_closed) ... ok
@@ -86,6 +87,6 @@ test_timezone_locale_and_calendar_are_independent_per_device (test_device_runtim
 test_wrong_directory_owner_fails_closed (test_device_runtime_hardening.RuntimeHardeningTests.test_wrong_directory_owner_fails_closed) ... ok
 
 ----------------------------------------------------------------------
-Ran 81 tests in 2.535s
+Ran 82 tests in 2.930s
 
 OK

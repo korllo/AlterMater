@@ -23,7 +23,7 @@ The parent directory must already exist and be private. Example for a dedicated 
 
 SQLite is required to use WAL and FULL synchronous mode. Every operation opens its own short-lived connection, starts a transaction, checks the DB and sidecar paths while the connection is active, and checks again before releasing the transaction.
 
-Existing files are never silently chmod'ed or repaired. An unsafe mode, owner, hard link, symlink, non-regular file or unsafe parent causes a PermissionError before application data is read or written. The candidate does not clean up WAL/SHM files manually. A valid existing candidate database is backfilled with missing default state and market fields inside a transaction; malformed or out-of-schema persisted content fails closed for inspection.
+Existing files are never silently chmod'ed or repaired. An unsafe mode, owner, hard link, symlink, non-regular file or unsafe parent causes a PermissionError before application data is read or written. The candidate does not clean up WAL/SHM files manually. A valid existing candidate database is backfilled with missing default state and market fields inside a transaction. When state or market defaults are added, the corresponding revision is incremented so a client holding the previous revision receives the completed payload on its next poll; malformed or out-of-schema persisted content fails closed for inspection.
 
 These checks protect against other local UIDs and unsafe path substitution. They are not a defence against a malicious process running as the same service UID or a compromised host.
 
