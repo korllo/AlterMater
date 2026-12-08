@@ -13,6 +13,8 @@ PROBE_MAX_GAP = 120
 SENT = "服务器已发送更新，尚未收到设备确认"
 ACCEPTED = "设备已接收更新，等待新版固件上线"
 ACTIVE = ("queued", "installing")
+BOOT_RECEIPT_VERSION = (0, 4, 6)
+OTA_PARTITIONS = ("app0", "app1")
 FAILURES = {3: "设备无法校验更新清单", 4: "设备的更新分区或可用空间不足",
             5: "写入固件或计算摘要失败", 6: "下载中断或超时", 7: "下载的固件摘要不符",
             8: "设备无法保存启动记录或启用新分区", 9: "更新被重启打断或新版本未启动"}
@@ -23,6 +25,15 @@ def version(value):
         return None
     match = re.fullmatch(r"(?:tfx1-|v)?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})", value or "")
     return tuple(map(int, match.groups())) if match else None
+
+
+def needs_validated_boot(attempt):
+    return (version(attempt.get("target")) or ()) >= BOOT_RECEIPT_VERSION
+
+
+def unverified_success(attempt):
+    return (attempt.get("status") == "succeeded" and needs_validated_boot(attempt)
+            and attempt.get("validated_partition") not in OTA_PARTITIONS)
 
 
 def trusted_origin(origin):
@@ -43,6 +54,8 @@ def finish(state, status, message, now):
     remove_command(state, attempt["id"])
     attempt.update(status=status, message=message, updated_at=now)
     if status == "succeeded":
+        attempt.pop("unconfirmed", None)
+        attempt.pop("timed_out", None)
         attempt["progress"] = 100
     return True
 
@@ -51,14 +64,26 @@ def reconcile(state, now, release, reported="", capable=None):
     attempt = state.get("_firmware_update")
     if not attempt:
         return False
+    changed = False
+    if unverified_success(attempt):
+        # An earlier server could settle this version from a heartbeat alone.
+        attempt.update(status="installing", target_seen=True, progress=None, updated_at=now)
+        changed = True
+    target_report = bool(reported) and version(reported) == version(attempt["target"])
     late_boot = attempt["status"] == "failed" and (attempt.get("timed_out") or attempt.get("unconfirmed")) and attempt["offers"]
-    if (late_boot or attempt["status"] == "installing") and version(reported) == version(attempt["target"]):
+    if target_report and (late_boot or attempt["status"] == "installing") and not needs_validated_boot(attempt):
         return finish(state, "succeeded", "设备已运行更新后的版本", now)
     if attempt["status"] not in ACTIVE:
-        return False
+        return changed
     if now >= attempt["deadline"]:
         attempt["timed_out"] = True
         return finish(state, "failed", "设备未在时限内确认更新，可在设备在线后重试", now)
+    if target_report and attempt["status"] == "installing":
+        if not attempt.get("target_seen"):
+            remove_command(state, attempt["id"])
+            attempt.update(target_seen=True, updated_at=now)
+            changed = True
+        return changed
     if capable is False:
         return finish(state, "failed", "设备当前未报告安全更新能力", now)
     if reported and version(reported) != version(attempt["source"]):
@@ -69,7 +94,7 @@ def reconcile(state, now, release, reported="", capable=None):
         if any(q["id"] == attempt["id"] for q in state["cmd"]):
             remove_command(state, attempt["id"])
             return True
-    return False
+    return changed
 
 
 def status(state, release, origin, now):
@@ -81,8 +106,9 @@ def status(state, release, origin, now):
     running, target = version(current), version(latest)
     eligible = bool(target and running and target > running and device.get("ack_commands") and
                     live and trusted_origin(origin))
-    phase = attempt.get("status")
-    if phase in ACTIVE or (phase == "failed" and attempt["target"] == latest and current == attempt["source"]) or (
+    phase = "installing" if unverified_success(attempt) else attempt.get("status")
+    if phase in ACTIVE or (phase == "failed" and attempt["target"] == latest and
+                           (current == attempt["source"] or (needs_validated_boot(attempt) and running == target))) or (
             phase == "succeeded" and attempt["target"] == latest and running == target):
         key, message = phase, attempt["message"]
     elif not latest or not trusted_origin(origin):
@@ -96,7 +122,9 @@ def status(state, release, origin, now):
     else:
         key, message = "available", "有新版本可更新"
     confirmed = bool(attempt.get("acknowledged") or attempt.get("progress") is not None or attempt.get("error_code") or key == "succeeded")
-    if key == "installing" and attempt.get("progress") is None:
+    if key == "installing" and (attempt.get("target_seen") or unverified_success(attempt)):
+        message = "设备已报告目标版本，等待启动自检和运行分区确认"
+    elif key == "installing" and attempt.get("progress") is None:
         message = ACCEPTED if confirmed else SENT
     relevant = key in (*ACTIVE, "failed", "succeeded")
     return {"current": current, "latest": latest, "status": key, "message": message,
@@ -141,7 +169,7 @@ def recover_old_delivery(state, now, release, origin, reported, capable):
     attempt = state.get("_firmware_update") or {}
     if (attempt.get("status") != "installing" or "offer_limit" in attempt or not capable
             or version(reported) != (0, 4, 1) or version(attempt["source"]) != version(reported)
-            or attempt.get("acknowledged") or attempt.get("progress") is not None
+            or attempt.get("target_seen") or attempt.get("acknowledged") or attempt.get("progress") is not None
             or now >= attempt["deadline"] or not release.get("ok") or not trusted_origin(origin)
             or release["version"] != attempt["target"] or release["sha256"] != attempt["digest"]
             or version(release["version"]) <= version(reported)):
@@ -168,7 +196,7 @@ def observe_legacy_sync(state, now, reported, capable, revision):
     if (attempt.get("status") != "installing" or not capable
             or running not in {(0, 4, 1), (0, 4, 2), (0, 4, 3), (0, 4, 4)}
             or version(attempt["source"]) != running or not attempt["offers"]
-            or attempt.get("acknowledged") or attempt.get("progress") is not None):
+            or attempt.get("target_seen") or attempt.get("acknowledged") or attempt.get("progress") is not None):
         return False
     exhausted = (attempt["offers"] >= attempt.get("offer_limit", MAX_OFFERS) or
                  now >= attempt.get("offer_until", attempt["started_at"] + OFFER_SECONDS))
@@ -195,7 +223,7 @@ def deliverable(state, item, now):
     attempt = state.get("_firmware_update") or {}
     if attempt.get("id") != item["id"] or attempt.get("status") not in ACTIVE or now >= attempt["deadline"]:
         return False
-    if attempt.get("acknowledged") or attempt.get("progress") is not None:
+    if attempt.get("target_seen") or attempt.get("acknowledged") or attempt.get("progress") is not None:
         return False
     return (not attempt["offers"] or
             (attempt["offers"] < attempt.get("offer_limit", MAX_OFFERS) and
@@ -215,16 +243,32 @@ def offer(state, now):
 def event(state, data, now):
     attempt = state.get("_firmware_update") or {}
     kind, ident = data.get("type"), data.get("cmd_id")
-    late_receipt = attempt.get("status") == "failed" and attempt.get("unconfirmed") and attempt.get("offers")
-    late_boot = kind == "ota_ok" and attempt.get("status") == "failed" and attempt.get("timed_out") and attempt.get("offers")
-    if attempt.get("status") != "installing" and not (late_receipt or late_boot):
+    target = attempt.get("target")
+    reported = data.get("fw")
+    slot = data.get("partition")
+    tagged = bool(ident) and ident == attempt.get("id") and data.get("target_version") == target
+    rollback = (kind == "ota_fail_9" and tagged and needs_validated_boot(attempt)
+                and version(reported) == version(attempt.get("source")))
+    if rollback and attempt.get("validated_partition") in OTA_PARTITIONS:
+        if slot not in OTA_PARTITIONS or slot == attempt["validated_partition"]:
+            return False
+    pending = attempt.get("status") == "installing" or unverified_success(attempt)
+    late = attempt.get("status") == "failed" and attempt.get("offers") and (
+        attempt.get("unconfirmed") or (attempt.get("timed_out") and (kind == "ota_ok" or rollback)))
+    if not (pending or late or (rollback and attempt.get("status") == "succeeded")):
         return False
     if ident is not None and ident != attempt["id"]:
         return False
-    if data.get("target_version") and data["target_version"] != attempt["target"]:
+    if data.get("target_version") and data["target_version"] != target:
         return False
-    reported = data.get("fw")
-    if kind == "ota_ok" and version(reported) == version(attempt["target"]):
+    if kind == "ota_ok" and version(reported) == version(target):
+        if needs_validated_boot(attempt):
+            code = data.get("code", 0)
+            if (not tagged or reported != target or data.get("boot_validated") is not True or
+                    type(code) is not int or code != 0 or slot not in OTA_PARTITIONS or
+                    slot == attempt.get("source_partition")):
+                return False
+            attempt["validated_partition"] = slot
         state["device"].update(fw=reported, last_seen=now)
         return finish(state, "succeeded", "设备重启并确认已运行新版本", now)
     if version(reported) != version(attempt["source"]):
@@ -234,14 +278,21 @@ def event(state, data, now):
         if not ident and not attempt["legacy_failure_safe"]:
             return False  # An untagged retry from an earlier attempt is ambiguous.
         code = int(failure[1])
+        if code == 9 and needs_validated_boot(attempt) and (version(reported) or ()) >= (0, 4, 2) and not tagged:
+            return False
         attempt.pop("unconfirmed", None)
+        attempt.pop("timed_out", None)
+        attempt.pop("validated_partition", None)
         attempt["error_code"] = code
+        state["device"].update(fw=reported, last_seen=now)
         return finish(state, "failed", FAILURES.get(code, "设备报告更新失败"), now)
     if ident and kind in ("ota_start", "ota_progress") and now < attempt["deadline"]:
         value = 0 if kind == "ota_start" else data.get("progress")
         old = attempt.get("progress")
         if type(value) is int and 0 <= value <= 100 and (old is None or value > old):
             remove_command(state, attempt["id"])
+            if tagged and slot in OTA_PARTITIONS:
+                attempt.setdefault("source_partition", slot)
             attempt.pop("unconfirmed", None)
             attempt.update(status="installing", progress=value, updated_at=now, message="设备正在下载和校验固件")
             if now < attempt["deadline"]:

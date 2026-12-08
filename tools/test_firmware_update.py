@@ -250,6 +250,97 @@ class FirmwareLifecycleTests(unittest.TestCase):
         self.assertEqual(self.view()["error_code"], 7)
         self.assertFalse(self.s["cmd"])
 
+    def boot_attempt(self, target="tfx1-0.4.6"):
+        self.s["device"]["fw"] = "tfx1-0.4.5"
+        self.release = dict(self.release, version=target)
+        ident = self.start()
+        store.snapshot(acknowledged=True, reported_firmware="tfx1-0.4.5")
+        return {"type": "ota_ok", "cmd_id": ident, "target_version": target, "fw": target,
+                "partition": "app1", "boot_validated": True, "code": 0}
+
+    def test_target_needs_its_own_validated_boot_receipt(self):
+        receipt = self.boot_attempt()
+        target = receipt["target_version"]
+        progress = {**receipt, "type": "ota_start", "fw": "tfx1-0.4.5", "partition": "app0"}
+        self.assertTrue(ota.event(self.s, progress, self.now))
+        self.s["device"]["fw"] = target
+        self.assertTrue(ota.reconcile(self.s, self.now+1, self.release, target, True))
+        self.assertTrue(ota.acknowledge(self.s, receipt["cmd_id"], self.now+1))
+        store.save()
+        self.restart()
+        self.assertEqual(self.view()["status"], "installing")
+        self.assertIn("自检", self.view()["message"])
+        self.assertFalse(self.s["cmd"])
+        for key in ("cmd_id", "target_version", "partition", "boot_validated", "fw"):
+            with self.subTest(missing=key):
+                incomplete = dict(receipt)
+                del incomplete[key]
+                self.assertFalse(ota.event(self.s, incomplete, self.now+2))
+        for wrong in ({"cmd_id": "other-job"}, {"target_version": "tfx1-0.4.7"}, {"fw": "v0.4.6"},
+                      {"boot_validated": False}, {"boot_validated": 1}, {"boot_validated": "true"},
+                      {"partition": "factory"}, {"partition": "app0"}, {"code": 9}):
+            with self.subTest(wrong=wrong):
+                self.assertFalse(ota.event(self.s, {**receipt, **wrong}, self.now+2))
+        self.assertTrue(ota.event(self.s, receipt, self.now+3))
+        self.assertFalse(ota.event(self.s, receipt, self.now+4))
+        self.assertEqual(self.s["_firmware_update"]["validated_partition"], "app1")
+        self.assertEqual(self.view()["status"], "succeeded")
+
+    def test_timeout_can_receive_late_confirmed_boot_but_not_a_heartbeat(self):
+        receipt = self.boot_attempt("tfx1-1.0.0")
+        target = receipt["fw"]
+        self.s["device"]["fw"] = target
+        self.assertTrue(ota.reconcile(self.s, self.now+ota.INSTALL_SECONDS, self.release, target, True))
+        self.assertEqual(self.view()["status"], "failed")
+        self.assertFalse(ota.reconcile(self.s, self.now+ota.INSTALL_SECONDS+1, self.release, target, True))
+        self.assertFalse(ota.event(self.s, {**receipt, "boot_validated": False}, self.now+ota.INSTALL_SECONDS+2))
+        self.assertTrue(ota.event(self.s, receipt, self.now+ota.INSTALL_SECONDS+3))
+        self.assertEqual(self.view()["status"], "succeeded")
+
+    def test_old_partition_rollback_preserves_terminal_failure(self):
+        receipt = self.boot_attempt()
+        target = receipt["fw"]
+        self.s["device"]["fw"] = target
+        ota.reconcile(self.s, self.now+1, self.release, target, True)
+        ota.reconcile(self.s, self.now+ota.INSTALL_SECONDS, self.release)
+        failed = {**receipt, "type": "ota_fail_9", "code": 9, "fw": "tfx1-0.4.5", "partition": "app0"}
+        del failed["boot_validated"]
+        self.assertFalse(ota.event(self.s, {**failed, "cmd_id": "previous-job"}, self.now+ota.INSTALL_SECONDS+1))
+        self.assertTrue(ota.event(self.s, failed, self.now+ota.INSTALL_SECONDS+1))
+        self.assertEqual(self.view()["current"], "tfx1-0.4.5")
+        self.assertEqual(self.view()["error_code"], 9)
+        self.assertFalse(ota.reconcile(self.s, self.now+ota.INSTALL_SECONDS+2, self.release, target, True))
+        self.assertFalse(ota.event(self.s, receipt, self.now+ota.INSTALL_SECONDS+2))
+        self.assertEqual(self.view()["status"], "failed")
+
+    def test_old_server_success_without_health_evidence_is_repaired(self):
+        receipt = self.boot_attempt()
+        self.s["device"]["fw"] = receipt["fw"]
+        self.s["_firmware_update"].update(status="succeeded", progress=100)
+        self.assertEqual(self.view()["status"], "installing")
+        self.assertTrue(ota.reconcile(self.s, self.now+1, self.release))
+        self.assertFalse(ota.reconcile(self.s, self.now+2, self.release, receipt["fw"], True))
+        self.assertTrue(ota.event(self.s, receipt, self.now+3))
+        self.assertEqual(self.view()["status"], "succeeded")
+
+    def test_late_rollback_after_success_requires_the_source_slot(self):
+        receipt = self.boot_attempt()
+        self.assertTrue(ota.event(self.s, receipt, self.now+1))
+        failure = {**receipt, "type": "ota_fail_9", "code": 9, "fw": "tfx1-0.4.5"}
+        self.assertFalse(ota.event(self.s, failure, self.now+2))
+        self.assertTrue(ota.event(self.s, {**failure, "partition": "app0"}, self.now+3))
+        self.assertFalse(ota.event(self.s, receipt, self.now+4))
+        self.assertEqual(self.view()["status"], "failed")
+
+    def test_last_legacy_target_still_accepts_version_heartbeat(self):
+        self.s["device"]["fw"] = "tfx1-0.4.4"
+        self.release = dict(self.release, version="tfx1-0.4.5")
+        self.start()
+        store.snapshot(acknowledged=True, reported_firmware="tfx1-0.4.4")
+        self.s["device"]["fw"] = self.release["version"]
+        self.assertTrue(ota.reconcile(self.s, self.now+1, self.release, self.release["version"], True))
+        self.assertEqual(self.view()["status"], "succeeded")
+
     def test_orphan_command_from_older_server_is_not_replayed(self):
         store.enqueue("OTA:legacy-fixture")
         other = store.enqueue("CHIME:school")

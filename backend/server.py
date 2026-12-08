@@ -501,7 +501,7 @@ class Handler(BaseHTTPRequestHandler):
         active = attempt.get("status") in firmware_update.ACTIVE
         late_receipt = attempt.get("status") == "failed" and (attempt.get("unconfirmed") or
                        (attempt.get("timed_out") and fw == attempt.get("target")))
-        if active or late_receipt:
+        if active or late_receipt or firmware_update.unverified_success(attempt):
             capable = (qs.get("cap") or [""])[0] == "ack1"
             now = store.now_ts()
             release = _firmware_manifest()
