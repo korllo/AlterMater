@@ -114,6 +114,7 @@
     const on = !!state.dev.device_online;
     $("#devDot").className = "dot " + (on ? "on" : "off");
     $("#devText").textContent = on ? "设备在线" : "设备离线";
+    paintOverviewConnection(on);
   }
 
   async function post(url, body) {
@@ -170,6 +171,17 @@
     });
   }
 
+  function paintOverviewConnection(online) {
+    const label = $("#overviewConnection");
+    if (!label) return;
+    const text = online ? "在线" : "离线";
+    label.textContent = text;
+    $("#overviewDot").className = "dot " + (online ? "on" : "off");
+    const badge = $("#overviewBadge");
+    badge.className = "badge " + (online ? "ok" : "muted");
+    badge.textContent = text;
+  }
+
   function renderDevice() {
     const me = state.me || {};
     if (!(me.devices && me.devices.length)) { renderBind(me); return; }
@@ -187,7 +199,7 @@
           <div class="stage"><canvas id="cv" width="240" height="240"></canvas></div>
           <div class="stage-meta">
             <span class="pg">${esc(pageName(cur))}</span>
-            <span class="st"><span class="dot ${d.device_online ? "on" : "off"}"></span>${d.device_online ? "在线" : "离线"} · <span id="overviewFirmware">${esc((dev.fw || "—").replace("tfx1-", "v"))}</span></span>
+            <span class="st"><span id="overviewDot" class="dot"></span><span id="overviewConnection"></span> · <span id="overviewFirmware">${esc((dev.fw || "—").replace("tfx1-", "v"))}</span></span>
           </div>
           <div class="quick" id="quick" role="group" aria-label="快捷切页"></div>
           <a class="btn btn-quiet btn-sm" href="#display">管理展示页</a>
@@ -196,7 +208,7 @@
         <div>
           <div class="card">
             <div class="card-head"><div><h2>这台设备</h2><p>${esc(dev.name || "我的屏幕")}</p></div>
-              ${dev.status === "online" || d.device_online ? `<span class="badge ok">在线</span>` : `<span class="badge muted">离线</span>`}
+              <span id="overviewBadge" class="badge"></span>
             </div>
             <div class="kv">
               <div class="kv-row"><span class="k">设备名称</span><span class="v">${esc(bound.name || "我的屏幕")}</span></div>
@@ -236,6 +248,7 @@
         </div>
       </div>`;
 
+    paintOverviewConnection(!!d.device_online);
     window.FirmwarePanel.mount($("#deviceFirmware"), { mac: state.mac, name: bound.name, current: dev.fw || bound.fw });
     drawPreview();
     updatePageButtons($("#quick"), d);

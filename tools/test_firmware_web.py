@@ -17,7 +17,7 @@ FIXTURE = """
 const A='02:11:22:33:44:55',B='02:11:22:33:44:66', posts=[], dialogs=[];
 const devices=[{mac:A,name:'Desk A',fw:'tfx1-0.4.1',account_id:2},{mac:B,name:'Desk B',fw:'tfx1-0.4.0'}];
 const states=new Map(devices.map(d=>[d.mac,{current:d.fw,latest:'tfx1-0.4.2',status:'available',can_update:true}]));
-let allow=false, holdA=false, unblockA;
+let allow=false, holdA=false, unblockA, connected=true;
 window.confirm=msg=>{dialogs.push(msg);return allow};
 window.fetch=async(path,opts={})=>{
  const u=new URL(path,'http://fixture.invalid'),mac=u.searchParams.get('mac');
@@ -26,7 +26,7 @@ window.fetch=async(path,opts={})=>{
  case '/api/v1/auth/me': body={authed:true,is_admin:true,account:{role,email:'test@example.invalid'},merchant_views:['devices']};break;
  case '/api/v1/portal/me':body={name:'Tester',devices};break;
  case '/api/v1/mch/devices':body={items:devices,total:2,page:1,size:12};break;
- case '/api/v1/admin/state':body={device:devices.find(d=>d.mac===mac),device_online:true,locale:'zh-CN',
+ case '/api/v1/admin/state':body={device:devices.find(d=>d.mac===mac),device_online:connected,locale:'zh-CN',
    pages:{current:'clock'},faces:[],settings:{},location:{},server_time:1800000000};break;
  case '/api/v1/i18n':body={web:{},device:{}};break;
  case '/api/v1/admin/firmware':
@@ -82,6 +82,11 @@ document.addEventListener('DOMContentLoaded',async()=>{
   for(const status of ['offline','up_to_date','unsupported']){
     set(status);fw('refresh').click();await until(()=>!fw('refresh').disabled,'refresh');
     check(fw('update').hidden&&posts.length===2,status+' read only');
+  }
+  if(pane==='portal'){
+    connected=false;
+    await until(()=>el('#overviewConnection').textContent==='离线','overview reconnect state');
+    check(el('#overviewBadge').textContent==='离线' && el('#devText').textContent==='设备离线','consistent status badges');
   }
   done();
  }catch(e){el('#outcome').textContent='FAIL '+e.stack}
