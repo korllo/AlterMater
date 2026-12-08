@@ -120,9 +120,14 @@ class DeviceRuntime:
                 market = self._normalize_market(_deep_merge(DEFAULT_MARKET, old_market))
                 self._validate_state(state)
                 self._validate_market(market)
-                if self._json(state) != self._json(old_state) or self._json(market) != self._json(old_market):
-                    db.execute("UPDATE device_runtime SET state=?,market=? WHERE device_id=?",
-                               (self._json(state), self._json(market), row["device_id"]))
+                state_changed = self._json(state) != self._json(old_state)
+                market_changed = self._json(market) != self._json(old_market)
+                if state_changed or market_changed:
+                    db.execute(
+                        "UPDATE device_runtime SET state=?,rev=rev+?,market=?,market_rev=market_rev+? WHERE device_id=?",
+                        (self._json(state), int(state_changed), self._json(market),
+                         int(market_changed), row["device_id"]),
+                    )
 
     @staticmethod
     def _check_no_symlink_components(path):

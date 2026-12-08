@@ -114,6 +114,28 @@ class RuntimeHardeningTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             DeviceRuntime(self.path)
 
+    def test_existing_candidate_rows_backfill_defaults_and_bump_revisions(self):
+        runtime = DeviceRuntime(self.path)
+        token = runtime.provision(1, 101)
+        with runtime._tx() as db:
+            db.execute(
+                "UPDATE device_runtime SET state=?,market=?,rev=7,market_rev=9 WHERE device_id=101",
+                ('{"face":"analog"}', '{"symbols":[]}'),
+            )
+        reopened = DeviceRuntime(self.path)
+        owner = reopened.read_owner(1, 101)
+        self.assertEqual(owner["rev"], 8)
+        self.assertEqual(owner["market_rev"], 10)
+        self.assertEqual(owner["state"]["locale"], "zh-CN")
+        self.assertEqual(owner["state"]["pages"]["current"], "clock")
+        sync = reopened.sync(101, token, rev=7)
+        self.assertTrue(sync["changed"])
+        self.assertEqual(sync["face"], "analog")
+        self.assertIn("calendar", sync)
+        market = reopened.market(101, token, rev=9)
+        self.assertTrue(market["changed"])
+        self.assertEqual(market["symbols"], [])
+
     def test_new_device_gets_complete_legacy_sync_and_market_defaults(self):
         runtime = DeviceRuntime(self.path)
         token = runtime.provision(
