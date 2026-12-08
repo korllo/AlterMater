@@ -29,6 +29,7 @@
 #include "ota_receipt.h"
 #include "ota_transfer.h"
 #include "boot_report.h"
+#include "ota_health.h"
 #include "device_credential.h"
 #include <mbedtls/sha256.h>
 #include <esp_heap_caps.h>
@@ -1333,6 +1334,8 @@ inline void finishUpgradeReport();
 inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
                             int code,int percent,bool fromUpdater=false);
 inline void netTask(void *) {
+  ota_health::workerStarted();
+  while (ota_health::pending()) delay(20);
   unsigned long lastAssociation = 0, failedAt = 0, backoff = 0;
   bool hadLink = false;
   uint32_t lastStallReport=0;
@@ -1440,7 +1443,8 @@ inline int otaRun(const FirmwareRelease &r,const String &id,const String &page) 
   if(manifest) return manifest;
   const esp_partition_t *running=esp_ota_get_running_partition();
   const esp_partition_t *next=esp_ota_get_next_update_partition(nullptr);
-  if(!running || !next || running->address==next->address || r.size>next->size || !Update.begin(r.size))
+  if(!running || !next || running->address==next->address || r.size>next->size ||
+     !ota_health::hasFallbackForUpdate() || !Update.begin(r.size))
     return device_ota::Partition;
   device_ota::TransferWindow transfer(millis());
   int reported=0;
@@ -1513,7 +1517,7 @@ inline int otaRun(const FirmwareRelease &r,const String &id,const String &page) 
 
 inline bool postDeviceEvent(const String &type,const String &page,const char *id,const char *target,
                             int code,int percent,bool fromUpdater) {
-  if (g_portalActive || WiFi.status() != WL_CONNECTED) return false;
+  if (g_portalActive || ota_health::pending() || WiFi.status() != WL_CONNECTED) return false;
   HTTPClient http;
   http.setConnectTimeout(4000);
   http.setTimeout(4000);
@@ -1532,6 +1536,7 @@ inline bool postDeviceEvent(const String &type,const String &page,const char *id
   event["type"] = type;
   event["page"] = page;
   event["fw"] = FW_VERSION;
+  if (type == "ota_ok") event["boot_validated"] = ota_health::validated();
   event["rev"] = rev;
   if(type=="boot") event["reset_reason"]=static_cast<int>(esp_reset_reason());
   if(id) {

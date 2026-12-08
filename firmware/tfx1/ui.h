@@ -686,7 +686,8 @@ inline void drawWifiSetup() {
   tft.setTextFont(1);
   tft.setTextSize(2);
   tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.drawString("Wi-Fi setup", 12, 12, 1);
+  int titleWidth = tft.drawString("Wi-Fi setup", 12, 12, 1);
+  ota_health::require(titleWidth > 0, "setup_font");
   tft.setTextSize(1);
   tft.drawString("1. Join this network on your phone", 12, 45, 1);
   tft.setTextSize(3);

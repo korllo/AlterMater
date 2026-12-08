@@ -125,6 +125,7 @@ void handleCommand(String cmd) {
 
   if (cmd == "NET:STATUS") { printNetworkStatus(); return; }
   if (cmd == "PING") { Serial.println("PONG:TFX1"); return; }
+  if (cmd == "OTA:STATUS") { ota_health::printStatus(); return; }
   if (cmd == "STATUS") {
     Serial.printf("STATUS:%s,REV:%d,PAGE:%s,FACE:%s,TOUCH:%ld,BASE:%ld,IP:%s,BACKEND:%s\n",
                   app.agent.c_str(), app.rev, app.page.c_str(), app.face.c_str(),
@@ -290,12 +291,15 @@ void setup() {
   delay(300);
   Serial.println("TFX1_RELEASE=" FW_VERSION);
 
-  xTaskCreatePinnedToCore(heartbeatTask, "hb", 3072, nullptr, 1, nullptr, 0);
+  bool heartbeatReady = xTaskCreatePinnedToCore(heartbeatTask, "hb", 3072, nullptr, 1, nullptr, 0) == pdPASS;
+  ota_health::require(heartbeatReady, "heartbeat");
 
   // 状态互斥 + 常连接任务：长轮询阻塞在 core 0，渲染和触摸不受影响
   g_mutex = xSemaphoreCreateRecursiveMutex();
+  ota_health::require(g_mutex != nullptr, "state_mutex");
   setupTLS();
   startAudioWorker();
+  ota_health::require(audioQueue != nullptr, "audio_worker");
 
   pinMode(PIN_PA_EN, OUTPUT);
   digitalWrite(PIN_PA_EN, LOW);
@@ -305,6 +309,7 @@ void setup() {
   tft.fillScreen(C_BG);
 
   uiBegin();
+  ota_health::require(uiReady && tft.width() == 240 && tft.height() == 240, "display");
 
   loadConfig();
   local_reminders::restore();
@@ -324,7 +329,8 @@ void setup() {
 
   calibrateTouch();
   render();
-  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 2, nullptr, 0);
+  bool netReady = xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 2, nullptr, 0) == pdPASS;
+  ota_health::require(netReady, "net_worker");
 }
 
 void loop() {
@@ -359,6 +365,7 @@ void loop() {
       }
     }
     handleSerial();
+    ota_health::afterFrame(showingPortal && uiReady);
     delay(5);
     return;
   }
@@ -466,6 +473,19 @@ void loop() {
         nextPage();
       }
     }
+  }
+  if (ota_health::pending() && uiReady && app.renderCount > 0) {
+    // The ST7789 has no readback wire. Check the framebuffer actually sent to
+    // the panel for visible content, including very fine clock hands and text.
+    static bool visibleFrame = false;
+    if (!visibleFrame) {
+      uint16_t background = spr.readPixel(0, 0);
+      for (int y = 0; y < spr.height() && !visibleFrame; ++y)
+        for (int x = 0; x < spr.width(); ++x)
+          if (spr.readPixel(x, y) != background) { visibleFrame = true; break; }
+      ota_health::require(visibleFrame, "empty_frame");
+    }
+    ota_health::afterFrame(visibleFrame);
   }
   delay(5);
 }
