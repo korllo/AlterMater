@@ -81,7 +81,7 @@ sudo tar czf ~/altermater-$(date +%F).tgz -C /opt altermater
 
 ## 5. 首次上线要做的事
 
-1. 打开 `https://<域名>/admin/`，用 `POST /api/v1/auth/setup-admin` 建第一个管理员
+1. 在服务器本机访问 `http://127.0.0.1:18910/admin/` 创建首任管理员。远程维护时使用 `ssh -L 18910:127.0.0.1:18910 <服务器>` 后访问同一回环地址。创建后可从正式 HTTPS 域名登录。
    （仅当账号表为空时可用），或由买家自行注册后在库里提权。
 2. **立刻改掉初始密码**：登录后调 `POST /api/v1/auth/password`
    `{"current":"旧密码","password":"新密码"}`，会同时踢掉其它已登录会话。
@@ -160,3 +160,12 @@ ALTERMATER_PG_PASS='***' ALTERMATER_PG_DB=altermater \
 2. 一条语句失败会让整个事务进入 `aborted`，后续全部 25P02。适配层现在遇错先 rollback。
 3. `SELECT id ...` 只有一列，被误判成 `INSERT ... RETURNING id` 的结果，导致 `one()` 恒返回 None。
    现在只在 INSERT 语句上做 lastrowid 提取。
+### TF-X1 出厂登记和远程更新
+
+每台新机需要在工位写入一次凭证。USB 出厂镜像与 OTA 使用同一套设备协议。服务器仅保存凭证的 SHA-256 摘要。
+
+1. 用工位独占串口核对物理 MAC 和分区表。返修已配网设备时先备份应用、NVS 和 OTA 启动记录，并记录当前活动槽。升级应用时保留 NVS。
+2. 在工位安装支持登记的固件（0.4.3 起）。运行 `python deploy/provision_device.py enroll --port COM6 --mac <MAC> --key-file <私有目录/单机文件.json>`。每台使用独立文件。私有目录限制为工位操作员可读。中断后使用原文件重试。
+3. 在服务器相应发布源码目录运行 `python3 deploy/provision_device.py register --state-dir <服务实际状态目录> --mac <MAC> --fingerprint <上一步的摘要>`。确认新机经 Wi-Fi 上线。在商家后台生成买家绑定码并随该设备交付，绑定码和出厂凭证各有独立用途。
+4. 发布包通过 `prepare_ota.py` 校验后，先把以 SHA-256 命名的应用文件发布到公网固件目录，随后原子切换 manifest.json。保留旧包供进行中的下载完成。为指定设备发起更新，检查新版本心跳、启动事件和设备设置。
+5. 备份包含状态目录中的 `device-keys`。仅有旧版固件且已核对实物的存量设备可用 `allow-legacy` 单独登记。刷入出厂基线并写入摘要后，该 MAC 即需要凭证。新出厂设备直接执行第 2、3 步。

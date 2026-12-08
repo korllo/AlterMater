@@ -76,7 +76,7 @@ def backup(args):
             if postgres:
                 tar.add(pgdump, "accounts.pgdump")
 
-            state_names = {"state.json", "events.log", "device-states", "demo-state"}
+            state_names = {"state.json", "events.log", "device-states", "device-keys", "demo-state"}
             # Preserve audio referenced by queued commands, including uncheckpointed WAL.
             voice_dirs = {runtime / subdir / "voice-cache" for subdir in (".", "demo-state")}
 

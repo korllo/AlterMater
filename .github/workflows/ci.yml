@@ -20,10 +20,8 @@ jobs:
 
       - name: Device and account regressions
         run: |
-          python tools/test_device_runtime.py
-          python tools/test_accounts.py
-          python tools/test_alerts.py
-          python tools/test_voice.py
+          export ALTERMATER_DB=sqlite ALTERMATER_DATA="$(mktemp -d)" ALTERMATER_STATE_DIR="$(mktemp -d)"
+          python -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Import & boot smoke test
         working-directory: backend

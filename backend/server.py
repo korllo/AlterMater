@@ -27,7 +27,7 @@ import mailer
 import re
 import hashlib
 from datetime import datetime
-from core import alerts, firmware_update, geo, i18n, market, page_layout, reminders, store, voice, weather
+from core import alerts, device_access, firmware_update, geo, i18n, market, page_layout, reminders, store, voice, weather
 
 PORT = 8080
 STARTED = time.time()
@@ -146,7 +146,7 @@ def _bootstrap():
 def _geo_refresh(silent=True, force=False, ip=None):
     with LOCK:
         original = dict(store.current()["location"])
-    if not force and original.get("source") == "manual" and original.get("lat"):
+    if not force and original.get("source") == "manual":
         return False, "manual override"
     info, err = geo.detect(ip)
     if not info:
@@ -363,18 +363,47 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return bool(self._select_control_device(acct, qs))
 
+    def _secure_cookie(self):
+        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+    def _bootstrap_local(self):
+        host = self.headers.get("Host", "").lower()
+        if not re.fullmatch(r"(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?", host):
+            return False
+        origin = self.headers.get("Origin")
+        if origin and origin.lower() not in ("http://" + host, "https://" + host):
+            return False
+        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and not any(
+            name.lower().startswith(("x-forwarded-", "cf-")) or name.lower() in ("forwarded", "x-real-ip")
+            for name in self.headers)
+
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if not n:
+        sizes = self.headers.get_all("Content-Length", [])
+        if self.headers.get("Transfer-Encoding") or len(sizes) > 1 or (sizes and not re.fullmatch("[0-9]{1,12}", sizes[0])):
+            self.close_connection = True
+            self._json({"ok": False, "error": "无效的请求长度"}, 400)
+            return None
+        size = int(sizes[0]) if sizes else 0
+        if size > 65536:
+            self.close_connection = True
+            self._json({"ok": False, "error": "请求内容过长"}, 413)
+            return None
+        if not size:
             return {}
-        raw = self.rfile.read(n)
         try:
-            return json.loads(raw.decode("utf-8"))
-        except Exception:
-            try:
-                return {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode("utf-8")).items()}
-            except Exception:
-                return {}
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError("incomplete request")
+            content = raw.decode("utf-8")
+            if self.headers.get_content_type() == "application/x-www-form-urlencoded":
+                return {k: v[0] for k, v in urllib.parse.parse_qs(content, max_num_fields=128).items()}
+            body = json.loads(content)
+            if not isinstance(body, dict):
+                raise ValueError("expected JSON object")
+            return body
+        except (ValueError, RecursionError):
+            self._json({"ok": False, "error": "请求内容格式无效"}, 400)
+            return None
 
     def _not_found(self, path=""):
         """浏览器给页面，接口给 JSON。"""
@@ -584,11 +613,11 @@ class Handler(BaseHTTPRequestHandler):
         store.select_device()
         try:
             self._do_get()
-        except Exception as e:
+        except Exception:
             import traceback
             traceback.print_exc()
             try:
-                self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
+                self._json({"ok": False, "error": "服务器内部错误"}, 500)
             except Exception:
                 pass
 
@@ -604,8 +633,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self._json({"ok": False, "error": "需要设备 MAC"}, 400)
                 return False
+            keys = self.headers.get_all("X-TFX-Device-Key", [])
+            registry = os.path.join(os.path.dirname(store.STATE_FILE), "device-keys")
+            if not app_db.DEMO and (len(keys) > 1 or not device_access.authorized(registry, mac, keys[0] if keys else None)):
+                self._json({"ok": False, "error": "设备身份未验证"}, 401)
+                return False
             store.select_device(mac)
-            if not allow_legacy_market:
+            if not allow_legacy_market and not keys:
                 _peer_devices.setdefault(peer, set()).add(mac)
         return True
 
@@ -867,11 +901,11 @@ class Handler(BaseHTTPRequestHandler):
         store.select_device()
         try:
             self._do_post()
-        except Exception as e:
+        except Exception:
             import traceback
             traceback.print_exc()
             try:
-                self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
+                self._json({"ok": False, "error": "服务器内部错误"}, 500)
             except Exception:
                 pass
 
@@ -879,13 +913,15 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path, qs = parsed.path.rstrip("/"), urllib.parse.parse_qs(parsed.query)
         body = self._body()
+        if body is None:
+            return
 
         if path in ("/api/v1/device/event", "/api/v1/device/heartbeat"):
             if not self._select_hardware(body.get("mac")):
                 return
 
         if path.startswith("/api/v1/auth/"):
-            r = api_auth.handle_post(path, body, self.headers)
+            r = api_auth.handle_post(path, body, self.headers, client_ip=self._client_ip(), bootstrap_local=self._bootstrap_local(), secure_cookie=self._secure_cookie())
             obj, code = r[0], r[1]
             self._json(obj, code, r[2] if len(r) > 2 else None)
             return
@@ -899,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/portal/bind":
-            r = api_auth.handle_post(path, body, self.headers)
+            r = api_auth.handle_post(path, body, self.headers, client_ip=self._client_ip(), secure_cookie=self._secure_cookie())
             self._json(r[0], r[1], r[2] if len(r) > 2 else None)
             return
 
@@ -959,7 +995,10 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/admin/locale":
                 loc = body.get("locale")
-                if loc in i18n.LOCALES:
+                if not isinstance(loc, str) or loc not in i18n.LOCALES:
+                    self._json({"ok": False, "error": "未知的语言"}, 400)
+                    return
+                if s["locale"] != loc:
                     s["locale"] = loc
                     store.bump("locale:" + loc)
                 self._json({"ok": True, "rev": s["rev"], "locale": s["locale"]})
@@ -967,7 +1006,10 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/admin/face":
                 f = body.get("face")
-                if f:
+                if f not in ("flip", "analog", "rings", "minimal", "modular", "pixel"):
+                    self._json({"ok": False, "error": "未知的表盘"}, 400)
+                    return
+                if s["face"] != f:
                     s["face"] = f
                     store.bump("face:" + f)
                     _meter(store.current()["device"].get("mac", ""), switches=1, api_calls=1)
@@ -1009,8 +1051,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/v1/admin/patch":
-                if not isinstance(body, dict):
-                    self._json({"ok": False, "error": "无效的设置"}, 400)
+                settings = body.get("settings", {})
+                if (not isinstance(settings, dict)
+                        or any(type(settings[k]) is not int or not 0 <= settings[k] <= 100
+                               for k in ("brightness", "volume") if k in settings)
+                        or ("color_scheme" in settings and settings["color_scheme"] not in ("cn", "us"))
+                        or ("night_mode" in settings and type(settings["night_mode"]) is not bool)):
+                    self._json({"ok": False, "error": "无效的设备设置"}, 400)
                     return
                 if "pages" in body:
                     try:
@@ -1029,7 +1076,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/v1/admin/todos":
-                s["todos"] = body.get("todos", [])
+                rows = body.get("todos")
+                if not isinstance(rows, list) or len(rows) > 100 or any(
+                    not isinstance(row, dict) or not isinstance(row.get("text"), str)
+                    or not row["text"].strip() or len(row["text"]) > 160 or type(row.get("done", False)) is not bool
+                    for row in rows
+                ):
+                    self._json({"ok": False, "error": "最多保存 100 项待办，每项需填写 1 至 160 个字符"}, 400)
+                    return
+                if len(json.dumps(rows, ensure_ascii=False).encode("utf-8")) > 8192:
+                    self._json({"ok": False, "error": "待办内容超过设备容量，请缩短文字"}, 400)
+                    return
+                s["todos"] = rows
                 store.bump("todos")
                 self._json({"ok": True, "rev": s["rev"], "todos": s["todos"]})
                 return
@@ -1136,7 +1194,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/v1/admin/timezone":
-                off = body.get("utc_offset")
+                off, city = body.get("utc_offset"), body.get("city")
+                if city is not None and (not isinstance(city, str) or not city.strip() or len(city) > 128):
+                    self._json({"ok": False, "error": "城市名称无效"}, 400)
+                    return
                 if off is not None:
                     try:
                         s["location"]["utc_offset"] = reminders.utc_offset(off)
@@ -1146,9 +1207,10 @@ class Handler(BaseHTTPRequestHandler):
                     s["location"]["source"] = "manual"
                     s["location"]["tz_id"] = ""
                     s["location"]["updated"] = store.now_ts()
+                if city is not None:
+                    s["location"]["city"] = city.strip()
+                if off is not None or city is not None:
                     store.bump("tz:manual")
-                if body.get("city") is not None:
-                    s["location"]["city"] = body["city"]
                 self._json({"ok": True, "rev": s["rev"], "location": s["location"],
                             "offset_label": geo.offset_label(s["location"]["utc_offset"])})
                 return
@@ -1167,7 +1229,11 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("enabled") is not None:
                     ch["enabled"] = bool(body["enabled"])
                 if body.get("volume") is not None:
-                    ch["volume"] = max(0, min(100, int(body["volume"])))
+                    try:
+                        ch["volume"] = max(0, min(100, int(body["volume"])))
+                    except (ValueError, TypeError, OverflowError):
+                        self._json({"ok": False, "error": "音量无效"}, 400)
+                        return
                 if body.get("preset") in ("westminster", "bigben", "school",
                                           "digital", "marimba"):
                     ch["preset"] = body["preset"]
@@ -1249,8 +1315,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/admin/location":
-            name = (body.get("city") or "").strip()
-            if not name:
+            name = body.get("city")
+            name = name.strip() if isinstance(name, str) else ""
+            if not name or len(name) > 128:
                 self._json({"ok": False, "error": "empty city"}, 400)
                 return
             info = geo.geocode(name)
@@ -1302,6 +1369,23 @@ def main():
 
     _bootstrap()
 
+    def weather_loop():
+        last_attempt = {}
+        while True:
+            for mac in store.online_device_ids():
+                try:
+                    store.select_device(mac)
+                    with LOCK:
+                        if geo.refresh_offset(store.current()["location"]):
+                            store.bump("timezone:dst")
+                    if time.monotonic() < last_attempt.get(mac, 0) or not weather.refresh_due():
+                        continue
+                    last_attempt[mac] = time.monotonic() + 300
+                    weather.refresh()
+                except Exception as exc:
+                    print("[weather]", mac, type(exc).__name__)
+            time.sleep(60)
+
     def market_loop():
         while True:
             for mac in store.device_ids() or [None]:
@@ -1344,11 +1428,12 @@ def main():
                     print("[alert]", mac, e)
             time.sleep(15)
 
+    threading.Thread(target=weather_loop, daemon=True).start()
     threading.Thread(target=market_loop, daemon=True).start()
     threading.Thread(target=alert_loop, daemon=True).start()
     monitor.start()
 
-    if not args.no_geo:
+    if args.demo and not args.no_geo:
         threading.Thread(target=_geo_refresh, args=(True,), daemon=True).start()
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)

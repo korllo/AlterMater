@@ -66,15 +66,7 @@
 
 ## 七、账号与密钥
 
-生产账号与密码**不写入仓库**。当前管理员在服务器上初始化：
-
-```bash
-curl -X POST https://<域名>/api/v1/auth/setup-admin \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"you@example.com","password":"<自己设一个>"}'
-```
-
-`setup-admin` 仅在 `accounts` 表无管理员时可用。建完立刻在后台「系统设置 → 管理员密码」改成自己的密码。
+首任管理员在服务器本机的 `http://127.0.0.1:18910/admin/` 设置邮箱和密码。远程维护可用 SSH 本地端口转发访问这个地址。已有管理员时请用正式 HTTPS 站点登录。
 演示数据（`--demo`）用的是另一套库 `demo.db`，与生产完全隔离。
 
 ## 八、备份与回滚
