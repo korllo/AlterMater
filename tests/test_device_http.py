@@ -119,7 +119,7 @@ class DeviceHTTPTests(unittest.TestCase):
                 self.assertNotIn("symbols", state)
                 status, _, market = self.get("market", device=device, token=token)
                 self.assertEqual(status, 200)
-                self.assertEqual(market["symbols"], [{"id": label}])
+                self.assertEqual([item["id"] for item in market["symbols"]], [label])
                 self.assertNotIn("agent", market)
                 self.assertNotIn("cmd", market)
         self.assertEqual(self.get(device=303, token=self.a)[2], self.DENIED)

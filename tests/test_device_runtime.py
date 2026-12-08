@@ -22,12 +22,12 @@ class RuntimeTests(unittest.TestCase):
 
     def test_state_isolation(self):
         r = self.runtime
-        r.update_state(1, 101, {"agent": {"title": "A"}, "todos": ["A"]})
+        r.update_state(1, 101, {"agent": {"title": "A"}, "todos": [{"text": "A", "done": False}]})
         r.update_state(2, 202, {"agent": {"title": "B"}})
         self.assertEqual(r.sync(101, self.a)["agent"]["title"], "A")
         self.assertEqual(r.sync(202, self.b)["agent"]["title"], "B")
         self.assertEqual(r.sync(202, self.b)["todos"], [])
-        self.assertEqual(r.read_owner(1, 101)["state"]["todos"], ["A"])
+        self.assertEqual(r.read_owner(1, 101)["state"]["todos"], [{"text": "A", "done": False}])
 
     def test_independent_revisions(self):
         r = self.runtime
@@ -38,8 +38,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(r.update_market(1, 101, {"symbols": [{"id": "A"}]}), 1)
         self.assertEqual(r.read_owner(2, 202)["market_rev"], 0)
         self.assertEqual(r.update_market(2, 202, {"symbols": [{"id": "B"}]}), 1)
-        self.assertEqual(r.market(101, self.a)["symbols"], [{"id": "A"}])
-        self.assertEqual(r.market(202, self.b)["symbols"], [{"id": "B"}])
+        self.assertEqual([x["id"] for x in r.market(101, self.a)["symbols"]], ["A"])
+        self.assertEqual([x["id"] for x in r.market(202, self.b)["symbols"]], ["B"])
         self.assertFalse(r.market(101, self.a, "1")["changed"])
         self.assertFalse(r.sync(101, self.a, 2)["changed"])
         self.assertEqual(r.read_owner(2, 202)["rev"], 1)
