@@ -109,7 +109,7 @@ class FirmwareWebTest(unittest.TestCase):
                     prefix, path = match.groups()
                     file = WEB / path.lstrip('/') if path.startswith('/') else WEB / pane / path
                     return prefix + file.as_uri() + '"'
-                page = re.sub(r'((?:src|href)=")([^"]+\.(?:css|js))"', local_asset, page)
+                page = re.sub(r'((?:src|href)=")([^"]+\.(?:css|js))(?:\?[^"]*)?"', local_asset, page)
                 page = page.replace('<head>', f"<head><script>const pane='{pane}',role='{role}';{FIXTURE}</script>")
                 page = page.replace('</body>', '<output id="outcome"></output><script>' + INTERACTIONS + '</script></body>')
                 path = Path(tmp) / 'fixture.html'

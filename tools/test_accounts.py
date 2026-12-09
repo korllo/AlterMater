@@ -146,7 +146,7 @@ class AccountTests(unittest.TestCase):
         root = get("/")
         self.assertEqual(root[0], 200)
         self.assertIn('lang="en-US"', root[2])
-        self.assertIn('src="/portal/portal.js"', root[2])
+        self.assertIn('src="/portal/portal.js?v=', root[2])
         self.assertNotIn('href="/admin/"', root[2])
         self.assertNotIn('href="/dev/"', root[2])
         self.assertEqual(get("/portal/")[2], root[2])

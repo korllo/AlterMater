@@ -19,6 +19,19 @@ const account={id:9,name:'Buyer',company:'Studio',email:'buyer@example.invalid',
 const st={locale:'zh-CN',device:{...devices[1],page:'clock',page_layout:true,reminders:true},device_online:true,
   pages:{current:'clock',display_order:['clock','weather','todo']},face:'flip',faces:names.map(id=>({id,name:id})),
   settings:{brightness:55},location:{utc_offset:0},alarms:[],timers:[],todos:[],quiet:{},server_time:1800000000};
+if (scenario.startsWith('english_')) {
+  st.location={city:'上海',cc:'CN',utc_offset:28800};
+  st.weather={city:'上海',text:'多云',temp:18};
+  st.alert_region={mode:'auto'};
+  st.alert_status={state:'outside'};
+  if (scenario!=='english_gallery') st.pages.current=st.device.page='weather';
+}
+const painted=[];
+const originalFillText=CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText=function(value,...args){
+  painted.push({id:this.canvas.id,text:String(value)});
+  return originalFillText.call(this,value,...args);
+};
 const q=s=>document.querySelector(s), qa=s=>Array.from(document.querySelectorAll(s)), sleep=n=>new Promise(r=>setTimeout(r,n));
 const wait=async(predicate,what)=>{for(let i=0;i<120;i++){if(predicate())return;await sleep(20)}throw Error('Timeout: '+what)};
 const check=(value,msg)=>{if(!value)throw Error(msg)};
@@ -33,7 +46,12 @@ window.fetch=async(input,opts={})=>{
    mail:scenario==='registerlogin',account:{id:9,role:'owner',email:account.email},merchant_views:['devices','accounts','settings']};
  else if(p==='/api/v1/portal/me')data={...account,devices:scenario==='bind'||(scenario==='bindsuccess'&&!new URLSearchParams(location.search).has('mac'))?[]:devices};
  else if(p==='/api/v1/admin/state')data=scenario==='bindsuccess'?{...st,device_online:false}:st;
- else if(p==='/api/v1/i18n')data={web:{},device:{}};
+ else if(p==='/api/v1/i18n'){
+   const locale=u.searchParams.get('locale');
+   data={web:{},device:locale==='zh-CN'?
+     {locale,months:Array(12).fill('测试月'),weekdays_full:Array(7).fill('测试日')}:
+     {locale,months:Array(12).fill('JAN'),weekdays_full:Array(7).fill('MON')}};
+ }
  else if(p==='/api/v1/admin/firmware')data={firmware:{current:st.device.fw,status:'up_to_date',can_update:false}};
  else if(p==='/api/v1/admin/face')st.face=body.face;
  else if(p==='/api/v1/admin/pages')st.pages.display_order=body.display_order;
@@ -56,6 +74,25 @@ window.fetch=async(input,opts={})=>{
 """
 
 CASES = {
+    'english_buyer': ('portal/index.html', '?mac=02:00:00:00:00:02#device', """
+      await wait(()=>painted.some(x=>x.id==='cv'&&x.text==='Partly cloudy'),'English weather preview');
+      check(painted.some(x=>x.id==='cv'&&x.text==='Shanghai'),'English preview city');
+      check(painted.every(x=>!/[\u3400-\u9fff]/.test(x.text)),'preview labels contain no Han');
+      location.hash='#prefs';await wait(()=>q('#cityGo'),'preferences');
+      check(q('#view').textContent.includes('Shanghai'),'English city in preferences');
+      check(q('#lang [data-k="zh-CN"]').classList.contains('on'),'physical language setting preserved');
+      location.hash='#chime';await wait(()=>q('#alertSummary')?.textContent.includes('Shanghai'),'English alert region');
+    """),
+    'english_developer': ('dev/index.html', '?mac=02:00:00:00:00:02', """
+      await wait(()=>painted.some(x=>x.id==='deviceCanvas'&&x.text==='Partly cloudy'),'English developer preview');
+      check(q('#tzLabel').textContent.includes('Shanghai'),'English city in developer settings');
+      check(painted.every(x=>!/[\u3400-\u9fff]/.test(x.text)),'developer preview labels contain no Han');
+    """),
+    'english_gallery': ('dev/faces.html', '?mac=02:00:00:00:00:02', """
+      await wait(()=>qa('#grid canvas').length===6,'clock face gallery');
+      check(painted.some(x=>x.text==='Shanghai'),'gallery city rendered');
+      check(painted.every(x=>!/[\u3400-\u9fff]/.test(x.text)),'gallery preview labels contain no Han');
+    """),
     'registerlogin': ('portal/login.html', '?mode=register', """
       await wait(()=>!q('.code').hidden,'mail registration');
       check(q('#code').autocomplete==='one-time-code'&&q('#code').required,'one-time-code field');
@@ -181,7 +218,7 @@ class CustomerFlowsTest(unittest.TestCase):
                         attr, path = match.groups()
                         asset = WEB / path.lstrip('/') if path.startswith('/') else entry.parent / path
                         return attr + asset.as_uri() + '"'
-                    page = re.sub(r'((?:src|href)=")([^"]+\.(?:js|css))"', local, page)
+                    page = re.sub(r'((?:src|href)=")([^"]+\.(?:js|css))(?:\?[^"]*)?"', local, page)
                     setup = f'<script>const scenario={json.dumps(name)};{FIXTURE}</script>'
                     test = ("<script>document.addEventListener('DOMContentLoaded',async()=>{try{"
                             + f"check(innerWidth==={width},'viewport '+innerWidth);"

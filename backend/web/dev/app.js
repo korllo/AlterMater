@@ -23,7 +23,6 @@
 
   let S = null;
   let consoleLocale = null;
-  let deviceLocale = null;
   let view = "overview";
   let serverMs = 0;
   let syncAt = 0;
@@ -246,7 +245,7 @@
       el.classList.toggle("on", el.dataset.face === S.face);
       const cv = el.querySelector("canvas");
       try {
-        window.Preview.draw(cv, Object.assign({}, base, { face: el.dataset.face }), deviceLocale);
+        window.Preview.drawWeb(cv, { ...base, face: el.dataset.face }, consoleLocale?.device);
       } catch (e) { /* ignore */ }
     });
   }
@@ -299,7 +298,7 @@
   function renderTz() {
     const loc = S.location || {};
     const off = S.offset_label || "";
-    $("#tzLabel").textContent = (loc.city || "—") + (off ? " · " + off : "");
+    $("#tzLabel").textContent = (window.UI.locationName(loc) || "—") + (off ? " · " + off : "");
   }
 
   /* ---------------- To-dos ---------------- */
@@ -645,7 +644,7 @@
     const current = order.includes(reported) ? reported : S.pages?.current || order[0];
     const st = Object.assign({}, S, { local: localParts(), pages: { ...S.pages, current } });
     try {
-      window.Preview.draw(cv, st, deviceLocale);
+      window.Preview.drawWeb(cv, st, consoleLocale?.device);
     } catch (e) { /* ignore */ }
     $("#railPage").textContent = pageLabel(current);
     const face = (S.faces || []).find((f) => f.id === S.face);
@@ -682,15 +681,11 @@
       const d = await r.json();
       if (!r.ok) return;
       const receivedAt = Date.now();
-      const [english, localized] = await Promise.all([
-        loadLocale("en-US"),
-        loadLocale(d.locale || "zh-CN"),
-      ]);
+      const english = await loadLocale("en-US");
       if (requestNumber < appliedPoll) return;
       appliedPoll = requestNumber;
       S = d;
       consoleLocale = english;
-      deviceLocale = localized.device;
       serverMs = (d.server_time || Math.floor(receivedAt / 1000)) * 1000;
       syncAt = receivedAt;
       render();
@@ -733,7 +728,7 @@
       const d = await post("/api/v1/admin/location", { city: v });
       if (d && d.location) {
         $("#cityInput").value = "";
-        toast(d.location.city || v);
+        toast(window.UI.locationName(d.location) || "Location saved.");
       }
     });
     $("#cityInput").addEventListener("keydown", (e) => {
@@ -741,7 +736,7 @@
     });
     $("#geoDetect").addEventListener("click", async () => {
       const d = await post("/api/v1/admin/geo/detect", {});
-      if (d && d.location) toast((d.location.city || "") + " · " + (d.offset_label || ""));
+      if (d && d.location) toast([window.UI.locationName(d.location), d.offset_label].filter(Boolean).join(" · "));
     });
 
     $("#todoAdd").addEventListener("click", addTodo);

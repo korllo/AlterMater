@@ -813,5 +813,42 @@
     }
   }
 
-  global.Preview = { draw, displayOrder, PAGES, CLOCK_FACES, C, STATE_COLOR };
+  function englishConditions(text) {
+    if (!global.UI.hasHan(text)) return text;
+    if (/雷/.test(text)) return "Thunderstorms";
+    if (/冰雹/.test(text)) return "Hail";
+    if (/冻雨/.test(text)) return "Freezing rain";
+    if (/雨夹雪/.test(text)) return "Rain and snow";
+    if (/雪/.test(text)) return "Snow";
+    if (/暴雨|大雨/.test(text)) return "Heavy rain";
+    if (/阵雨/.test(text)) return "Rain showers";
+    if (/小雨|毛毛雨/.test(text)) return "Light rain";
+    if (/雨/.test(text)) return "Rain";
+    if (/雾/.test(text)) return "Fog";
+    if (/霾/.test(text)) return "Haze";
+    if (/沙|尘/.test(text)) return "Dust";
+    if (/多云|间晴/.test(text)) return "Partly cloudy";
+    if (/阴/.test(text)) return "Overcast";
+    if (/晴/.test(text)) return "Clear";
+    if (/风/.test(text)) return "Windy";
+    return "";
+  }
+
+  function drawWeb(canvas, st, labels) {
+    const ui = global.UI;
+    const location = st.location || {};
+    const weather = st.weather;
+    const reminder = st.next_reminder;
+    draw(canvas, {
+      ...st,
+      locale: "en-US",
+      location: { ...location, city: ui.locationName(location) },
+      weather: weather && { ...weather, city: ui.locationName(location, weather.city),
+        text: englishConditions(weather.text) },
+      timers: st.timers?.map(timer => ({ ...timer, label: ui.timerLabel(timer.label) })),
+      next_reminder: reminder?.kind === "timer" ? { ...reminder, label: ui.timerLabel(reminder.label) } : reminder,
+    }, { ...labels, locale: "en-US" });
+  }
+
+  global.Preview = { draw, drawWeb, displayOrder, PAGES, CLOCK_FACES, C, STATE_COLOR };
 })(window);

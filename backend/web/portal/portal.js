@@ -21,7 +21,6 @@
     mac: null,
     me: null,
     dev: null,       // /api/v1/admin/state
-    deviceLabels: null,
     webLabels: null,
   };
 
@@ -126,15 +125,11 @@
     }
     const device = await api("/api/v1/admin/state?mac=" + encodeURIComponent(mac));
     const receivedAt = performance.now();
-    const [deviceLabels, webLabels] = await Promise.all([
-      loadTranslations(device.locale || "zh-CN"),
-      loadTranslations("en-US"),
-    ]);
+    const webLabels = await loadTranslations("en-US");
     if (mac !== state.mac || read < appliedRead) return;
     appliedRead = read;
     state.dev = device;
     state.devReceivedAt = receivedAt;
-    state.deviceLabels = deviceLabels.device;
     state.webLabels = webLabels;
     const on = !!state.dev.device_online;
     $("#devDot").className = "dot " + (on ? "on" : "off");
@@ -335,7 +330,7 @@
 
   function drawPreview() {
     const cv = $("#cv");
-    if (!cv || !state.dev || !state.deviceLabels) return;
+    if (!cv || !state.dev || !state.webLabels) return;
     const elapsed = Math.floor((performance.now() - state.devReceivedAt) / 1000);
     const st = Object.assign({}, state.dev, { local: localParts(), server_time: state.dev.server_time + elapsed });
     st.pages = { ...st.pages, current: reportedPage(st) };
@@ -343,7 +338,7 @@
       const age = performance.now() - state.devReceivedAt;
       st.alert_playback = age < 6000 ? { ...st.alert_playback, elapsed_ms: st.alert_playback.elapsed_ms + age } : null;
     }
-    try { window.Preview.draw(cv, st, state.deviceLabels); } catch (e) { /* ignore */ }
+    window.Preview.drawWeb(cv, st, state.webLabels.device);
   }
 
   /* ---------------- Display & Clock Faces ---------------- */
@@ -533,7 +528,7 @@
     const base = Object.assign({}, d, { alert_playback: null, alarm: null, alert: null, local: localParts(), pages: Object.assign({}, d.pages, { current: "clock" }) });
     $$("#faces .face-tile").forEach((el) => {
       const cv = el.querySelector("canvas");
-      try { window.Preview.draw(cv, Object.assign({}, base, { face: el.dataset.f }), state.deviceLabels); } catch (e) { /* ignore */ }
+      window.Preview.drawWeb(cv, { ...base, face: el.dataset.f }, state.webLabels?.device);
       el.addEventListener("click", () =>
         post("/api/v1/admin/face", { face: el.dataset.f })
           .then(() => { toast("Clock face updated."); renderDisplay(); })
@@ -694,7 +689,7 @@
     $("#newTodo").addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
 
     $$("#tmPreset [data-m]").forEach((b) => b.addEventListener("click", () =>
-      post("/api/v1/admin/timer", { action: "start", total_sec: +b.dataset.m * 60, label: state.deviceLabels?.locale === "zh-CN" ? state.deviceLabels.labels?.focus || "Focus" : "Focus" })
+      post("/api/v1/admin/timer", { action: "start", total_sec: +b.dataset.m * 60, label: "Focus" })
         .then(() => { toast(minuteLabel(+b.dataset.m) + " timer started."); renderContent(); }).catch(showError)));
     $("#tmPause").addEventListener("click", () => post("/api/v1/admin/timer", { action: "pause" }).then(renderContent).catch(showError));
     $("#tmResume").addEventListener("click", () => post("/api/v1/admin/timer", { action: "resume" }).then(renderContent).catch(showError));
@@ -731,7 +726,7 @@
         </div>
         <div class="pref-row" style="display:block">
           <div class="lbl">Time zone and city</div>
-          <div class="sub" style="margin:4px 0 8px">Current: ${esc(loc.city || "—")} · ${esc(d.offset_label || "")}</div>
+          <div class="sub" style="margin:4px 0 8px">Current: ${esc(window.UI.locationName(loc) || "—")} · ${esc(d.offset_label || "")}</div>
           <div class="inline">
             <input type="text" id="city" placeholder="Enter a city, e.g., New York">
             <button class="btn btn-primary" id="cityGo">Apply</button>
@@ -748,7 +743,7 @@
       const v = $("#city").value.trim();
       if (!v) return;
       post("/api/v1/admin/location", { city: v })
-        .then((r) => { toast((r.location && r.location.city) || v); })
+        .then((r) => { toast(window.UI.locationName(r.location) || "Location saved."); })
         .then(renderPrefs).catch(showError);
     });
   }
@@ -777,7 +772,7 @@
         if (messages[diag.speech_result]) feedback.textContent = messages[diag.speech_result];
       }
     }
-    const where = region.mode === "manual" ? [region.name, region.state].filter(Boolean).join(" · ") : [loc.city, loc.cc].filter(Boolean).join(" · ");
+    const where = region.mode === "manual" ? [region.name, region.state].filter(Boolean).join(" · ") : [window.UI.locationName(loc), loc.cc].filter(Boolean).join(" · ");
     const messages = { outside: "The device city is outside NWS coverage. Choose a U.S. region manually.", pending: "Waiting to check the NWS", error: "The NWS is temporarily unavailable. The next check will retry automatically.", ready: alert ? "Active alerts" : "No active alerts" };
     const rows = [["Monitored region", where || "Location unavailable"], ["Status", messages[status.state] || "Waiting to check the NWS"]];
     if (status.checked) rows.push(["Last successful check", dt(status.checked)]);
