@@ -140,23 +140,34 @@
   }
 
   /* ---------------- 设备概览 ---------------- */
+  function wifiGuide() {
+    return `<details class="setup-help"><summary>用手机连接小屏 Wi-Fi</summary>
+      <ol><li>用 USB-C 给小屏供电。已配网的设备长按触摸区约 3 秒，可重新进入配网。</li>
+        <li>在手机 Wi-Fi 设置里选择小屏显示的热点名，输入屏上的热点密码。</li>
+        <li>打开配网页。手机没有自动弹出时，在浏览器访问小屏显示的地址。</li>
+        <li>选择家里的 2.4 GHz Wi-Fi，输入家里的 Wi-Fi 密码并保存。小屏重启后可只接电源使用。</li></ol>
+    </details>`;
+  }
+
   function renderBind(me) {
+    $("#title").textContent = "绑定你的屏幕";
+    $("#subtitle").textContent = "输入随设备提供的 6 位绑定码。";
     $("#view").innerHTML = `
-      <form id="bindForm" class="card" style="max-width:520px;margin:0 auto">
-        <div class="card-head"><div><h2>绑定你的屏幕</h2>
-          <p>输入随设备提供的 6 位绑定码</p></div></div>
+      <form id="bindForm" class="card bind-card">
         <label class="field"><span class="field-label">绑定码</span>
-          <input type="text" id="bindCode" placeholder="例如 K7QP2M" maxlength="6"
-                 style="font-family:var(--mono);font-size:20px;letter-spacing:.28em;text-align:center;text-transform:uppercase">
+          <input type="text" id="bindCode" class="bind-code" placeholder="例如 K7QP2M" maxlength="6"
+                 autocomplete="off" autocapitalize="characters" spellcheck="false" pattern="[A-Za-z0-9]{6}" required>
         </label>
         <label class="field" style="margin-top:10px"><span class="field-label">给这块屏起个名字（可选）</span>
           <input type="text" id="bindName" placeholder="例如 前台柜台的屏">
         </label>
         <div class="actions-row" style="margin-top:14px">
-          <button type="submit" class="btn btn-primary" id="bindGo">绑定</button>
-          <button type="button" class="btn btn-quiet" id="bindHelp">找不到码？</button>
+          <button type="submit" class="btn btn-primary" id="bindGo">绑定设备</button>
+          ${me.devices?.length ? '<button type="button" class="btn btn-quiet" id="bindBack">返回设备概览</button>' : ""}
         </div>
-        <p class="fine" style="margin-top:12px">绑定后这块屏就只属于你，其他账号看不到也改不了。</p>
+        <p id="bindStatus" class="bind-status" role="status"></p>
+        <details class="setup-help"><summary>找不到绑定码？</summary><p>请向商家提供设备标签上的 MAC 地址，领取绑定码。</p></details>
+        ${wifiGuide()}
       </form>`;
 
     const submit = $("#bindGo");
@@ -164,7 +175,7 @@
       e.preventDefault();
       if (submit.disabled) return;
       const code = ($("#bindCode").value || "").trim().toUpperCase();
-      if (code.length !== 6) { toast("绑定码是 6 位", true); return; }
+      $("#bindStatus").textContent = "";
       submit.disabled = true;
       try {
         const result = await api("/api/v1/portal/bind", {
@@ -173,13 +184,16 @@
         toast("绑定成功");
         const url = new URL(location.href);
         url.searchParams.set("mac", result.device.mac);
+        url.hash = "device";
         location.href = url.toString();
-      } catch (e) { submit.disabled = false; toast(e.message, true); }
+      } catch (e) {
+        const status = $("#bindStatus");
+        if (status && submit.isConnected) status.textContent = e.message;
+        submit.disabled = false;
+      }
     });
     $("#bindCode").addEventListener("input", (e) => { e.target.value = e.target.value.toUpperCase(); });
-    $("#bindHelp").addEventListener("click", () => {
-      toast("请向商家提供设备标签上的 MAC 地址，领取绑定码");
-    });
+    $("#bindBack")?.addEventListener("click", route);
   }
 
   function paintOverviewConnection(online) {
@@ -191,6 +205,7 @@
     const badge = $("#overviewBadge");
     badge.className = "badge " + (online ? "ok" : "muted");
     badge.textContent = text;
+    $("#setupOffline").hidden = online;
   }
 
   function renderDevice() {
@@ -199,7 +214,8 @@
     if (!(me.devices && me.devices.length)) { renderBind(me); return; }
     const d = state.dev || {};
     const dev = d.device || {};
-    const bound = me.devices.find((item) => item.mac === state.mac) || {};
+    const bound = me.devices.find((item) => item.mac === state.mac);
+    if (!bound) return;
     const mac = dev.mac || bound.mac || "—";
     const rssi = dev.rssi || bound.rssi || 0;
     const cur = reportedPage(d);
@@ -222,6 +238,7 @@
             <div class="card-head"><div><h2>这台设备</h2><p>${esc(dev.name || "我的屏幕")}</p></div>
               <span id="overviewBadge" class="badge"></span>
             </div>
+            <p id="setupOffline" class="offline-note" hidden>设备尚未连接后台。请确认小屏已通电，并按下方步骤连接 Wi-Fi。</p>
             <div class="kv">
               <div class="kv-row"><span class="k">设备名称</span><span class="v">${esc(bound.name || "我的屏幕")}</span></div>
               <div class="kv-row"><span class="k">摆放位置</span>${window.UI.placementEditor(bound)}</div>
@@ -235,9 +252,7 @@
               <button class="btn btn-quiet btn-sm" id="bindAnother">绑定另一台</button>
               <button class="btn btn-quiet btn-sm" id="btnReboot">重启设备</button>
             </div>
-            <details style="margin-top:12px"><summary>用手机设置小屏 Wi-Fi</summary>
-            <p>用 USB-C 给小屏供电。首次使用或需要换网时，按屏幕提示进入配网；已联网可长按触摸区约 3 秒。手机连接屏上显示的热点，输入屏上的热点密码。</p>
-            <p>打开手机的配网页，选择家里的 2.4 GHz Wi-Fi 并输入密码。若手机未弹出页面，在浏览器访问屏上显示的地址。配网完成后，小屏可只接电源使用。</p></details>
+            ${wifiGuide()}
           </div>
 
           <section class="card">
@@ -682,7 +697,7 @@
     $("#view").innerHTML = `
       <div class="card">
         <div class="pref-row">
-          <div><div class="lbl">语言</div><div class="sub">同时改变屏幕与控制台文案</div></div>
+          <div><div class="lbl">小屏语言</div><div class="sub">用于小屏的菜单和内容标签</div></div>
           ${seg("lang", [["zh-CN", "中文"], ["en-US", "English"]], d.locale)}
         </div>
         <div class="pref-row">
@@ -1267,11 +1282,21 @@
   };
 
   let routeVersion = 0;
+  function showLoadFailure(error, retry) {
+    $("#view").innerHTML = `<div class="card"><div class="empty"><b>暂时无法加载</b>${esc(error.message)}
+      <p><button type="button" class="btn btn-quiet" id="retryLoad">重新加载</button></p></div></div>`;
+    $("#retryLoad").addEventListener("click", retry, { once: true });
+  }
+
   async function route() {
     const version = ++routeVersion;
     const v = (location.hash || "#device").slice(1);
     state.view = TITLES[v] ? v : "device";
-    $$(".nav-item").forEach((b) => b.classList.toggle("on", b.dataset.view === state.view));
+    $$(".nav-item").forEach((b) => {
+      b.classList.toggle("on", b.dataset.view === state.view);
+      if (b.dataset.view === state.view) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
     $("#title").textContent = TITLES[state.view][0];
     $("#subtitle").textContent = TITLES[state.view][1];
     try {
@@ -1290,12 +1315,14 @@
       (RENDER[state.view] || renderDevice)();
     } catch (e) {
       if (version !== routeVersion) return;
-      $("#view").innerHTML = `<div class="card"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`;
+      showLoadFailure(e, route);
     }
   }
 
   async function boot() {
-    const who = await api("/api/v1/auth/me").catch(() => ({ authed: false, demo: false }));
+    let who;
+    try { who = await api("/api/v1/auth/me"); }
+    catch (e) { showLoadFailure(e, boot); return; }
     if (!who.authed && !who.demo) { location.href = "/portal/login.html"; return; }
     $("#who").hidden = !who.demo;
     if (who.authed && who.account) {
@@ -1304,14 +1331,34 @@
       $("#whoami").textContent = who.account.email;
       $("#logout").addEventListener("click", async (e) => {
         e.preventDefault();
-        await api("/api/v1/auth/logout", { method: "POST" });
-        location.href = "/portal/login.html";
+        try {
+          await api("/api/v1/auth/logout", { method: "POST" });
+          location.href = "/portal/login.html";
+        } catch (error) { showError(error); }
       });
     }
 
     const qs = new URLSearchParams(location.search);
     state.accountId = parseInt(qs.get("account") || localStorage.getItem("portal.account") || "2", 10);
-    $$(".nav-item").forEach((b) => b.addEventListener("click", () => { location.hash = "#" + b.dataset.view; }));
+    const menu = $("#mobileMenu");
+    function toggleMenu(open) {
+      menu.closest(".portal-shell").classList.toggle("menu-open", open);
+      menu.setAttribute("aria-expanded", String(open));
+    }
+    menu.addEventListener("click", () => toggleMenu(menu.getAttribute("aria-expanded") !== "true"));
+    menu.closest(".sidebar").addEventListener("keydown", e => {
+      if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") { toggleMenu(false); menu.focus(); }
+    });
+    $$(".nav-item").forEach((b) => b.addEventListener("click", () => {
+      toggleMenu(false);
+      if (menu.getClientRects().length) {
+        $("#title").tabIndex = -1;
+        $("#title").focus();
+      }
+      const hash = "#" + b.dataset.view;
+      if (location.hash === hash) route();
+      else location.hash = hash;
+    }));
     window.addEventListener("hashchange", route);
 
     if (who.demo) try {

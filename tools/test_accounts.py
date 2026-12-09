@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
@@ -83,6 +84,47 @@ class AccountTests(unittest.TestCase):
             return payload, response.getheader("Allow")
         finally:
             conn.close()
+
+    def test_first_buyer_from_email_to_bound_device(self):
+        email, password = "fresh-buyer@example.invalid", "first-start-fixture"
+        info = {"email": email, "password": password, "name": "New buyer"}
+        with patch.object(self.policy.mailer, "configured", return_value=False):
+            self.request("POST", "auth/register", body=info, status=503)
+        with patch.object(self.policy.mailer, "configured", return_value=True), patch.object(self.policy.mailer, "send") as mail:
+            self.request("POST", "auth/send-code", body={"email": "invalid address@example.invalid"}, status=400)
+            self.request("POST", "auth/send-code", body={"email": email})
+            destination, subject, plain, markup = mail.call_args.args
+            self.assertEqual(destination, email)
+            code = re.search(r"\b[0-9]{6}\b", plain).group()
+            self.assertIn(code, markup)
+            wrong = "999999" if code != "999999" else "000000"
+            self.request("POST", "auth/register", body=dict(info, code=wrong), status=400)
+            conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
+            try:
+                conn.request("POST", "/api/v1/auth/register", json.dumps(dict(info, code=code)),
+                             {"Content-Type": "application/json"})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIn("HttpOnly", response.getheader("Set-Cookie"))
+                buyer = self.auth.parse_cookie(response.getheader("Set-Cookie"))[self.auth.COOKIE]
+                response.read()
+            finally:
+                conn.close()
+            self.request("POST", "auth/register", body=dict(info, code=code), status=400)
+        self.assertEqual(self.request("GET", "portal/me", buyer)[0]["devices"], [])
+        _, owner = self.account("owner", "onboarding-merchant")
+        mac = "02:00:00:00:19:61"
+        self.db.touch_device(mac, "tfx1-0.4.4", online=False)
+        pair, _ = self.request("GET", "device/bindcode?mac=" + mac, owner)
+        result, _ = self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"], "name": "Desk"})
+        self.assertEqual(result["device"]["mac"], mac)
+        current, _ = self.request("GET", "admin/state?mac=" + mac, buyer)
+        self.assertFalse(current["device_online"])
+        self.request("POST", "portal/devices/placement", buyer, {"device_id": result["device"]["id"],
+                     "placement_note": "Home office", "expected_note": ""})
+        self.request("POST", "auth/logout", buyer)
+        self.request("GET", "portal/me", buyer, status=401)
+        self.request("POST", "auth/login", body={"email": email, "password": password})
 
     def test_demo_with_pg_configured(self):
         original = self.db.BACKEND

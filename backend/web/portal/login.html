@@ -6,7 +6,7 @@
 <title>登录 · 小屏</title>
 <link rel="stylesheet" href="/assets/ui.css">
 <style>
-  .auth-wrap { min-height: 100vh; display: grid; place-items: center; padding: 32px 18px; }
+  .auth-wrap { min-height: 100svh; display: grid; place-items: center; padding: 28px 16px; }
   .auth { width: 100%; max-width: 392px; }
   .auth .logo { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 24px; }
   .auth .logo .brand-mark { width: 44px; height: 44px; border-radius: 14px; }
@@ -14,17 +14,29 @@
   .auth .logo span { font-size: 12.5px; color: var(--ink-3); }
   .auth-card { background: #fff; border-radius: 20px; padding: 22px; box-shadow: var(--shadow); }
   .auth-tabs { display: flex; padding: 3px; background: var(--fill); border-radius: 10px; margin-bottom: 18px; }
-  .auth-tabs button { flex: 1; border: 0; background: transparent; padding: 8px 0; border-radius: 8px; font-size: 13px; color: var(--ink-2); }
+  .auth-tabs button { flex: 1; min-height: 44px; border: 0; background: transparent; padding: 8px 0; border-radius: 8px; font-size: 14px; color: var(--ink-2); }
   .auth-tabs button.on { background: #fff; color: var(--ink); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
   .auth .field + .field { margin-top: 12px; }
   .auth .btn-primary { width: 100%; padding: 11px 0; margin-top: 18px; }
-  .auth .msg { margin-top: 12px; font-size: 12px; color: var(--red); min-height: 16px; }
+  .auth .msg { font-size: 13px; color: var(--red); }
+  .auth .msg:not(:empty) { margin-top: 12px; }
+  .auth .msg[data-ok="true"] { color: #1d7a3d; }
   .auth .foot { margin-top: 16px; text-align: center; font-size: 12px; color: var(--ink-3); }
   .auth .foot a { color: var(--blue); }
   .auth .fine { margin-top: 10px; }
+  .auth .reg { margin-top: 10px; }
+  .auth .reg summary { min-height: 44px; align-content: center; cursor: pointer; color: var(--ink-2); }
   .code-row { display: flex; gap: 8px; }
-  .code-row input { flex: 1; }
+  .code-row input { flex: 1; min-width: 0; }
   .code-row .btn { white-space: nowrap; }
+  .password-row { display: flex; gap: 8px; }
+  .password-row input { flex: 1; min-width: 0; }
+  .auth input, .auth .btn { min-height: 44px; }
+  @media (max-width: 480px) {
+    .auth-wrap { align-items: start; }
+    .auth-card { padding: 16px; }
+    .auth input { font-size: 16px; }
+  }
 </style>
 </head>
 <body>
@@ -37,38 +49,45 @@
         </svg>
       </span>
       <b>我的设备</b>
-      <span>登录后管理你的屏幕</span>
+      <span id="authIntro">登录后管理你的屏幕</span>
     </div>
 
     <div class="auth-card">
       <div class="auth-tabs" id="tabs">
-        <button data-t="login" class="on">登录</button>
-        <button data-t="register">创建账号</button>
+        <button type="button" data-t="login" class="on" aria-pressed="true">登录</button>
+        <button type="button" data-t="register" aria-pressed="false">创建账号</button>
       </div>
 
       <form id="form" autocomplete="on">
         <label class="field"><span class="field-label">邮箱</span>
-          <input type="email" id="email" placeholder="you@company.com" required></label>
+          <input type="email" id="email" name="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="you@example.com" required></label>
 
-        <label class="field reg" hidden><span class="field-label">姓名</span>
-          <input type="text" id="name" placeholder="怎么称呼你"></label>
-        <label class="field reg" hidden><span class="field-label">公司（可选）</span>
-          <input type="text" id="company" placeholder="公司或工作室名"></label>
-
-        <label class="field code" hidden><span class="field-label">邮箱验证码</span>
-          <span class="code-row">
-            <input type="text" id="code" inputmode="numeric" maxlength="6" placeholder="6 位数字">
+        <div class="field code" hidden><label class="field-label" for="code">邮箱验证码</label>
+          <div class="code-row">
+            <input type="text" id="code" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6 位数字">
             <button class="btn btn-quiet btn-sm" id="sendCode" type="button">获取验证码</button>
-          </span>
-        </label>
+          </div>
+          <p class="fine">验证码 10 分钟内有效。没收到可查看垃圾邮件。</p>
+        </div>
 
-        <label class="field"><span class="field-label">密码</span>
-          <input type="password" id="password" placeholder="至少 8 位" required minlength="8"></label>
+        <div class="field"><label class="field-label" for="password">密码</label>
+          <div class="password-row">
+            <input type="password" id="password" name="password" autocomplete="current-password" required>
+            <button class="btn btn-quiet btn-sm" id="showPassword" type="button" aria-label="显示密码" aria-pressed="false">显示</button>
+          </div>
+        </div>
 
+        <details class="reg" hidden>
+          <summary>添加姓名或公司（可选）</summary>
+          <label class="field"><span class="field-label">姓名</span>
+            <input type="text" id="name" name="name" autocomplete="name" placeholder="怎么称呼你"></label>
+          <label class="field"><span class="field-label">公司</span>
+            <input type="text" id="company" name="company" autocomplete="organization" placeholder="公司或工作室名"></label>
+        </details>
         <button class="btn btn-primary" id="submit" type="submit">登录</button>
       </form>
 
-      <div class="msg" id="msg"></div>
+      <div class="msg" id="msg" role="status" aria-live="polite"></div>
       <div class="foot" id="footLogin">
         忘记密码？<a href="#" id="toReset" hidden>用邮箱验证码重置</a><span id="resetContact">请联系商家协助找回账号</span>
       </div>
@@ -87,68 +106,102 @@
 <script>
 (function () {
   const { $, $$, api } = window.UI;
-  let mode = "login";
-  let mailReady = false;
-  let timer = null;
+  let mode = new URLSearchParams(location.search).get("mode") === "register" ? "register" : "login";
+  let capability = null;
+  let sending = false;
+  let submitting = false;
+  const cooldowns = new Map();
+  const key = () => JSON.stringify([mode, $("#email").value.trim().toLowerCase()]);
+
+  function message(text, ok = false) {
+    $("#msg").dataset.ok = String(ok);
+    $("#msg").textContent = text;
+  }
+
+  function paintSend() {
+    const left = Math.ceil(((cooldowns.get(key()) || 0) - Date.now()) / 1000);
+    $("#sendCode").disabled = sending || left > 0;
+    $("#sendCode").textContent = left > 0 ? left + " 秒" :
+      sending ? "发送中…" : cooldowns.has(key()) ? "重新发送" : "获取验证码";
+  }
 
   function applyMode() {
     const reg = mode === "register";
     const reset = mode === "reset";
+    const mailReady = !!capability?.mail;
     $$(".reg").forEach((el) => { el.hidden = !reg; });
-    $$(".code").forEach((el) => { el.hidden = !(mailReady && (reg || reset)); });
-    $$("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.t === mode));
+    $(".code").hidden = !(mailReady && (reg || reset));
+    $("#code").required = !$(".code").hidden;
+    $$("#tabs button").forEach((x) => {
+      x.classList.toggle("on", x.dataset.t === mode);
+      x.setAttribute("aria-pressed", String(x.dataset.t === mode));
+    });
     $("#tabs").hidden = reset;
-    $("#footLogin").hidden = reset;
+    $("#footLogin").hidden = mode !== "login";
     $("#footReset").hidden = !reset;
     $("#toReset").hidden = !mailReady;
     $("#resetContact").hidden = mailReady;
     $("#password").autocomplete = reg || reset ? "new-password" : "current-password";
+    $("#password").minLength = reg || reset ? 8 : 0;
+    $("#password").placeholder = reg || reset ? "至少 8 位" : "";
+    $("#authIntro").textContent = reg ? "创建账号后绑定你的屏幕" :
+      reset ? "验证邮箱后设置新密码" : "登录后管理你的屏幕";
     $("#submit").textContent = reg ? "创建账号" : (reset ? "重置密码" : "登录");
-    $("#msg").textContent = "";
-    if (reset) $("#password").placeholder = "设置新密码（至少 8 位）";
-    else $("#password").placeholder = "至少 8 位";
+    $("#submit").disabled = submitting || ((reg || reset) && !mailReady && !capability?.demo);
+    message((reg || reset) && !mailReady && !capability?.demo ?
+      (capability === null ? "正在检查邮箱验证服务…" : "邮箱验证暂不可用，请稍后刷新页面重试。") : "");
+    paintSend();
   }
 
-  $$("#tabs button").forEach((b) => b.addEventListener("click", () => {
-    mode = b.dataset.t;
+  function selectMode(next) {
+    if (submitting || mode === next) return;
+    mode = next;
+    $("#code").value = "";
+    $("#password").value = "";
+    $("#password").type = "password";
+    $("#showPassword").textContent = "显示";
+    $("#showPassword").setAttribute("aria-pressed", "false");
     applyMode();
+  }
+  $$("#tabs button").forEach((b) => b.addEventListener("click", () => {
+    selectMode(b.dataset.t);
   }));
 
-  $("#toReset").addEventListener("click", (e) => { e.preventDefault(); mode = "reset"; applyMode(); });
-  $("#toLogin").addEventListener("click", (e) => { e.preventDefault(); mode = "login"; applyMode(); });
+  $("#toReset").addEventListener("click", (e) => { e.preventDefault(); selectMode("reset"); });
+  $("#toLogin").addEventListener("click", (e) => { e.preventDefault(); selectMode("login"); });
+  $("#showPassword").addEventListener("click", () => {
+    const visible = $("#password").type === "password";
+    $("#password").type = visible ? "text" : "password";
+    $("#showPassword").textContent = visible ? "隐藏" : "显示";
+    $("#showPassword").setAttribute("aria-pressed", String(visible));
+  });
+  $("#email").addEventListener("input", () => { $("#code").value = ""; message(""); paintSend(); });
+  setInterval(paintSend, 1000);
 
   $("#sendCode").addEventListener("click", async () => {
-    const email = $("#email").value.trim();
-    const btn = $("#sendCode");
-    if (!email) { $("#msg").textContent = "先填邮箱"; return; }
-    btn.disabled = true;
+    const field = $("#email");
+    if (!field.reportValidity() || sending || $("#sendCode").disabled) return;
+    const email = field.value.trim(), purpose = mode === "register" ? "register" : "reset", recipient = key();
+    sending = true;
+    message("");
+    paintSend();
     try {
       await api("/api/v1/auth/send-code", {
         method: "POST",
-        body: { email, purpose: mode === "register" ? "register" : "reset" },
+        body: { email, purpose },
       });
-      $("#msg").style.color = "#1d7a3d";
-      $("#msg").textContent = "验证码已发到邮箱，10 分钟内有效";
-      let left = 60;
-      clearInterval(timer);
-      timer = setInterval(() => {
-        left -= 1;
-        btn.textContent = left + "s";
-        if (left <= 0) { clearInterval(timer); btn.disabled = false; btn.textContent = "重新发送"; }
-      }, 1000);
+      cooldowns.set(recipient, Date.now() + 60000);
+      if (recipient === key()) message("验证码已发送，请查看邮箱。", true);
     } catch (err) {
-      $("#msg").style.color = "";
-      $("#msg").textContent = err.message;
-      btn.disabled = false;
-    }
+      if (recipient === key()) message(err.message);
+    } finally { sending = false; paintSend(); }
   });
 
   $("#form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const btn = $("#submit");
-    btn.disabled = true;
-    $("#msg").style.color = "";
-    $("#msg").textContent = "";
+    if ($("#submit").disabled) return;
+    submitting = $("#submit").disabled = true;
+    message("");
     try {
       const email = $("#email").value.trim();
       const password = $("#password").value;
@@ -168,26 +221,26 @@
           method: "POST",
           body: { email, password, code: $("#code").value.trim() },
         });
-        mode = "login";
-        applyMode();
-        $("#msg").style.color = "#1d7a3d";
-        $("#msg").textContent = "密码已重置，请用新密码登录";
+        submitting = false;
+        selectMode("login");
+        message("密码已重置，请用新密码登录。", true);
       } else {
         await api("/api/v1/auth/login", { method: "POST", body: { email, password } });
         location.href = "/portal/";
       }
     } catch (err) {
-      $("#msg").textContent = err.message;
+      message(err.message);
     } finally {
-      btn.disabled = false;
+      submitting = $("#submit").disabled = false;
     }
   });
 
+  applyMode();
   api("/api/v1/auth/me").then((d) => {
     if (d.authed) { location.href = "/portal/"; return; }
-    mailReady = !!d.mail;
+    capability = d;
     applyMode();
-  }).catch(() => { applyMode(); });
+  }).catch(() => { capability = {}; applyMode(); });
 })();
 </script>
 </body>

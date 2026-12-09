@@ -30,9 +30,9 @@ window.fetch=async(input,opts={})=>{
  if(hold===p){hold='';await gate()}
  let data={},status=200;
  if(p==='/api/v1/auth/me')data={authed:!scenario.includes('login'),is_admin:true,need_setup:scenario==='adminlogin',
-   mail:false,account:{id:9,role:'owner',email:account.email},merchant_views:['devices','accounts','settings']};
+   mail:scenario==='registerlogin',account:{id:9,role:'owner',email:account.email},merchant_views:['devices','accounts','settings']};
  else if(p==='/api/v1/portal/me')data={...account,devices:scenario==='bind'||(scenario==='bindsuccess'&&!new URLSearchParams(location.search).has('mac'))?[]:devices};
- else if(p==='/api/v1/admin/state')data=st;
+ else if(p==='/api/v1/admin/state')data=scenario==='bindsuccess'?{...st,device_online:false}:st;
  else if(p==='/api/v1/i18n')data={web:{},device:{}};
  else if(p==='/api/v1/admin/firmware')data={firmware:{current:st.device.fw,status:'up_to_date',can_update:false}};
  else if(p==='/api/v1/admin/face')st.face=body.face;
@@ -48,12 +48,44 @@ window.fetch=async(input,opts={})=>{
  else if(p==='/api/v1/mch/devices'||p==='/api/v1/mch/accounts')data={items:[],total:0,page:1,size:12};
  else if(p==='/api/v1/auth/setup-admin'){status=403;data={error:'请在服务器本机完成首次设置'};}
  else if(p==='/api/v1/auth/login'){status=401;data={error:'密码错误'};}
+ else if(p==='/api/v1/auth/send-code')data={ok:true,sent:true};
+ else if(p==='/api/v1/auth/register'){status=400;data={error:'验证码不正确'};}
  else throw Error('Unexpected fixture request '+p);
  return new Response(JSON.stringify(data),{status});
 };
 """
 
 CASES = {
+    'registerlogin': ('portal/login.html', '?mode=register', """
+      await wait(()=>!q('.code').hidden,'mail registration');
+      check(q('#code').autocomplete==='one-time-code'&&q('#code').required,'one-time-code field');
+      q('#email').value='buyer@example.invalid';q('#sendCode').click();
+      await wait(()=>q('#msg').textContent.includes('已发送'),'test email');
+      check(q('#sendCode').disabled,'cooldown');
+      q('#password').value='example-password';q('#showPassword').click();
+      check(q('#password').type==='text','password can be reviewed');
+      q('#code').value='999999';q('#form').requestSubmit();
+      await wait(()=>q('#msg').textContent==='验证码不正确','bad code clearly shown');
+      q('[data-t="login"]').click();q('#toReset').click();
+      check(q('#password').type==='password'&&q('#code').value===''&&!q('.code').hidden&&!q('#sendCode').disabled,'reset separate from registration');
+      check(document.documentElement.scrollWidth<=innerWidth+1,'registration fits viewport');
+    """),
+    'buyer_menu': ('portal/index.html', '?mac=02:00:00:00:00:02#device', """
+      await wait(()=>q('#cv'),'overview');
+      const menu=q('#mobileMenu');
+      for(const [view,selector] of [['device','#cv'],['display','#savePages'],['content','#alarmForm'],
+        ['prefs','#view .pref-row'],['chime','#alertForm'],['profile','#pEmail'],['security','#pwForm'],
+        ['plan','.plan-hero'],['feedback','#fbDev'],['help','.faq-item']]){
+        if(innerWidth<=820){
+          check(!q('#nav').getClientRects().length,'menu closed on entry');
+          menu.click();check(getComputedStyle(q('#nav')).display==='grid','mobile navigation visible');
+        }
+        const item=q('[data-view="'+view+'"]');check(item.getClientRects().length,'navigation target visible');
+        item.click();await wait(()=>q(selector)&&item.getAttribute('aria-current')==='page',view);
+        check(!q('#retryLoad'),view+' loaded');
+        check(document.documentElement.scrollWidth<=innerWidth+1,view+' horizontally fits '+document.documentElement.scrollWidth);
+      }
+    """),
     'controls': ('portal/index.html', '?mac=02:00:00:00:00:02#display', """
       await wait(()=>q('#savePages'),'display');check(document.documentElement.scrollWidth<=innerWidth+1,'no document overflow '+document.documentElement.scrollWidth);check(q('#targetDevice').value===B,'selected B');
       check(qa('#faces canvas').length===6&&qa('#faces canvas').every(c=>c.getContext('2d').getImageData(0,0,1,1).data[3]===255),'six faces rendered');
@@ -84,13 +116,14 @@ CASES = {
       await wait(()=>q('#grid').textContent.includes('不在'),'gallery unavailable state');
       check(!calls.some(c=>c.p.startsWith('/api/v1/admin/')),'no other device preview');
     """),
-    'bindsuccess': ('portal/index.html', '#device', """
+    'bindsuccess': ('portal/index.html', '#chime', """
       if(!new URLSearchParams(location.search).has('mac')){
         await wait(()=>q('#bindCode'),'unbound account');q('#bindCode').value='ab1234';q('#bindForm').requestSubmit();
         await new Promise(()=>{});
       }
       await wait(()=>q('#deviceFirmware'),'bound overview');
       check(q('#targetDevice').value===B&&calls.filter(c=>c.p.startsWith('/api/v1/admin/')).every(c=>c.mac===B),'newly bound device selected');
+      check(location.hash==='#device'&&!q('#setupOffline').hidden&&q('.setup-help').textContent.includes('2.4 GHz'),'first-time offline guidance');
     """),
     'late_buyer': ('portal/index.html', '?mac=02:00:00:00:00:02#display', """
       await wait(()=>q('[data-f="minimal"]'),'faces');hold='/api/v1/admin/face';
@@ -112,7 +145,7 @@ CASES = {
       q('#bindGo').click();q('#bindGo').click();await wait(()=>resume,'binding request');
       check(q('#bindGo').disabled,'binding disabled while pending');
       check(calls.filter(c=>c.p.endsWith('/bind')).length===1,'single bind');
-      resume();await wait(()=>!q('#bindGo').disabled&&q('#toasts').textContent.includes('失效'),'can correct binding code');
+      resume();await wait(()=>!q('#bindGo').disabled&&q('#bindStatus').textContent.includes('失效'),'can correct binding code');
       check(calls.find(c=>c.p.endsWith('/bind')).body.code==='AB1234','normalized binding code');
     """),
     'merchant': ('admin/index.html', '?mac=removed#settings', """
@@ -140,7 +173,7 @@ class CustomerFlowsTest(unittest.TestCase):
     @unittest.skipUnless(Path(CHROME).is_file(), "set CHROME_BIN to run customer UI checks")
     def test_flows(self):
         for name, (relative, route, actions) in CASES.items():
-            for width in (390, 1200):
+            for width in (320, 390, 1200):
                 with self.subTest(scenario=name, width=width), tempfile.TemporaryDirectory() as tmp:
                     entry = WEB / relative
                     page = entry.read_text(encoding='utf8')

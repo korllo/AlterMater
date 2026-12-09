@@ -83,6 +83,8 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
             return {"ok": False, "error": "无效的字段类型"}, 400
 
     if p == "/api/v1/auth/register":
+        if not D.DEMO and not mailer.configured():
+            return {"ok": False, "error": "邮箱验证暂不可用，请稍后重试"}, 503
         ok, wait = RL.hit("reg:%s" % ip, 5, 3600, 3600)
         if not ok:
             return {"ok": False, "error": "注册过于频繁，请 %d 分钟后再试" % max(1, (wait + 59) // 60),
@@ -109,7 +111,10 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
     if p == "/api/v1/auth/send-code":
         email = (body.get("email") or "").strip().lower()
         purpose = "reset" if (body.get("purpose") == "reset") else "register"
-        if "@" not in email or "." not in email.split("@")[-1]:
+        local, sep, domain = email.partition("@")
+        if (not sep or not local or "@" in domain or len(email) > 254 or
+                any(c.isspace() or not c.isprintable() for c in email) or
+                "." not in domain or not all(domain.split("."))):
             return {"ok": False, "error": "邮箱格式不对"}, 400
         if not mailer.configured():
             return {"ok": False, "error": "邮件服务未配置，请联系客服"}, 503
