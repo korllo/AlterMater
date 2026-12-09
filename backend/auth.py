@@ -16,7 +16,7 @@ COOKIE = "tfx1_sess"
 
 def hash_password(pw: str) -> str:
     if not pw or len(pw) < 8:
-        raise ValueError("密码至少 8 位")
+        raise ValueError("Use at least 8 characters for your password.")
     salt = os.urandom(16)
     dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, ITER)
     return "pbkdf2$%d$%s$%s" % (ITER, salt.hex(), dk.hex())

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>表盘一览</title>
+<title>Clock Face Gallery · TF-X1</title>
 <style>
   body{background:#0b0f14;color:#e6edf3;font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif;margin:0;padding:24px}
   h1{font-size:16px;font-weight:600;margin:0 0 18px;color:#8b949e}
@@ -14,20 +14,36 @@
 </style>
 </head>
 <body>
-<h1>表盘一览 · 240×240</h1>
+<h1>Clock face gallery · 240×240</h1>
 <div class="grid" id="grid"></div>
 <script src="/assets/common.js"></script>
+<script src="ui-i18n.js"></script>
 <script src="/assets/preview.js"></script>
 <script>
 (async function () {
-  const devices = await (await fetch("/api/v1/mch/device-options")).json();
+  const { faceName, loadLocale, text } = DeveloperUI;
+  const grid = document.getElementById("grid");
+  const devices = await get("/api/v1/mch/device-options");
   const requested = new URLSearchParams(location.search).get("mac");
   const target = UI.deviceTarget(devices.items, requested);
-  if (!target) { document.getElementById("grid").textContent = devices.items.length ? "该设备不在列表中，请在开发台重新选择。" : "等待设备首次连接"; return; }
-  const st = await (await fetch("/api/v1/admin/state?mac=" + encodeURIComponent(target.mac))).json();
-  const i18n = await (await fetch("/api/v1/i18n?locale=" + st.locale)).json();
+  if (!target) {
+    grid.textContent = devices.items.length
+      ? "This device is no longer listed. Choose a device in the Developer Console."
+      : text("device_waiting");
+    return;
+  }
+  const st = await get("/api/v1/admin/state?mac=" + encodeURIComponent(target.mac));
+  const [english, localized] = await Promise.all([
+    loadLocale("en-US"),
+    loadLocale(st.locale || "zh-CN"),
+  ]);
   const faces = st.faces || [];
-  const grid = document.getElementById("grid");
+
+  async function get(path) {
+    const response = await fetch(path);
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return response.json();
+  }
   faces.forEach((f) => {
     const wrap = document.createElement("div");
     wrap.className = "item";
@@ -36,14 +52,16 @@
     wrap.appendChild(cv);
     const nm = document.createElement("div");
     nm.className = "name";
-    nm.textContent = f.name;
+    nm.textContent = faceName(english, f.id);
     wrap.appendChild(nm);
     grid.appendChild(wrap);
     const s = Object.assign({}, st, { face: f.id, device_online: true, alert_playback: null, alarm: null, alert: null,
       pages: Object.assign({}, st.pages, { current: "clock" }) });
-    Preview.draw(cv, s, i18n.device);
+    Preview.draw(cv, s, localized.device);
   });
-})().catch(() => { document.getElementById("grid").textContent = "无法加载表盘，请刷新重试。"; });
+})().catch(() => {
+  document.getElementById("grid").textContent = "Could not load clock faces. Refresh to try again.";
+});
 </script>
 </body>
 </html>

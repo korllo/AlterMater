@@ -16,7 +16,7 @@ def handle_get(path, qs, role=None):
     for name in ("page", "size", "days"):
         value = str(_q(qs, name))
         if name in qs and (not value.isascii() or not value.isdigit() or len(value) > 9):
-            return {"ok": False, "error": "分页或天数参数无效"}, 400
+            return {"ok": False, "error": "Invalid page or date-range parameter."}, 400
 
     if p == "/api/v1/mch/device-options":
         return {"ok": True, "items": D.control_devices()}, 200
@@ -69,23 +69,23 @@ def handle_post(path, body, actor="demo"):
     p = path.rstrip("/")
 
     if not isinstance(body, dict):
-        return {"ok": False, "error": "需要 JSON 对象"}, 400
+        return {"ok": False, "error": "Send a JSON object."}, 400
     if p == "/api/v1/mch/devices/placement":
         return D.save_device_placement(body)
     if p in ("/api/v1/mch/accounts/update", "/api/v1/mch/feedback/update"):
         value = str(body.get("id", ""))
         if not value.isascii() or not value.isdigit() or len(value) > 10 or not 0 < int(value) < 2**31:
-            return {"ok": False, "error": "无效的记录编号"}, 400
+            return {"ok": False, "error": "Invalid record ID."}, 400
     if p == "/api/v1/mch/accounts/update":
         aid = body["id"]
         if ("status" in body and body["status"] not in ("active", "trial", "expired", "suspended")
                 or "plan" in body and body["plan"] not in tuple(D.PLANS)
                 or "notes" in body and not isinstance(body["notes"], str)):
-            return {"ok": False, "error": "无效的账号设置"}, 400
+            return {"ok": False, "error": "Invalid account settings."}, 400
         if "quota_minutes" in body:
             value = str(body["quota_minutes"])
             if not value.isascii() or not value.isdigit() or len(value) > 10 or int(value) >= 2**31:
-                return {"ok": False, "error": "额度必须是非负整数"}, 400
+                return {"ok": False, "error": "Enter a quota of zero or more whole minutes."}, 400
         a = D.update_account(int(aid), body, actor)
         return ({"ok": True, "account": a}, 200) if a else ({"ok": False, "error": "nothing to update"}, 400)
 
@@ -94,8 +94,8 @@ def handle_post(path, body, actor="demo"):
         if (not body.get("status") and body.get("reply") is None or
                 ("reply" in body and not isinstance(body["reply"], str)) or
                 ("status" in body and not isinstance(body["status"], str))):
-            return {"ok": False, "error": "请选择工单状态或填写回复"}, 400
+            return {"ok": False, "error": "Select a ticket status or enter a reply."}, 400
         f = D.feedback_update(int(fid), body.get("status"), body.get("reply"), actor)
-        return ({"ok": True, "feedback": f}, 200) if f else ({"ok": False, "error": "找不到工单"}, 404)
+        return ({"ok": True, "feedback": f}, 200) if f else ({"ok": False, "error": "Ticket not found."}, 404)
 
     return {"ok": False, "error": "unknown endpoint"}, 404

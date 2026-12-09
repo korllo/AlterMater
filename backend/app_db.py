@@ -94,10 +94,10 @@ CREATE INDEX IF NOT EXISTS idx_fb_status ON feedback(status);
 """
 
 PLANS = {
-    "trial":   {"label": "试用", "quota": 2500},
-    "starter": {"label": "基础", "quota": 4500},
-    "pro":     {"label": "专业", "quota": 9000},
-    "team":    {"label": "团队", "quota": 20000},
+    "trial":   {"label": "Trial", "quota": 2500},
+    "starter": {"label": "Starter", "quota": 4500},
+    "pro":     {"label": "Pro", "quota": 9000},
+    "team":    {"label": "Team", "quota": 20000},
 }
 
 DEMO_MAC = "44:1B:F6:D1:4E:A0"     # 本地这台真机
@@ -280,7 +280,7 @@ def _seed(conn):
             conn.execute(
                 "INSERT INTO devices(account_id,name,mac,model,fw,status,ip,rssi,bound_at,last_seen)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (aid, f"{name.split()[0]} 的屏" + ("" if d == 0 else " 2"), mac, "TF-X1",
+                (aid, f"{name.split()[0]}’s display" + ("" if d == 0 else " 2"), mac, "TF-X1",
                  "tfx1-0.3.0" if mac == DEMO_MAC else rnd.choice(["tfx1-0.3.0", "tfx1-0.3.0", "tfx1-0.2.9"]),
                  "online" if mac == DEMO_MAC else dev_status, ip, rnd.randint(-72, -38),
                  created + day, t0 - rnd.randint(3, 40) if mac == DEMO_MAC else
@@ -303,30 +303,30 @@ def _seed(conn):
                  t0 - rnd.randint(60, 2 * day), 1 if s == 0 and status == "active" else 0))
 
     fbs = [
-        (1, "bug", "表盘切换后秒针停住", "换成指针表后秒针不走，重启设备恢复。", "open", "high", 2),
-        (2, "feature", "希望支持第二时区", "我在纽约，客户在伦敦，想同时看到两个时间。", "open", "normal", 4),
-        (3, "other", "发票抬头怎么改", "公司名变了，需要重新开票。", "replied", "normal", 6),
-        (4, "bug", "Wi-Fi 重连后不刷新", "路由器重启后屏幕停在旧时间。", "open", "high", 1),
-        (5, "feature", "能不能加日历提醒", "现在的日历只能看，想加当天提醒。", "closed", "normal", 12),
-        (6, "other", "发货地址确认", "需要把设备寄到新办公室。", "replied", "normal", 8),
-        (7, "bug", "亮度调到最低会黑屏", "调到 5% 以下基本看不见。", "open", "normal", 5),
-        (8, "feature", "想批量管理 20 台设备", "我们门店要铺 20 块屏。", "open", "high", 3),
-        (9, "other", "续费能否开票", "想走年度付款。", "replied", "normal", 9),
+        (1, "bug", "Second hand freezes after switching faces", "The second hand stops after switching to the analog face. Restarting the display restores it.", "open", "high", 2),
+        (2, "feature", "Request for a second time zone", "I’m in New York and my client is in London. I’d like to see both times.", "open", "normal", 4),
+        (3, "other", "Change the company name on an invoice", "Our company name changed. We need a new invoice.", "replied", "normal", 6),
+        (4, "bug", "Display doesn’t refresh after reconnecting to Wi-Fi", "The display still shows the old time after the router restarts.", "open", "high", 1),
+        (5, "feature", "Request for calendar reminders", "I’d like reminders for events on today’s calendar.", "closed", "normal", 12),
+        (6, "other", "Confirm the shipping address", "Please send the display to our new office.", "replied", "normal", 8),
+        (7, "bug", "Display goes dark at low brightness", "The screen is barely visible below 5% brightness.", "open", "normal", 5),
+        (8, "feature", "Request to manage 20 displays together", "We’re setting up 20 displays in our store.", "open", "high", 3),
+        (9, "other", "Request for a renewal invoice", "We would like to pay annually.", "replied", "normal", 9),
     ]
     for aid, kind, title, body, status, prio, days in fbs:
         conn.execute(
             "INSERT INTO feedback(account_id,device_id,kind,title,body,status,priority,created_at,updated_at,reply,replied_by)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (aid, None, kind, title, body, status, prio, t0 - days * day, t0 - (days - 1) * day,
-             "感谢反馈，我们已记录。" if status != "open" else "", "ops@tfx1" if status != "open" else ""))
+             "Thanks for the feedback. We’ve logged your request." if status != "open" else "", "ops@tfx1" if status != "open" else ""))
 
     audits = [
         ("ops@tfx1", "account.plan.update", "sarah@studionine.co", "trial → starter", 1),
-        ("ops@tfx1", "account.suspend", "liam@obrienaudio.ie", "欠费停用", 2),
-        ("support@tfx1", "feedback.reply", "#3", "已回复发票问题", 3),
-        ("ops@tfx1", "device.unbind", "Noah Garcia 的屏", "客户换机", 4),
-        ("system", "device.online", "44:1B:F6:2A:9C:11", "上线", 5),
-        ("ops@tfx1", "account.create", "harper@jonesmedia.tv", "邀请开通试用", 6),
+        ("ops@tfx1", "account.suspend", "liam@obrienaudio.ie", "Suspended for an overdue balance", 2),
+        ("support@tfx1", "feedback.reply", "#3", "Replied to the invoice question", 3),
+        ("ops@tfx1", "device.unbind", "Noah Garcia’s display", "Customer replaced the display", 4),
+        ("system", "device.online", "44:1B:F6:2A:9C:11", "Connected", 5),
+        ("ops@tfx1", "account.create", "harper@jonesmedia.tv", "Invited to start a trial", 6),
     ]
     for actor, action, target, detail, days in audits:
         conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
@@ -352,7 +352,7 @@ def touch_device(mac, fw, online=True, ip=None, rssi=0):
         code = "" if DEMO else _new_bind_code(conn)
         return conn.execute("INSERT INTO devices(account_id,name,mac,model,fw,status,ip,rssi,bound_at,last_seen,bind_code)"
                             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                            (aid["id"] if aid else 0, "未命名设备", mac, "TF-X1", fw, "online", ip or "",
+                            (aid["id"] if aid else 0, "Unnamed display", mac, "TF-X1", fw, "online", ip or "",
                              rssi or 0, now() if aid else 0, now(), code)).lastrowid
 
 
@@ -370,6 +370,13 @@ def qualified(fields, alias):
     return ", ".join(alias + "." + field for field in fields.split(","))
 
 
+def display_device_rows(rows):
+    legacy_defaults = {"未命名设备": "Unnamed display", "我的屏幕": "My display"}
+    for row in rows:
+        row["name"] = legacy_defaults.get(row["name"], row["name"])
+    return rows
+
+
 def control_devices(account_id=None, mac=None):
     where, args = [], []
     if account_id is not None:
@@ -381,7 +388,7 @@ def control_devices(account_id=None, mac=None):
     sql = "SELECT mac,name FROM devices"
     if where:
         sql += " WHERE " + " AND ".join(where)
-    return q(sql + " ORDER BY id", args)
+    return display_device_rows(q(sql + " ORDER BY id", args))
 
 
 # ------------------------------------------------------------------ 查询
@@ -458,7 +465,8 @@ def account_detail(aid, include_usage=True):
     if not a:
         return None
     a["plan_label"] = PLANS.get(a["plan"], {}).get("label", a["plan"])
-    a["devices"] = q("SELECT " + DEVICE_FIELDS + " FROM devices WHERE account_id=? ORDER BY bound_at DESC", (aid,))
+    a["devices"] = display_device_rows(
+        q("SELECT " + DEVICE_FIELDS + " FROM devices WHERE account_id=? ORDER BY bound_at DESC", (aid,)))
     a["sessions"] = q("SELECT " + SESSION_FIELDS + " FROM sessions WHERE account_id=? ORDER BY last_active DESC LIMIT 10", (aid,))
     a["feedback"] = q("SELECT " + FEEDBACK_FIELDS + " FROM feedback WHERE account_id=? ORDER BY created_at DESC LIMIT 10", (aid,))
     if include_usage:
@@ -503,18 +511,18 @@ def devices(qs="", status="", page=1, size=12):
     rows = q("SELECT " + qualified(DEVICE_FIELDS, "d") + ", a.email, a.name owner, a.company FROM devices d LEFT JOIN accounts a ON a.id=d.account_id "
              + w + " ORDER BY d.status='online' DESC, d.last_seen DESC LIMIT ? OFFSET ?",
              tuple(args) + (size, (page - 1) * size))
-    return {"items": rows, "total": total, "page": page, "size": size}
+    return {"items": display_device_rows(rows), "total": total, "page": page, "size": size}
 
 
 def save_device_placement(body, account_id=None):
     device_id, note, expected = (body.get(k) for k in ("device_id", "placement_note", "expected_note"))
     if type(device_id) is not int or not 0 < device_id < 2**31:
-        return {"ok": False, "error": "请选择设备"}, 400
+        return {"ok": False, "error": "Select a device."}, 400
     if not isinstance(note, str) or not isinstance(expected, str):
-        return {"ok": False, "error": "请填写位置备注"}, 400
+        return {"ok": False, "error": "Enter a placement note."}, 400
     note = note.strip()
     if len(note) > 80 or any(not ch.isprintable() and ch != " " for ch in note):
-        return {"ok": False, "error": "位置备注限 80 个字符，请使用单行文字"}, 400
+        return {"ok": False, "error": "Use one line of up to 80 characters for the placement note."}, 400
     where, args = "id=?", [device_id]
     if account_id is not None:
         where += " AND account_id=?"
@@ -524,8 +532,8 @@ def save_device_placement(body, account_id=None):
                               [note, *args, expected])
         if result.rowcount == 0:
             if not conn.execute("SELECT id FROM devices WHERE " + where, args).fetchone():
-                return {"ok": False, "error": "找不到这台设备"}, 404
-            return {"ok": False, "error": "位置备注已变更，请刷新后再编辑"}, 409
+                return {"ok": False, "error": "Device not found."}, 404
+            return {"ok": False, "error": "The placement note changed elsewhere. Refresh before editing it."}, 409
     return {"ok": True, "placement_note": note}, 200
 
 
@@ -616,7 +624,8 @@ def portal_me(account_id=None, session_id=None):
     if not a:
         return None
     a["plan_label"] = PLANS.get(a["plan"], {}).get("label", a["plan"])
-    a["devices"] = q("SELECT " + DEVICE_FIELDS + " FROM devices WHERE account_id=? ORDER BY bound_at", (a["id"],))
+    a["devices"] = display_device_rows(
+        q("SELECT " + DEVICE_FIELDS + " FROM devices WHERE account_id=? ORDER BY bound_at", (a["id"],)))
     a["sessions"] = q("SELECT " + SESSION_FIELDS + " FROM sessions WHERE account_id=? ORDER BY last_active DESC, id DESC LIMIT 5", (a["id"],))
     for session in a["sessions"]:
         session["active"] = bool(session["current"]) and (session["started_at"] or 0) >= now() - 30 * 86400
@@ -681,16 +690,16 @@ def by_email(email):
 def create_account(email, pw_hash, name, company="", role="customer", plan="trial", *, first_owner=False):
     email = (email or "").strip().lower()
     if not email or email.count("@") != 1 or not all(email.split("@")) or any(c.isspace() for c in email):
-        raise ValueError("邮箱格式不对")
+        raise ValueError("Enter a valid email address.")
     quota = PLANS.get(plan, PLANS["trial"])["quota"]
     with transaction() as conn:
         if first_owner:
             if IS_PG:
                 conn.execute("LOCK TABLE accounts IN SHARE ROW EXCLUSIVE MODE")
             if conn.execute("SELECT id FROM accounts WHERE role='owner' LIMIT 1").fetchone():
-                raise ValueError("管理员已存在")
+                raise ValueError("An administrator already exists.")
         if conn.execute("SELECT id FROM accounts WHERE lower(email)=?", (email,)).fetchone():
-            raise ValueError("这个邮箱已经注册过了")
+            raise ValueError("This email is already registered.")
         inserted = conn.execute("INSERT INTO accounts(email,name,company,plan,status,country,region,ip,created_at,last_seen,"
                      "notes,quota_minutes,password_hash,role) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                      "ON CONFLICT (email) DO NOTHING",
@@ -699,7 +708,7 @@ def create_account(email, pw_hash, name, company="", role="customer", plan="tria
         # Check the insert count before retrieving the account: a concurrent
         # registration must never receive a session for the winning account.
         if not inserted.rowcount:
-            raise ValueError("这个邮箱已经注册过了")
+            raise ValueError("This email is already registered.")
         a = conn.execute("SELECT * FROM accounts WHERE email=?", (email,)).fetchone()
         conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
                      (email, "account.register", email, role, now(), "127.0.0.1"))
@@ -775,18 +784,18 @@ def ensure_bind_code(mac):
 def bind_by_code(code, account_id, name=None):
     code = (code or "").strip().upper()
     if len(code) != 6:
-        return None, "绑定码是 6 位"
+        return None, "Enter the six-character pairing code."
     with transaction() as conn:
         rows = conn.execute("SELECT id,mac FROM devices WHERE bind_code=? AND COALESCE(account_id,0)=0 LIMIT 2",
                             (code,)).fetchall()
         if len(rows) != 1:
-            return None, "绑定码无效或已被使用"
+            return None, "This pairing code is invalid or has already been used."
         d = rows[0]
         updated = conn.execute("UPDATE devices SET account_id=?, name=?, bind_code='', bound_at=? WHERE id=? "
                                "AND bind_code=? AND COALESCE(account_id,0)=0",
-                               (account_id, name or "我的屏幕", now(), d["id"], code))
+                               (account_id, name or "My display", now(), d["id"], code))
         if not updated.rowcount:
-            return None, "绑定码无效或已被使用"
+            return None, "This pairing code is invalid or has already been used."
         conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
                      ("customer:%d" % account_id, "device.bind", d["mac"], "", now(), "127.0.0.1"))
         return dict(conn.execute("SELECT " + DEVICE_FIELDS + " FROM devices WHERE id=?", (d["id"],)).fetchone()), None

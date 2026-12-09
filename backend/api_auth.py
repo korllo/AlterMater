@@ -76,18 +76,18 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
     p = path.rstrip("/")
     ip, ua = client_ip, headers.get("User-Agent", "")[:120]
     if not isinstance(body, dict):
-        return {"ok": False, "error": "需要 JSON 对象"}, 400
+        return {"ok": False, "error": "Send a JSON object."}, 400
     for key in ("email", "password", "name", "company", "purpose", "code", "current",
                 "current_password", "new_password", "locale"):
         if key in body and body[key] is not None and not isinstance(body[key], str):
-            return {"ok": False, "error": "无效的字段类型"}, 400
+            return {"ok": False, "error": "One or more fields have an invalid type."}, 400
 
     if p == "/api/v1/auth/register":
         if not D.DEMO and not mailer.configured():
-            return {"ok": False, "error": "邮箱验证暂不可用，请稍后重试"}, 503
+            return {"ok": False, "error": "Email verification is temporarily unavailable. Please try again later."}, 503
         ok, wait = RL.hit("reg:%s" % ip, 5, 3600, 3600)
         if not ok:
-            return {"ok": False, "error": "注册过于频繁，请 %d 分钟后再试" % max(1, (wait + 59) // 60),
+            return {"ok": False, "error": "Too many registration attempts. Try again in %d min." % max(1, (wait + 59) // 60),
                     "retry_after": wait}, 429
         email = (body.get("email") or "").strip()
         pw = body.get("password") or ""
@@ -115,29 +115,29 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
         if (not sep or not local or "@" in domain or len(email) > 254 or
                 any(c.isspace() or not c.isprintable() for c in email) or
                 "." not in domain or not all(domain.split("."))):
-            return {"ok": False, "error": "邮箱格式不对"}, 400
+            return {"ok": False, "error": "Enter a valid email address."}, 400
         if not mailer.configured():
-            return {"ok": False, "error": "邮件服务未配置，请联系客服"}, 503
+            return {"ok": False, "error": "Email verification is unavailable. Contact support."}, 503
         ok, wait = RL.hit("code:ip:%s" % ip, 10, 3600, 1800)
         if not ok:
-            return {"ok": False, "error": "发送过于频繁，请稍后再试", "retry_after": wait}, 429
+            return {"ok": False, "error": "Too many code requests. Please try again later.", "retry_after": wait}, 429
         exists = bool(D.by_email(email))
         if purpose == "register" and exists:
-            return {"ok": False, "error": "这个邮箱已注册，直接登录或找回密码"}, 409
+            return {"ok": False, "error": "This email is already registered. Sign in or reset your password."}, 409
         if purpose == "reset" and not exists:
-            return {"ok": False, "error": "这个邮箱没有注册过"}, 404
+            return {"ok": False, "error": "No account uses this email address."}, 404
         try:
             code, issued_id = verify.issue(email, purpose, receipt=True)
         except ValueError as e:
             return {"ok": False, "error": str(e)}, 429
-        subject, text, html = mailer.code_mail(code, purpose, 10, body.get("locale") or "zh")
+        subject, text, html = mailer.code_mail(code, purpose, 10, body.get("locale") or "en-US")
         try:
             mailer.send(email, subject, text, html)
         except (OSError, ValueError, RuntimeError):
             # Discard only this delivery. A later-issued code belongs to a
             # different request and must survive a delayed SMTP error.
             D.ex("DELETE FROM email_codes WHERE id=? AND used=0", (issued_id,))
-            return {"ok": False, "error": "验证码邮件发送失败，请稍后重试"}, 503
+            return {"ok": False, "error": "We couldn't send the verification email. Please try again later."}, 503
         return {"ok": True, "sent": True, "ttl": verify.TTL}, 200
 
     if p == "/api/v1/auth/reset":
@@ -145,7 +145,7 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
         pw = body.get("password") or ""
         ok, wait = RL.hit("reset:%s" % ip, 10, 3600, 1800)
         if not ok:
-            return {"ok": False, "error": "尝试过多，请稍后再试", "retry_after": wait}, 429
+            return {"ok": False, "error": "Too many attempts. Please try again later.", "retry_after": wait}, 429
         try:
             h = auth.hash_password(pw)
         except ValueError as e:
@@ -155,7 +155,7 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
         if not vok:
             return {"ok": False, "error": verr}, 400
         if not a or not D.change_password(a, h, ip):
-            return {"ok": False, "error": "账户已变更，请重新验证"}, 409
+            return {"ok": False, "error": "This account changed. Please verify your email again."}, 409
         return {"ok": True}, 200
 
     if p == "/api/v1/auth/login":
@@ -165,18 +165,18 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
             if not ok:
                 D.ex("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",
                      ("anon", "auth.throttle", email_key or "-", key, D.now(), ip))
-                return {"ok": False, "error": "尝试次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60),
+                return {"ok": False, "error": "Too many attempts. Try again in %d min." % max(1, (wait + 59) // 60),
                         "retry_after": wait}, 429
         a = D.by_email(body.get("email"))
         if not a or not auth.verify_password(body.get("password"), a.get("password_hash")):
-            return {"ok": False, "error": "邮箱或密码不对"}, 401
+            return {"ok": False, "error": "The email or password is incorrect."}, 401
         if a.get("status") == "suspended":
-            return {"ok": False, "error": "账号已停用，请联系客服"}, 403
+            return {"ok": False, "error": "This account is suspended. Contact support."}, 403
         RL.refund("login:ip:%s" % ip)
         RL.reset("login:em:%s" % email_key)
         token = auth.new_token()
         if not D.create_session(a["id"], token, ip, "", ua, expected_hash=a["password_hash"]):
-            return {"ok": False, "error": "账户已变更，请重新登录"}, 401
+            return {"ok": False, "error": "This account changed. Please sign in again."}, 401
         return ({"ok": True, "account": _public(a)}, 200, [auth.set_cookie_header(token, secure=secure_cookie)])
 
     if p == "/api/v1/auth/logout":
@@ -187,9 +187,9 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
 
     if p == "/api/v1/auth/setup-admin":
         if not bootstrap_local:
-            return {"ok": False, "error": "请在服务器本机完成首次管理员设置"}, 403
+            return {"ok": False, "error": "Set up the first administrator on the server itself."}, 403
         if D.has_admin():
-            return {"ok": False, "error": "管理员已存在"}, 400
+            return {"ok": False, "error": "An administrator already exists."}, 400
         pw = body.get("password") or ""
         email = (body.get("email") or "admin@tfx1.local").strip()
         try:
@@ -203,32 +203,32 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
     if p == "/api/v1/auth/password":
         a = current(headers)
         if not a:
-            return {"ok": False, "error": "请先登录"}, 401
+            return {"ok": False, "error": "Please sign in."}, 401
         ok, wait = RL.hit("pw:%s:%s" % (ip, a["id"]), 6, 600, 600)
         if not ok:
-            return {"ok": False, "error": "尝试次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60),
+            return {"ok": False, "error": "Too many attempts. Try again in %d min." % max(1, (wait + 59) // 60),
                     "retry_after": wait}, 429
         old = body.get("current") or body.get("current_password") or ""
         new = body.get("password") or body.get("new_password") or ""
         if not auth.verify_password(old, a.get("password_hash")):
-            return {"ok": False, "error": "原密码不正确"}, 400
+            return {"ok": False, "error": "The current password is incorrect."}, 400
         try:
             h = auth.hash_password(new)
         except ValueError as e:
             return {"ok": False, "error": str(e)}, 400
         if auth.verify_password(new, a.get("password_hash")):
-            return {"ok": False, "error": "新密码不能与原密码相同"}, 400
+            return {"ok": False, "error": "Choose a password different from your current one."}, 400
         if not D.change_password(a, h, ip, keep=auth.session_token(headers)):
-            return {"ok": False, "error": "登录状态已变更，请重新登录"}, 409
+            return {"ok": False, "error": "Your session changed. Please sign in again."}, 409
         return {"ok": True}, 200
 
     if p == "/api/v1/portal/bind":
         a = current(headers)
         if not a:
-            return {"ok": False, "error": "请先登录"}, 401
+            return {"ok": False, "error": "Please sign in."}, 401
         ok, wait = RL.hit("bind:account:%d" % a["id"], 10, 600, 600)
         if not ok:
-            return {"ok": False, "error": "绑定尝试过多，请稍后再试", "retry_after": wait}, 429
+            return {"ok": False, "error": "Too many pairing attempts. Please try again later.", "retry_after": wait}, 429
         dev, err = D.bind_by_code(body.get("code"), a["id"], body.get("name"))
         if err:
             return {"ok": False, "error": err}, 400

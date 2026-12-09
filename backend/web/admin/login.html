@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>商家后台 · 登录</title>
+<title>Sign In · Merchant Console</title>
 <link rel="stylesheet" href="/assets/ui.css">
 <style>
   .auth-wrap { min-height: 100vh; display: grid; place-items: center; padding: 32px 18px; }
@@ -28,22 +28,22 @@
           <path d="M3 20V9l9-5 9 5v11"></path><path d="M9 20v-6h6v6"></path><path d="M3 20h18"></path>
         </svg>
       </span>
-      <b id="title">商家后台</b>
-      <span id="sub">仅限内部人员</span>
+      <b id="title">Merchant Console</b>
+      <span id="sub">Staff only</span>
     </div>
 
     <div class="auth-card">
       <form id="form">
-        <label class="field" id="emailField"><span class="field-label">邮箱</span>
+        <label class="field" id="emailField"><span class="field-label">Email</span>
           <input type="email" id="email" placeholder="you@company.com" autocomplete="username" required></label>
-        <label class="field"><span class="field-label">密码</span>
-          <input type="password" id="password" placeholder="至少 8 位" required minlength="8"></label>
-        <label class="field" id="confirmField" hidden><span class="field-label">再输一次</span>
-          <input type="password" id="confirm" placeholder="确认密码"></label>
-        <button class="btn btn-primary" id="submit" type="submit">登录</button>
+        <label class="field"><span class="field-label">Password</span>
+          <input type="password" id="password" autocomplete="current-password" placeholder="At least 8 characters" required minlength="8"></label>
+        <label class="field" id="confirmField" hidden><span class="field-label">Confirm Password</span>
+          <input type="password" id="confirm" placeholder="Re-enter your password"></label>
+        <button class="btn btn-primary" id="submit" type="submit">Sign In</button>
       </form>
-      <div class="msg" id="msg"></div>
-      <p class="fine" id="hint" hidden>首次设置需在服务器本机打开商家后台，由管理员创建账号。</p>
+      <div class="msg" id="msg" role="alert"></div>
+      <p class="fine" id="hint" hidden>To complete setup, open the Merchant Console on the server and create the administrator account.</p>
     </div>
   </div>
 </div>
@@ -58,15 +58,16 @@
 
   const setup = !!me.need_setup;
   if (setup) {
-    $("#title").textContent = "初始化商家后台";
-    $("#sub").textContent = "在服务器本机创建第一个管理员账号";
+    document.title = "Set Up · Merchant Console";
+    $("#title").textContent = "Set Up the Merchant Console";
+    $("#sub").textContent = "Create the first administrator account";
     $("#emailField").hidden = true;
     $("#email").disabled = true;
     $("#confirm").required = true;
     $("#password").autocomplete = "new-password";
     $("#confirm").autocomplete = "new-password";
     $("#confirmField").hidden = false;
-    $("#submit").textContent = "设置并进入";
+    $("#submit").textContent = "Create Account and Continue";
     $("#hint").hidden = false;
   }
 
@@ -78,7 +79,7 @@
     let destination = next;
     try {
       if (setup) {
-        if ($("#password").value !== $("#confirm").value) throw new Error("两次输入的密码不一致");
+        if ($("#password").value !== $("#confirm").value) throw new Error("The passwords do not match.");
         await api("/api/v1/auth/setup-admin", { method: "POST", body: { password: $("#password").value } });
       } else {
         await api("/api/v1/auth/login", {
@@ -86,7 +87,7 @@
           body: { email: $("#email").value.trim(), password: $("#password").value },
         });
         const who = await api("/api/v1/auth/me");
-        if (!who.is_admin) throw new Error("这个账号没有后台权限");
+        if (!who.is_admin) throw new Error("This account does not have access to the Merchant Console.");
         if (who.account?.role !== "owner") destination = "/admin/";
       }
       location.href = destination;

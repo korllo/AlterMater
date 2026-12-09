@@ -56,24 +56,24 @@ def check_once():
         gap = now - (row["last_seen"] or 0)
         if gap > DEVICE_OFFLINE_SEC:
             found.append({
-                "kind": "device:" + row["mac"], "level": "error", "title": "设备离线",
-                "detail": "最后心跳 %d 分钟前（%s / %s）" % (gap // 60, row["mac"], row["fw"] or "-"),
+                "kind": "device:" + row["mac"], "level": "error", "title": "Device offline",
+                "detail": "Last heartbeat %d min ago (%s / %s)" % (gap // 60, row["mac"], row["fw"] or "-"),
             })
 
     with store.LOCK:
         markets = [(mac, store.for_device(mac)["market"].get("updated")) for mac in store.device_ids()]
     for mac, updated in markets:
         if updated and now - updated > MARKET_STALE_SEC:
-            found.append({"kind": "market:" + mac, "level": "warn", "title": "行情断流",
-                          "detail": "%s 已 %d 分钟没有新报价" % (mac, (now - updated) // 60)})
+            found.append({"kind": "market:" + mac, "level": "warn", "title": "Market data stalled",
+                          "detail": "No new quotes for %s in %d min" % (mac, (now - updated) // 60)})
 
     try:
         du = shutil.disk_usage("/opt")
         free = du.free / float(du.total)
         if free < DISK_MIN_FREE:
             found.append({
-                "kind": "disk", "level": "error", "title": "磁盘空间不足",
-                "detail": "剩余 %.1f%%，%d GB 可用" % (free * 100, du.free // (1024 ** 3)),
+                "kind": "disk", "level": "error", "title": "Low disk space",
+                "detail": "%.1f%% free (%d GB available)" % (free * 100, du.free // (1024 ** 3)),
             })
     except Exception:
         pass

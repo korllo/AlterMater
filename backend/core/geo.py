@@ -238,7 +238,7 @@ def detect(ip=None):
             info["source"] = "ip"
             info["updated"] = int(time.time())
             return info, None
-        errors.append("ip-api: 无有效数据")
+        errors.append("ip-api: no usable data")
     except Exception as e:
         errors.append("ip-api: %s" % e)
 
@@ -249,7 +249,7 @@ def detect(ip=None):
             info["source"] = "ip"
             info["updated"] = int(time.time())
             return info, None
-        errors.append("ipwho.is: 无有效数据")
+        errors.append("ipwho.is: no usable data")
     except Exception as e:
         errors.append("ipwho.is: %s" % e)
 

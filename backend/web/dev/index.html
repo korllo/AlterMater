@@ -1,16 +1,16 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>小屏控制台</title>
+<title>Developer Console · TF-X1</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
 <div class="app">
 
-  <!-- ================= 侧边栏 ================= -->
+  <!-- ================= Sidebar ================= -->
   <aside class="sidebar">
     <div class="brand">
       <span class="brand-mark">
@@ -20,8 +20,8 @@
         </svg>
       </span>
       <span class="brand-text">
-        <b data-i18n="brand">小屏</b>
-        <i data-i18n="brand_sub">Display Console</i>
+        <b>Developer Console</b>
+        <i>TF-X1</i>
       </span>
     </div>
 
@@ -33,61 +33,61 @@
           <rect x="3" y="13.5" width="7.5" height="7.5" rx="2"></rect>
           <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"></rect>
         </svg>
-        <span data-i18n="nav_overview">概览</span>
+        <span>Overview</span>
       </button>
       <button class="nav-item" data-view="display">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
           <rect x="2.5" y="4" width="19" height="13" rx="2.5"></rect>
           <path d="M8 20.5h8M12 17v3.5"></path>
         </svg>
-        <span data-i18n="nav_display">显示</span>
+        <span>Display</span>
       </button>
       <button class="nav-item" data-view="content">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
           <path d="M9 6.5h11M9 12h11M9 17.5h11"></path>
           <path d="M4.2 6.2l1.4 1.4L8 5.2M4.2 11.7l1.4 1.4L8 10.7M4.2 17.2l1.4 1.4L8 16.2"></path>
         </svg>
-        <span data-i18n="nav_content">内容</span>
+        <span>Content</span>
       </button>
       <button class="nav-item" data-view="market">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 16.5l5.5-5.5 4 4L21 6.5"></path>
           <path d="M15.5 6.5H21v5.5"></path>
         </svg>
-        <span data-i18n="nav_market">行情</span>
+        <span>Markets</span>
       </button>
       <button class="nav-item" data-view="device">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
           <rect x="6.5" y="6.5" width="11" height="11" rx="2.5"></rect>
           <path d="M10 3v3.5M14 3v3.5M10 17.5V21M14 17.5V21M3 10h3.5M3 14h3.5M17.5 10H21M17.5 14H21"></path>
         </svg>
-        <span data-i18n="nav_device">设备</span>
+        <span>Device</span>
       </button>
     </nav>
 
     <div class="side-foot">
-      <label for="targetDevice">设备</label><select id="targetDevice" aria-label="选择设备"></select>
+      <label for="targetDevice">Device</label><select id="targetDevice"></select>
       <a class="side-home" href="/">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 6l-6 6 6 6"></path></svg>
-        返回门户
+        Back to portal
       </a>
       <div class="side-status" id="sideStatus">
         <span class="dot"></span>
         <span class="txt">—</span>
       </div>
-      <div class="side-langs" id="sideLangs">
-        <button data-locale="zh-CN">中文</button>
-        <button data-locale="en-US">EN</button>
+      <div class="side-langs" id="sideLangs" role="group" aria-label="Device language">
+        <button data-locale="zh-CN" aria-pressed="false">Chinese</button>
+        <button data-locale="en-US" aria-pressed="false">English</button>
       </div>
     </div>
   </aside>
 
-  <!-- ================= 主区 ================= -->
+  <!-- ================= Main area ================= -->
   <main class="main">
     <header class="topbar">
       <div class="topbar-text">
-        <h1 id="viewTitle">概览</h1>
-        <p id="viewSub"></p>
+        <h1 id="viewTitle">Overview</h1>
+        <p id="viewSub">One screen, one console. Changes apply instantly.</p>
       </div>
       <div class="topbar-side">
         <span class="pill" id="revPill">rev —</span>
@@ -99,59 +99,59 @@
 
       <section class="content">
 
-        <!-- ---------- 概览 ---------- -->
+        <!-- ---------- Overview ---------- -->
         <div class="view is-active" data-view="overview">
           <div class="stats" id="stats"></div>
 
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="ov_agent">Agent 状态</h2>
-              <p data-i18n="ov_agent_sub">同步到屏幕顶部，配合声音与闪烁提醒。</p>
+              <h2>Agent status</h2>
+              <p>Updates the device screen and triggers sound and flash alerts.</p>
             </div>
             <div class="seg seg-wrap" id="agentSeg"></div>
             <div class="field-grid">
               <label class="field">
                 <span class="field-label">Title</span>
-                <input type="text" id="agentTitle" data-i18n-ph="agent_title_ph" placeholder="正在做什么">
+                <input type="text" id="agentTitle" placeholder="What is running, e.g. Landing page">
               </label>
               <label class="field">
                 <span class="field-label">Detail</span>
-                <input type="text" id="agentDetail" data-i18n-ph="agent_detail_ph" placeholder="补充一行说明">
+                <input type="text" id="agentDetail" placeholder="One more line (optional)">
               </label>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="ov_quick">快速切页</h2>
-              <p data-i18n="ov_quick_sub">点一下，设备半秒内跟上。</p>
+              <h2>Quick page switch</h2>
+              <p>Select a page to switch the device display.</p>
             </div>
             <div class="chips" id="quickPages"></div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="ov_today">今天</h2>
-              <p data-i18n="ov_today_sub">一眼看完待办、倒计时与下一个闹钟。</p>
+              <h2>Today</h2>
+              <p>To-dos, timer and the next alarm at a glance.</p>
             </div>
             <div class="kv" id="todayRows"></div>
           </div>
         </div>
 
-        <!-- ---------- 显示 ---------- -->
+        <!-- ---------- Display ---------- -->
         <div class="view" data-view="display">
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="dsp_pages">页面</h2>
-              <p data-i18n="dsp_pages_sub">屏幕底部的小圆点对应这 7 个页面。</p>
+              <h2>Pages</h2>
+              <p>The dots at the bottom of the screen indicate the available pages.</p>
             </div>
             <div class="chips chips-lg" id="pageGrid"></div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="dsp_faces">表盘库</h2>
-              <p data-i18n="dsp_faces_sub">六套几何表盘，点选即换。</p>
+              <h2>Clock faces</h2>
+              <p>Select a face to apply it to the device.</p>
             </div>
             <div class="faces" id="faceGrid"></div>
           </div>
@@ -159,7 +159,7 @@
           <div class="card">
             <div class="row">
               <div class="row-main">
-                <div class="row-title" data-i18n="dsp_bright">亮度</div>
+                <div class="row-title">Brightness</div>
               </div>
               <div class="row-side slider-wrap">
                 <input type="range" id="bright" min="5" max="100" step="1" class="slider">
@@ -168,8 +168,8 @@
             </div>
             <div class="row">
               <div class="row-main">
-                <div class="row-title" data-i18n="dsp_night">夜间调光</div>
-                <div class="row-sub" data-i18n="dsp_night_sub">22:00 后自动降到 15%</div>
+                <div class="row-title">Night dimming</div>
+                <div class="row-sub">Drop to 15% after 22:00</div>
               </div>
               <button class="switch" id="nightMode" role="switch" aria-checked="false"><span></span></button>
             </div>
@@ -178,20 +178,20 @@
           <div class="card">
             <div class="row">
               <div class="row-main">
-                <div class="row-title" data-i18n="dsp_scheme">涨跌配色</div>
-                <div class="row-sub" data-i18n="dsp_scheme_sub">美股客户建议绿涨红跌。</div>
+                <div class="row-title">Market colors</div>
+                <div class="row-sub">US markets typically use green for gains and red for losses.</div>
               </div>
               <div class="seg" id="schemeSeg"></div>
             </div>
             <div class="row">
               <div class="row-main">
-                <div class="row-title" data-i18n="dsp_lang">语言</div>
+                <div class="row-title">Device language</div>
               </div>
-              <div class="seg" id="langSeg"></div>
+              <div class="seg" id="langSeg" role="group" aria-label="Device language"></div>
             </div>
             <div class="row">
               <div class="row-main">
-                <div class="row-title" data-i18n="dsp_time">时间制</div>
+                <div class="row-title">Time format</div>
               </div>
               <div class="seg" id="timeSeg"></div>
             </div>
@@ -199,37 +199,37 @@
 
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="dsp_tz">位置与时区</h2>
-              <p data-i18n="dsp_tz_sub">闹钟、日历、行情时间都按这个时区走。</p>
+              <h2>Location &amp; time zone</h2>
+              <p>Alarms, calendar and quotes follow this zone.</p>
             </div>
             <div class="tz-line">
               <span class="tz-now" id="tzLabel">—</span>
-              <button class="btn btn-quiet" id="geoDetect" data-i18n="tz_auto">按 IP 自动识别</button>
+              <button class="btn btn-quiet" id="geoDetect">Detect by IP</button>
             </div>
             <div class="inline-form">
-              <input type="text" id="cityInput" data-i18n-ph="tz_city_ph" placeholder="输入城市">
-              <button class="btn btn-primary" id="cityApply" data-i18n="apply">应用</button>
+              <input type="text" id="cityInput" placeholder="City, e.g. New York">
+              <button class="btn btn-primary" id="cityApply">Apply</button>
             </div>
           </div>
         </div>
 
-        <!-- ---------- 内容 ---------- -->
+        <!-- ---------- Content ---------- -->
         <div class="view" data-view="content">
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="cnt_todo">待办</h2>
+              <h2>To-dos</h2>
             </div>
             <div class="list" id="todoList"></div>
             <div class="inline-form">
-              <input type="text" id="todoInput" data-i18n-ph="cnt_todo_ph" placeholder="添加一件事">
-              <button class="btn btn-primary" id="todoAdd" data-i18n="c_add">添加</button>
+              <input type="text" id="todoInput" placeholder="Add a task, press Enter">
+              <button class="btn btn-primary" id="todoAdd">Add</button>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="cnt_timer">倒计时</h2>
-              <p data-i18n="cnt_timer_sub">专注计时，结束时屏幕闪烁提醒。</p>
+              <h2>Timer</h2>
+              <p>The screen flashes when a focus timer ends.</p>
             </div>
             <div class="timer-display">
               <span class="timer-value mono" id="timerValue">00:00</span>
@@ -237,52 +237,52 @@
             </div>
             <div class="chips" id="timerPresets"></div>
             <div class="inline-form">
-              <input type="number" id="timerCustom" min="1" max="180" data-i18n-ph="timer_custom" placeholder="自定义分钟">
-              <button class="btn btn-primary" id="timerStart" data-i18n="timer_start">开始</button>
+              <input type="number" id="timerCustom" min="1" max="180" placeholder="Custom minutes">
+              <button class="btn btn-primary" id="timerStart">Start</button>
             </div>
             <div class="btn-row">
-              <button class="btn btn-quiet" id="timerPause" data-i18n="timer_pause">暂停</button>
-              <button class="btn btn-quiet" id="timerResume" data-i18n="timer_resume">继续</button>
-              <button class="btn btn-quiet" id="timerReset" data-i18n="timer_reset">重置</button>
+              <button class="btn btn-quiet" id="timerPause">Pause</button>
+              <button class="btn btn-quiet" id="timerResume">Resume</button>
+              <button class="btn btn-quiet" id="timerReset">Reset</button>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head card-head-row">
               <div>
-                <h2 data-i18n="cnt_alarm">闹钟</h2>
+                <h2>Alarms</h2>
               </div>
-              <button class="btn btn-quiet" id="alarmAdd" data-i18n="alarm_add">添加闹钟</button>
+              <button class="btn btn-quiet" id="alarmAdd">Add alarm</button>
             </div>
             <div class="list" id="alarmList"></div>
           </div>
         </div>
 
-        <!-- ---------- 行情 ---------- -->
+        <!-- ---------- Markets ---------- -->
         <div class="view" data-view="market">
           <div class="card">
             <div class="card-head card-head-row">
               <div>
-                <h2 data-i18n="mkt_watchlist">自选</h2>
-                <p data-i18n="mkt_sub">美股、ETF、指数与加密货币，数据经本机代理直连。</p>
+                <h2>Watchlist</h2>
+                <p>US stocks, ETFs, indices, and crypto via the local proxy.</p>
               </div>
               <div class="seg" id="rangeSeg"></div>
             </div>
             <div class="list list-market" id="mkList"></div>
             <div class="inline-form">
-              <input type="text" id="mkSearch" data-i18n-ph="mkt_search_ph" placeholder="搜索代码或公司名">
-              <button class="btn btn-quiet" id="mkAdd" data-i18n="mkt_add">添加</button>
+              <input type="text" id="mkSearch" placeholder="Search ticker or name, e.g. NVDA">
+              <button class="btn btn-quiet" id="mkAdd">Add</button>
             </div>
             <div class="search-results" id="mkResults"></div>
-            <p class="fine" data-i18n="mkt_caption">设备最多显示 3 个标的</p>
+            <p class="fine">The screen shows up to 3 symbols</p>
           </div>
         </div>
 
-        <!-- ---------- 设备 ---------- -->
+        <!-- ---------- Device ---------- -->
         <div class="view" data-view="device">
           <div class="card">
             <div class="card-head">
-              <h2 data-i18n="dev_identity">身份与连接</h2>
+              <h2>Identity &amp; connectivity</h2>
             </div>
             <div class="kv" id="devRows"></div>
           </div>
@@ -290,24 +290,24 @@
           <div class="card">
             <div class="row">
               <div class="row-main">
-                <div class="row-title" data-i18n="dev_selftest">屏幕自检</div>
-                <div class="row-sub" data-i18n="dev_selftest_sub">四角标记贴边即分辨率正确</div>
+                <div class="row-title">Screen test</div>
+                <div class="row-sub">Check that all four corner markers touch the screen edges.</div>
               </div>
-              <button class="btn btn-quiet" id="selftest" data-i18n="dev_selftest">屏幕自检</button>
+              <button class="btn btn-quiet" id="selftest">Screen test</button>
             </div>
             <div class="row">
               <div class="row-main">
-                <div class="row-title" data-i18n="dev_reboot">重启设备</div>
-                <div class="row-sub" data-i18n="dev_reboot_sub">不影响配置与已保存内容</div>
+                <div class="row-title">Restart device</div>
+                <div class="row-sub">Keeps settings and saved content</div>
               </div>
-              <button class="btn btn-quiet" id="reboot" data-i18n="dev_reboot">重启设备</button>
+              <button class="btn btn-quiet" id="reboot">Restart device</button>
             </div>
           </div>
         </div>
 
       </section>
 
-      <!-- ---------- 右侧：设备预览 ---------- -->
+      <!-- ---------- Device preview ---------- -->
       <aside class="rail">
         <div class="preview-card">
           <div class="device">
@@ -334,12 +334,12 @@
 
 <div class="toasts" id="toasts"></div>
 
-<!-- ---------- 底部弹层 ---------- -->
+<!-- ---------- Dialog ---------- -->
 <div class="sheet-scrim" id="sheetScrim" hidden></div>
 <div class="sheet" id="sheet" hidden>
   <div class="sheet-head">
     <h3 id="sheetTitle"></h3>
-    <button class="sheet-x" id="sheetClose" aria-label="close">
+    <button class="sheet-x" id="sheetClose" aria-label="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
     </button>
   </div>

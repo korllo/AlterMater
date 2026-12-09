@@ -7,7 +7,7 @@ DEFAULT = ("clock", "weather", "calendar")
 def validated_order(value):
     if (not isinstance(value, list) or not 1 <= len(value) <= len(ALL)
             or any(page not in ALL for page in value) or len(set(value)) != len(value)):
-        raise ValueError("请选择 1 至 7 个不同的有效页面")
+        raise ValueError("Choose 1–7 different display pages.")
     return list(value)
 
 
@@ -28,18 +28,18 @@ def restore(pages, saved):
 
 def updated(pages, patch):
     if not isinstance(patch, dict) or set(patch) - set(pages):
-        raise ValueError("无效的页面设置")
+        raise ValueError("Invalid page settings.")
     result = {**pages, **patch}
     if "display_order" in patch:
         result["display_order"] = validated_order(patch["display_order"])
     if result["current"] not in result["display_order"]:
         if "current" in patch:
-            raise ValueError("当前页面不在设备的显示列表中")
+            raise ValueError("This page is not in the device's display list.")
         result["current"] = result["display_order"][0]
     if "rotation" in patch:
         validated_order(patch["rotation"])
     if "auto_rotate" in patch and type(patch["auto_rotate"]) is not bool:
-        raise ValueError("自动轮换开关需要布尔值")
+        raise ValueError("Set auto-rotation to on or off.")
     if "interval_sec" in patch and (type(patch["interval_sec"]) is not int or patch["interval_sec"] < 1):
-        raise ValueError("轮换时间须为正整数")
+        raise ValueError("Enter a positive whole number for the rotation interval.")
     return result

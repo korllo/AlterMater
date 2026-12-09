@@ -42,14 +42,14 @@ window.fetch=async(input,opts={})=>{
  else if(p==='/api/v1/portal/profile')Object.assign(account,body);
  else if(p==='/api/v1/portal/devices/placement')data={ok:true,placement_note:body.placement_note.trim()};
  else if(p==='/api/v1/portal/bind'&&scenario==='bindsuccess')data={ok:true,device:devices[1]};
- else if(p==='/api/v1/portal/bind'){status=400;data={ok:false,error:'绑定码已失效'};}
+ else if(p==='/api/v1/portal/bind'){status=400;data={ok:false,error:'This pairing code is invalid or has already been used.'};}
  else if(p==='/api/v1/mch/device-options')data={items:devices};
  else if(p==='/api/v1/mch/meta')data={plans:{}};
  else if(p==='/api/v1/mch/devices'||p==='/api/v1/mch/accounts')data={items:[],total:0,page:1,size:12};
- else if(p==='/api/v1/auth/setup-admin'){status=403;data={error:'请在服务器本机完成首次设置'};}
- else if(p==='/api/v1/auth/login'){status=401;data={error:'密码错误'};}
+ else if(p==='/api/v1/auth/setup-admin'){status=403;data={error:'Set up the first administrator on the server itself.'};}
+ else if(p==='/api/v1/auth/login'){status=401;data={error:'The email or password is incorrect.'};}
  else if(p==='/api/v1/auth/send-code')data={ok:true,sent:true};
- else if(p==='/api/v1/auth/register'){status=400;data={error:'验证码不正确'};}
+ else if(p==='/api/v1/auth/register'){status=400;data={error:'The verification code is incorrect.'};}
  else throw Error('Unexpected fixture request '+p);
  return new Response(JSON.stringify(data),{status});
 };
@@ -60,12 +60,12 @@ CASES = {
       await wait(()=>!q('.code').hidden,'mail registration');
       check(q('#code').autocomplete==='one-time-code'&&q('#code').required,'one-time-code field');
       q('#email').value='buyer@example.invalid';q('#sendCode').click();
-      await wait(()=>q('#msg').textContent.includes('已发送'),'test email');
+      await wait(()=>q('#msg').textContent.includes('Check your inbox'),'test email');
       check(q('#sendCode').disabled,'cooldown');
       q('#password').value='example-password';q('#showPassword').click();
       check(q('#password').type==='text','password can be reviewed');
       q('#code').value='999999';q('#form').requestSubmit();
-      await wait(()=>q('#msg').textContent==='验证码不正确','bad code clearly shown');
+      await wait(()=>q('#msg').textContent==='The verification code is incorrect.','bad code clearly shown');
       q('[data-t="login"]').click();q('#toReset').click();
       check(q('#password').type==='password'&&q('#code').value===''&&!q('.code').hidden&&!q('#sendCode').disabled,'reset separate from registration');
       check(document.documentElement.scrollWidth<=innerWidth+1,'registration fits viewport');
@@ -104,7 +104,7 @@ CASES = {
       check(!('email' in calls.find(c=>c.p.endsWith('/profile')).body),'no login change submitted');
     """),
     'stale_buyer': ('portal/index.html', '?mac=removed#device', """
-      await wait(()=>q('#view').textContent.includes('当前设备不在'),'target missing');
+      await wait(()=>q('#view').textContent.includes('This device isn’t on your account'),'target missing');
       check(!q('#deviceFirmware')&&!calls.some(c=>c.p.startsWith('/api/v1/admin/')),'no fallback device controls');
       check(!q('#targetDevice').hidden&&q('#targetDevice').value==='','explicit selection required');
     """),
@@ -113,7 +113,7 @@ CASES = {
       check(q('#targetDevice').value===''&&!calls.some(c=>c.p.startsWith('/api/v1/admin/')),'developer no fallback');
     """),
     'stale_gallery': ('dev/faces.html', '?mac=removed', """
-      await wait(()=>q('#grid').textContent.includes('不在'),'gallery unavailable state');
+      await wait(()=>q('#grid').textContent.includes('This device is no longer listed'),'gallery unavailable state');
       check(!calls.some(c=>c.p.startsWith('/api/v1/admin/')),'no other device preview');
     """),
     'bindsuccess': ('portal/index.html', '#chime', """
@@ -137,7 +137,7 @@ CASES = {
       edit.open=true;field.value='Bedroom <B>';form.requestSubmit();
       await wait(()=>edit.querySelector('summary').textContent==='Bedroom <B>','note saved');
       const options=qa('#targetDevice option');check(!options[0].textContent.includes('Bedroom')&&options[1].textContent.includes('Bedroom <B>'),'only B renamed');
-      edit.open=true;field.value='';form.requestSubmit();await wait(()=>edit.querySelector('summary').textContent==='添加位置备注','note cleared');
+      edit.open=true;field.value='';form.requestSubmit();await wait(()=>edit.querySelector('summary').textContent==='Add placement note','note cleared');
       const writes=calls.filter(c=>c.p.endsWith('/devices/placement'));check(writes.length===2&&writes.every(c=>c.body.device_id===22)&&writes[1].body.expected_note==='Bedroom <B>','device and edit version');
     """),
     'bind': ('portal/index.html', '#device', """
@@ -145,7 +145,7 @@ CASES = {
       q('#bindGo').click();q('#bindGo').click();await wait(()=>resume,'binding request');
       check(q('#bindGo').disabled,'binding disabled while pending');
       check(calls.filter(c=>c.p.endsWith('/bind')).length===1,'single bind');
-      resume();await wait(()=>!q('#bindGo').disabled&&q('#bindStatus').textContent.includes('失效'),'can correct binding code');
+      resume();await wait(()=>!q('#bindGo').disabled&&q('#bindStatus').textContent.includes('invalid'),'can correct binding code');
       check(calls.find(c=>c.p.endsWith('/bind')).body.code==='AB1234','normalized binding code');
     """),
     'merchant': ('admin/index.html', '?mac=removed#settings', """
@@ -158,13 +158,13 @@ CASES = {
       await wait(()=>q('#password').autocomplete==='current-password','login mode');check(q('#toReset').hidden,'no unusable email reset');
       q('[data-t="register"]').click();check(q('#password').autocomplete==='new-password','registration mode');
       q('[data-t="login"]').click();q('#email').value='buyer@example.invalid';q('#password').value='wrong-pass';
-      q('#form').requestSubmit();await wait(()=>q('#msg').textContent==='密码错误','login error');
+      q('#form').requestSubmit();await wait(()=>q('#msg').textContent==='The email or password is incorrect.','login error');
     """),
     'adminlogin': ('admin/login.html', '', """
       await wait(()=>!q('#confirmField').hidden,'first admin signup');
-      check(q('#hint').textContent.includes('服务器本机'),'local bootstrap instruction');
+      check(q('#hint').textContent.includes('on the server'),'local bootstrap instruction');
       q('#password').value='example-secret';q('#confirm').value='example-secret';q('#form').requestSubmit();
-      await wait(()=>q('#msg').textContent.includes('服务器本机'),'bootstrap rejected feedback');
+      await wait(()=>q('#msg').textContent.includes('on the server'),'bootstrap rejected feedback');
     """),
 }
 

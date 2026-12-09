@@ -66,20 +66,20 @@ document.addEventListener('DOMContentLoaded',async()=>{
   }
   await until(()=>fw('update')&&!fw('update').hidden,'available action');
   check(fw('current').textContent==='v0.4.0'&&fw('latest').textContent==='v0.4.2','selected device versions');
-  check(!fw('notice').hidden && fw('notice').textContent.includes('重启'),'visible reboot notice');
+  check(!fw('notice').hidden && fw('notice').textContent.includes('restart'),'visible reboot notice');
   check(fw('update').getBoundingClientRect().right<=innerWidth,'action within viewport');
   fw('update').click();check(!posts.length&&dialogs[0].includes(B),'cancel targeted confirmation');
   allow=true;fw('update').click();fw('update').click();
-  await until(()=>fw('status').textContent.includes('等待设备'),'queued');
+  await until(()=>fw('status').textContent.includes('Waiting for the device'),'queued');
   check(posts.length===1&&posts[0][0]===B&&posts[0][1]==='{}','only one targeted POST');
   set('installing',{delivery_confirmed:false});fw('refresh').click();
-  await until(()=>fw('status').textContent==='等待设备确认','offered update waits for device receipt');
+  await until(()=>fw('status').textContent==='Waiting for the device to confirm receipt','offered update waits for device receipt');
   set('installing',{progress:42,delivery_confirmed:true});await until(()=>fw('progress').value===42,'polled progress');
   check(!fw('progress').hidden && fw('update').hidden,'installation cannot be repeated');
-  set('failed',{can_update:true,message:'下载超时'});
-  await until(()=>fw('update').textContent==='重试更新','polling failed result');
-  check(fw('message').textContent==='下载超时'&&posts.length===1,'failure requires manual retry');
-  fw('update').click();await until(()=>posts.length===2&&fw('status').textContent.includes('等待设备'),'user retries');
+  set('failed',{can_update:true,message:'下载中断或超时'});
+  await until(()=>fw('update').textContent==='Retry update','polling failed result');
+  check(fw('message').textContent==='The download was interrupted or timed out.'&&posts.length===1,'failure requires manual retry');
+  fw('update').click();await until(()=>posts.length===2&&fw('status').textContent.includes('Waiting for the device'),'user retries');
   set('succeeded',{current:'tfx1-0.4.2'});await until(()=>fw('current').textContent==='v0.4.2','completion');
   for(const status of ['offline','up_to_date','unsupported']){
     set(status);fw('refresh').click();await until(()=>!fw('refresh').disabled,'refresh');
@@ -87,8 +87,8 @@ document.addEventListener('DOMContentLoaded',async()=>{
   }
   if(pane==='portal'){
     connected=false;
-    await until(()=>el('#overviewConnection').textContent==='离线','overview reconnect state');
-    check(el('#overviewBadge').textContent==='离线' && el('#devText').textContent==='设备离线','consistent status badges');
+    await until(()=>el('#overviewConnection').textContent==='Offline','overview reconnect state');
+    check(el('#overviewBadge').textContent==='Offline' && el('#devText').textContent==='Device offline','consistent status badges');
   }
   done();
  }catch(e){el('#outcome').textContent='FAIL '+e.stack}

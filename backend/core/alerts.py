@@ -76,7 +76,7 @@ def _get(url, timeout=10):
                 return json.load(res)
         except (ValueError, OSError) as exc:
             last = exc
-    raise RuntimeError("NWS 暂时不可用") from last
+    raise RuntimeError("The National Weather Service is temporarily unavailable.") from last
 
 
 def _features(path):
@@ -84,11 +84,11 @@ def _features(path):
     visited = set()
     while url:
         if not url.startswith(BASE + "/") or url in visited:
-            raise RuntimeError("NWS 分页地址异常")
+            raise RuntimeError("The NWS returned an invalid pagination link.")
         visited.add(url)
         page = _get(url)
         if not isinstance(page, dict) or not isinstance(page.get("features"), list):
-            raise RuntimeError("NWS 返回的数据格式异常")
+            raise RuntimeError("The NWS returned an unexpected response.")
         yield from page["features"]
         url = (page.get("pagination") or {}).get("next")
 
@@ -106,7 +106,7 @@ def _counties(state, day):
 
 def counties(state):
     if not isinstance(state, str) or state not in STATES:
-        raise ValueError("请选择有效的州")
+        raise ValueError("Select a valid U.S. state.")
     return _counties(state, int(time.time()) // 86400)
 
 
@@ -115,14 +115,14 @@ def preference(body):
         return {"mode": "auto"}
     state, county = body.get("state"), body.get("county", "")
     if body.get("mode") != "manual" or not isinstance(state, str) or state not in STATES:
-        raise ValueError("请选择有效的预警地区")
+        raise ValueError("Select a valid alert region.")
     if not isinstance(county, str) or (county and not re.fullmatch(state + r"C[0-9]{3}", county)):
-        raise ValueError("请选择该州的县")
+        raise ValueError("Select a county in the chosen state.")
     pref = {"mode": "manual", "state": state}
     if county:
         name = counties(state).get(county)
         if not name:
-            raise ValueError("该县不在所选州的 NWS 目录中")
+            raise ValueError("The county isn't listed in the NWS directory for this state.")
         pref.update(county=county, name=name)
     return pref
 

@@ -49,10 +49,10 @@ def _observation(data):
     for field in ("temp", "high", "low"):
         value = data.get(field)
         if type(value) is not int or not lower <= value <= upper:
-            raise RuntimeError("天气源缺少有效温度或预报范围")
+            raise RuntimeError("The weather provider returned no valid temperature or forecast range.")
     humidity = data.get("humidity")
     if type(humidity) is not int or not 0 <= humidity <= 100 or data["high"] < data["low"]:
-        raise RuntimeError("天气源缺少有效湿度或预报范围")
+        raise RuntimeError("The weather provider returned no valid humidity or forecast range.")
     return data
 
 
@@ -64,7 +64,7 @@ def _official(code):
     m_sk = re.search(r"var dataSK\s*=\s*(\{.*?\});", text)
     m_dz = re.search(r"var cityDZ\s*=\s*(\{.*?\});", text)
     if not m_sk:
-        raise RuntimeError("dataSK 解析失败")
+        raise RuntimeError("The weather provider returned an invalid dataSK response.")
     sk = json.loads(m_sk.group(1))
     dz = json.loads(m_dz.group(1)).get("weatherinfo", {}) if m_dz else {}
 
@@ -143,14 +143,14 @@ def _intl_get(url, timeout=12):
                 return json.loads(r.read().decode("utf-8", "ignore"))
         except Exception as e:
             err = e
-    raise RuntimeError("open-meteo 取数失败: %s" % err)
+    raise RuntimeError("Could not retrieve Open-Meteo data: %s" % err)
 
 
 def _intl(loc):
     lat, lon = loc.get("lat"), loc.get("lon")
     if (type(lat) not in (int, float) or not -90 <= lat <= 90 or
             type(lon) not in (int, float) or not -180 <= lon <= 180):
-        raise RuntimeError("没有经纬度")
+        raise RuntimeError("The location has no coordinates.")
     # 美国用华氏，其余用摄氏
     unit = "fahrenheit" if (loc.get("cc") or "").upper() == "US" else "celsius"
     d = _intl_get(OPEN_METEO % (lat, lon, unit))
@@ -203,7 +203,7 @@ def refresh(city_code=None):
             if code:
                 loc.update(city_code=code, city=official or loc.get("city"))
         if not code:
-            raise RuntimeError("无法确定天气城市")
+            raise RuntimeError("Could not determine the city for weather.")
         try:
             data = _official(code)
         except Exception:

@@ -1,4 +1,4 @@
-/* 商家后台的少量专有样式，其余全部来自 /assets/ui.css */
+/* Merchant Console overrides for /assets/ui.css */
 
 #view { animation: fadein .22s ease; }
 @keyframes fadein { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }

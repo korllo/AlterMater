@@ -105,7 +105,7 @@ def _firmware_manifest():
             _fw_cache[key] = True
         return {"ok": True, "version": m["version"], "size": stat.st_size, "sha256": digest, "url": m["url"]}
     except (OSError, KeyError, ValueError, TypeError):
-        return {"ok": False, "error": "没有经过校验的发布固件"}
+        return {"ok": False, "error": "No verified firmware release is available."}
 
 
 def _firmware_response(*, push=False, body=None):
@@ -119,7 +119,7 @@ def _firmware_response(*, push=False, body=None):
         if not push:
             return {"ok": True, "firmware": view}, 200
         if body != {}:
-            return {"ok": False, "firmware": view, "error": "更新仅接受当前已发布的固件"}, 400
+            return {"ok": False, "firmware": view, "error": "Only the currently published firmware can be installed."}, 400
         if view["status"] in firmware_update.ACTIVE:
             return {"ok": True, "firmware": view}, 200
         if not view["can_update"]:
@@ -136,10 +136,10 @@ def _bootstrap():
     if not os.path.exists(store.STATE_FILE):
         s = store.current()
         if app_db.DEMO:
-            s["todos"] = [{"id": 1, "text": "确认屏幕与触摸引脚", "done": True},
-                          {"id": 2, "text": "刷入自写固件", "done": False}]
+            s["todos"] = [{"id": 1, "text": "Verify the display and touch pins", "done": True},
+                          {"id": 2, "text": "Install the development firmware", "done": False}]
             s["alarms"] = [{"id": 1, "time": "08:30", "days": list(range(5)),
-                            "enabled": False, "label": "起床"}]
+                            "enabled": False, "label": "Wake up"}]
         store.save()
 
 
@@ -317,7 +317,7 @@ class Handler(BaseHTTPRequestHandler):
             return {"role": "owner", "email": "demo"}
         acct = api_auth.current(self.headers)
         if not acct:
-            self._json({"ok": False, "error": "请先登录"}, 401)
+            self._json({"ok": False, "error": "Please sign in."}, 401)
         return acct
 
     def _select_control_device(self, acct, qs):
@@ -325,10 +325,10 @@ class Handler(BaseHTTPRequestHandler):
         account_id = acct["id"] if acct.get("role") == "customer" else None
         rows = app_db.control_devices(account_id, requested)
         if not rows:
-            self._json({"ok": False, "error": "未找到可操作的设备"}, 403)
+            self._json({"ok": False, "error": "No accessible device was found."}, 403)
             return None
         if len(rows) != 1:
-            self._json({"ok": False, "error": "请选择一台设备"}, 400)
+            self._json({"ok": False, "error": "Select one device."}, 400)
             return None
         mac = rows[0]["mac"]
         store.select_device(mac)
@@ -340,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         endpoint = path[len("/api/v1/mch/"):]
         if not api_auth.merchant_allowed(acct["role"], self.command, endpoint):
-            self._json({"ok": False, "error": "没有此操作的权限"}, 403)
+            self._json({"ok": False, "error": "You don't have permission to do that."}, 403)
             return
         if self.command == "POST":
             if endpoint == "firmware/push":
@@ -359,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         endpoint = path[len("/api/v1/admin/"):]
         if not api_auth.device_allowed(acct["role"], self.command, endpoint, body or {}):
-            self._json({"ok": False, "error": "没有此操作的权限"}, 403)
+            self._json({"ok": False, "error": "You don't have permission to do that."}, 403)
             return False
         return bool(self._select_control_device(acct, qs))
 
@@ -381,12 +381,12 @@ class Handler(BaseHTTPRequestHandler):
         sizes = self.headers.get_all("Content-Length", [])
         if self.headers.get("Transfer-Encoding") or len(sizes) > 1 or (sizes and not re.fullmatch("[0-9]{1,12}", sizes[0])):
             self.close_connection = True
-            self._json({"ok": False, "error": "无效的请求长度"}, 400)
+            self._json({"ok": False, "error": "Invalid request length."}, 400)
             return None
         size = int(sizes[0]) if sizes else 0
         if size > 65536:
             self.close_connection = True
-            self._json({"ok": False, "error": "请求内容过长"}, 413)
+            self._json({"ok": False, "error": "The request is too large."}, 413)
             return None
         if not size:
             return {}
@@ -402,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("expected JSON object")
             return body
         except (ValueError, RecursionError):
-            self._json({"ok": False, "error": "请求内容格式无效"}, 400)
+            self._json({"ok": False, "error": "The request format is invalid."}, 400)
             return None
 
     def _not_found(self, path=""):
@@ -422,15 +422,27 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "not found", "path": path}, 404)
 
     def _static(self, path):
-        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        rel = "portal/index.html" if path in ("/", "", "/index.html") else path.lstrip("/")
         if rel.endswith("/"):
             rel += "index.html"
-        full = os.path.normpath(os.path.join(WEB_DIR, rel))
+        full = os.path.realpath(os.path.join(WEB_DIR, rel))
         if os.path.isdir(full):
-            full = os.path.join(full, "index.html")
-        if os.path.commonpath([os.path.abspath(WEB_DIR), os.path.abspath(full)]) != os.path.abspath(WEB_DIR) or not os.path.isfile(full):
+            full = os.path.realpath(os.path.join(full, "index.html"))
+        web_root = os.path.realpath(WEB_DIR)
+        if os.path.commonpath([web_root, full]) != web_root or not os.path.isfile(full):
             self._not_found(path)
             return
+        if os.path.relpath(full, web_root).split(os.sep, 1)[0].lower() == "dev" and not app_db.DEMO:
+            acct = api_auth.current(self.headers)
+            if not acct:
+                self.send_response(302)
+                self.send_header("Location", "/admin/login.html?next=/dev/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if acct["role"] != "owner":
+                self._json({"ok": False, "error": "The developer console requires an administrator account."}, 403)
+                return
         ext = os.path.splitext(full)[1].lower()
         ctype = {".html": "text/html; charset=utf-8",
                  ".css": "text/css; charset=utf-8",
@@ -617,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
             import traceback
             traceback.print_exc()
             try:
-                self._json({"ok": False, "error": "服务器内部错误"}, 500)
+                self._json({"ok": False, "error": "Something went wrong on the server. Please try again."}, 500)
             except Exception:
                 pass
 
@@ -633,7 +645,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 mac = store.normalize_mac(mac)
             except ValueError:
-                self._json({"ok": False, "error": "需要设备 MAC"}, 400)
+                self._json({"ok": False, "error": "A device MAC address is required."}, 400)
                 return False
             keys = self.headers.get_all("X-TFX-Device-Key", [])
             registry = os.path.join(os.path.dirname(store.STATE_FILE), "device-keys")
@@ -642,7 +654,7 @@ class Handler(BaseHTTPRequestHandler):
                 if now >= Handler._next_identity_log:
                     Handler._next_identity_log = now + 30
                     print("[device] authentication refused; header count:", len(keys), flush=True)
-                self._json({"ok": False, "error": "设备身份未验证"}, 401)
+                self._json({"ok": False, "error": "Device authentication failed."}, 401)
                 return False
             store.select_device(mac)
             if not allow_legacy_market and not keys:
@@ -686,7 +698,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/device/bindcode":
             acct = self._principal()
             if acct and acct["role"] != "owner":
-                self._json({"ok": False, "error": "需要管理员权限"}, 403)
+                self._json({"ok": False, "error": "Administrator access is required."}, 403)
             elif acct:
                 mac = self._select_control_device(acct, qs)
                 if mac:
@@ -699,11 +711,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/v1/portal/accounts":
             if not app_db.DEMO:
-                self._json({"ok": False, "error": "演示接口已关闭"}, 403)
+                self._json({"ok": False, "error": "The demo endpoint is disabled."}, 403)
                 return
 
         if path == "/api/v1/portal/bind":
-            self._json({"ok": False, "error": "请使用 POST 绑定设备"}, 405, allow="POST")
+            self._json({"ok": False, "error": "Use POST to pair a device."}, 405, allow="POST")
             return
 
         if path.startswith("/api/v1/portal/"):
@@ -711,7 +723,7 @@ class Handler(BaseHTTPRequestHandler):
             if not app_db.DEMO:
                 acct = api_auth.current(self.headers)
                 if not acct:
-                    self._json({"ok": False, "error": "请先登录"}, 401)
+                    self._json({"ok": False, "error": "Please sign in."}, 401)
                     return
             obj, code = api_portal.handle_get(path, qs, acct)
             self._json(obj, code)
@@ -778,7 +790,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 400)
                 return
             except Exception:
-                self._json({"ok": False, "error": "NWS 县目录暂时不可用"}, 502)
+                self._json({"ok": False, "error": "The NWS county directory is temporarily unavailable."}, 502)
                 return
             self._json({"ok": True, **result})
             return
@@ -887,18 +899,12 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
-        # 开发台同样要登录，避免公网裸奔
-        if path.startswith("/dev") and not app_db.DEMO:
-            acct = api_auth.current(self.headers)
-            if not acct:
-                self.send_response(302)
-                self.send_header("Location", "/admin/login.html?next=/dev/")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            if acct["role"] != "owner":
-                self._json({"ok": False, "error": "开发台需要管理员权限"}, 403)
-                return
+        if path in ("/portal", "/admin", "/dev"):
+            self.send_response(308)
+            self.send_header("Location", path + "/" + ("?" + parsed.query if parsed.query else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
 
         self._static(path)
 
@@ -911,7 +917,7 @@ class Handler(BaseHTTPRequestHandler):
             import traceback
             traceback.print_exc()
             try:
-                self._json({"ok": False, "error": "服务器内部错误"}, 500)
+                self._json({"ok": False, "error": "Something went wrong on the server. Please try again."}, 500)
             except Exception:
                 pass
 
@@ -933,7 +939,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/device/bindcode":
-            self._json({"ok": False, "error": "请使用 GET 查询绑定码"}, 405, allow="GET")
+            self._json({"ok": False, "error": "Use GET to look up a pairing code."}, 405, allow="GET")
             return
 
         if path.startswith("/api/v1/mch/"):
@@ -950,7 +956,7 @@ class Handler(BaseHTTPRequestHandler):
             if not app_db.DEMO:
                 acct = api_auth.current(self.headers)
                 if not acct:
-                    self._json({"ok": False, "error": "请先登录"}, 401)
+                    self._json({"ok": False, "error": "Please sign in."}, 401)
                     return
             obj, code = api_portal.handle_post(path, body, acct)
             self._json(obj, code)
@@ -1002,7 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/v1/admin/locale":
                 loc = body.get("locale")
                 if not isinstance(loc, str) or loc not in i18n.LOCALES:
-                    self._json({"ok": False, "error": "未知的语言"}, 400)
+                    self._json({"ok": False, "error": "Unknown language."}, 400)
                     return
                 if s["locale"] != loc:
                     s["locale"] = loc
@@ -1013,7 +1019,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/v1/admin/face":
                 f = body.get("face")
                 if f not in ("flip", "analog", "rings", "minimal", "modular", "pixel"):
-                    self._json({"ok": False, "error": "未知的表盘"}, 400)
+                    self._json({"ok": False, "error": "Unknown watch face."}, 400)
                     return
                 if s["face"] != f:
                     s["face"] = f
@@ -1032,16 +1038,16 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/v1/admin/page", "/api/v1/admin/pages"):
                 try:
                     if not isinstance(body, dict):
-                        raise ValueError("无效的页面设置")
+                        raise ValueError("Invalid page settings.")
                     if path.endswith("/pages"):
                         if "display_order" not in body or set(body) - {"display_order", "expected_order"}:
-                            raise ValueError("请提供设备的页面顺序")
+                            raise ValueError("Provide the device's display page order.")
                         order = page_layout.validated_order(body["display_order"])
                         if "expected_order" in body:
                             expected = page_layout.validated_order(body["expected_order"])
                             current = s["pages"]["display_order"]
                             if current != expected and current != order:
-                                self._json({"ok": False, "error": "页面顺序已在其他设备修改，请刷新后重试",
+                                self._json({"ok": False, "error": "The display order changed elsewhere. Refresh and try again.",
                                             "rev": s["rev"], "pages": s["pages"]}, 409)
                                 return
                         changed = store.set_pages({"display_order": order})
@@ -1063,7 +1069,7 @@ class Handler(BaseHTTPRequestHandler):
                                for k in ("brightness", "volume") if k in settings)
                         or ("color_scheme" in settings and settings["color_scheme"] not in ("cn", "us"))
                         or ("night_mode" in settings and type(settings["night_mode"]) is not bool)):
-                    self._json({"ok": False, "error": "无效的设备设置"}, 400)
+                    self._json({"ok": False, "error": "Invalid device settings."}, 400)
                     return
                 if "pages" in body:
                     try:
@@ -1088,10 +1094,10 @@ class Handler(BaseHTTPRequestHandler):
                     or not row["text"].strip() or len(row["text"]) > 160 or type(row.get("done", False)) is not bool
                     for row in rows
                 ):
-                    self._json({"ok": False, "error": "最多保存 100 项待办，每项需填写 1 至 160 个字符"}, 400)
+                    self._json({"ok": False, "error": "Save up to 100 tasks, each 1–160 characters long."}, 400)
                     return
                 if len(json.dumps(rows, ensure_ascii=False).encode("utf-8")) > 8192:
-                    self._json({"ok": False, "error": "待办内容超过设备容量，请缩短文字"}, 400)
+                    self._json({"ok": False, "error": "The task list is too large for the display. Shorten the task text."}, 400)
                     return
                 s["todos"] = rows
                 store.bump("todos")
@@ -1112,7 +1118,7 @@ class Handler(BaseHTTPRequestHandler):
                 act = body.get("action")
                 if act == "add":
                     if len(s["alarms"]) >= reminders.MAX_ALARMS:
-                        self._json({"ok": False, "error": "最多可添加 16 个闹钟"}, 400)
+                        self._json({"ok": False, "error": "You can add up to 16 alarms."}, 400)
                         return
                     try:
                         alarm = reminders.new_alarm(body, s["alarms"])
@@ -1123,7 +1129,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif act in ("delete", "toggle"):
                     alarm = next((a for a in s["alarms"] if a.get("id") == body.get("id")), None)
                     if not alarm:
-                        self._json({"ok": False, "error": "找不到这个闹钟"}, 404)
+                        self._json({"ok": False, "error": "Alarm not found."}, 404)
                         return
                     if act == "delete":
                         store.cancel_reminders("alarm", alarm["id"])
@@ -1131,10 +1137,10 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         enabled = body.get("enabled")
                         if type(enabled) is not bool:
-                            self._json({"ok": False, "error": "需要指定是否启用"}, 400)
+                            self._json({"ok": False, "error": "Specify whether the alarm is enabled."}, 400)
                             return
                         if enabled and not alarm.get("enabled") and sum(bool(a.get("enabled")) for a in s["alarms"]) >= reminders.MAX_ALARMS:
-                            self._json({"ok": False, "error": "最多可启用 16 个闹钟"}, 400)
+                            self._json({"ok": False, "error": "You can enable up to 16 alarms."}, 400)
                             return
                         if not enabled:
                             store.cancel_reminders("alarm", alarm["id"])
@@ -1143,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
                     store.cancel_reminders("alarm")
                     s["alarm_active"] = None
                 else:
-                    self._json({"ok": False, "error": "未知的闹钟操作"}, 400)
+                    self._json({"ok": False, "error": "Unknown alarm action."}, 400)
                     return
                 store.bump("alarm:" + act)
                 self._json({"ok": True, "rev": s["rev"], "alarms": s["alarms"],
@@ -1159,10 +1165,10 @@ class Handler(BaseHTTPRequestHandler):
                     total = body.get("total_sec", 1500)
                     if (isinstance(total, bool) or not re.fullmatch(r"[0-9]{1,9}", str(total))
                             or int(total) < 1 or not isinstance(body.get("label", ""), str)):
-                        self._json({"ok": False, "error": "请输入有效的倒计时秒数和名称"}, 400)
+                        self._json({"ok": False, "error": "Enter a valid countdown duration and name."}, 400)
                         return
                     if active >= reminders.MAX_RUNNING:
-                        self._json({"ok": False, "error": "最多可同时运行 8 个倒计时"}, 400)
+                        self._json({"ok": False, "error": "You can run up to 8 timers at once."}, 400)
                         return
                     timers.append({"id": reminders.new_id(timers), "label": body.get("label", "Focus"),
                                    "total_sec": int(total), "remain_sec": int(total), "running": True,
@@ -1179,7 +1185,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif action == "resume":
                         if not t["running"] and t["remain_sec"] > 0:
                             if active >= reminders.MAX_RUNNING:
-                                self._json({"ok": False, "error": "最多可同时运行 8 个倒计时"}, 400)
+                                self._json({"ok": False, "error": "You can run up to 8 timers at once."}, 400)
                                 return
                             t["started_at"] = store.now_ts()
                             t["running"] = True
@@ -1193,7 +1199,7 @@ class Handler(BaseHTTPRequestHandler):
                     store.cancel_reminders("timer")
                     s["timers"] = []
                 else:
-                    self._json({"ok": False, "error": "找不到倒计时或操作无效"}, 400)
+                    self._json({"ok": False, "error": "Timer not found or action unavailable."}, 400)
                     return
                 store.bump("timer:" + action)
                 self._json({"ok": True, "rev": s["rev"], "timers": s["timers"]})
@@ -1202,7 +1208,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/v1/admin/timezone":
                 off, city = body.get("utc_offset"), body.get("city")
                 if city is not None and (not isinstance(city, str) or not city.strip() or len(city) > 128):
-                    self._json({"ok": False, "error": "城市名称无效"}, 400)
+                    self._json({"ok": False, "error": "Enter a valid city name."}, 400)
                     return
                 if off is not None:
                     try:
@@ -1229,7 +1235,7 @@ class Handler(BaseHTTPRequestHandler):
                                              "preset": "westminster"})
                 if "mode" in body:
                     if body["mode"] not in ("voice", "tone"):
-                        self._json({"error": "无效的播放方式"}, 400)
+                        self._json({"error": "Invalid playback mode."}, 400)
                         return
                     ch["mode"] = body["mode"]
                 if body.get("enabled") is not None:
@@ -1238,7 +1244,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         ch["volume"] = max(0, min(100, int(body["volume"])))
                     except (ValueError, TypeError, OverflowError):
-                        self._json({"ok": False, "error": "音量无效"}, 400)
+                        self._json({"ok": False, "error": "Invalid volume."}, 400)
                         return
                 if body.get("preset") in ("westminster", "bigben", "school",
                                           "digital", "marimba"):
@@ -1253,7 +1259,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/v1/admin/command":
                 cmd = body.get("cmd")
                 if cmd not in ("SELFTEST", "REBOOT"):
-                    self._json({"ok": False, "error": "不支持此设备命令"}, 400)
+                    self._json({"ok": False, "error": "This device doesn't support that command."}, 400)
                     return
                 ident = store.enqueue(cmd)
                 store.bump("cmd:" + cmd)
@@ -1263,16 +1269,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/admin/alert/preview":
             with LOCK:
                 if not s["device"].get("speech") or time.time() - s["device"].get("last_seen", 0) > 120:
-                    self._json({"error": "需要已上线的英文语音固件"}, 409)
+                    self._json({"error": "Connect a device running firmware with English speech support."}, 409)
                     return
                 item = s["alert_item"]
             try:
                 ident = _queue_alert(item, preview=True)
             except (RuntimeError, OSError):
-                self._json({"error": "英文语音暂时无法生成，请稍后再试"}, 503)
+                self._json({"error": "Speech synthesis is temporarily unavailable. Please try again later."}, 503)
                 return
             if not ident:
-                self._json({"error": "当前没有可试听的有效预警，请刷新后重试"}, 409)
+                self._json({"error": "There is no active alert to play. Refresh and try again."}, 409)
                 return
             self._json({"ok": True, "id": ident})
             return
@@ -1284,7 +1290,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 400)
                 return
             except Exception:
-                self._json({"ok": False, "error": "无法核验 NWS 县目录，请稍后重试"}, 502)
+                self._json({"ok": False, "error": "The NWS county directory could not be verified. Please try again later."}, 502)
                 return
             with LOCK:
                 if pref != s["alert_region"]:
@@ -1298,10 +1304,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 res = _fetch_alert()
             except Exception:
-                self._json({"ok": False, "error": "取不到 NWS 数据"}, 502)
+                self._json({"ok": False, "error": "Could not retrieve alerts from the NWS."}, 502)
                 return
             if res is None:
-                self._json({"ok": False, "error": "地区或预警数据已更新，请查看当前状态"}, 409)
+                self._json({"ok": False, "error": "The region or alert data changed. Check the current status."}, 409)
                 return
             self._json({"ok": True, "alert": alerts.summarize(res), "count": len(res["items"])})
             return
@@ -1313,7 +1319,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif path.endswith("/watchlist") and isinstance(body.get("symbols"), list):
                     s["market_symbols"] = market.normalize_watchlist(body["symbols"])
                 else:
-                    self._json({"ok": False, "error": "行情参数无效"}, 400)
+                    self._json({"ok": False, "error": "Invalid market settings."}, 400)
                     return
                 store.bump("market:config")
             snap = _refresh_market()

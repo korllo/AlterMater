@@ -43,13 +43,14 @@
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
+  const relativeTime = new Intl.RelativeTimeFormat("en-US", { numeric: "auto", style: "short" });
   function ago(ts) {
     if (!ts) return "—";
     const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-    if (s < 60) return s + " 秒前";
-    if (s < 3600) return Math.floor(s / 60) + " 分钟前";
-    if (s < 86400) return Math.floor(s / 3600) + " 小时前";
-    return Math.floor(s / 86400) + " 天前";
+    if (s < 60) return relativeTime.format(-s, "second");
+    if (s < 3600) return relativeTime.format(-Math.floor(s / 60), "minute");
+    if (s < 86400) return relativeTime.format(-Math.floor(s / 3600), "hour");
+    return relativeTime.format(-Math.floor(s / 86400), "day");
   }
 
   function date(ts) {
@@ -105,9 +106,9 @@
   }
 
   function placementEditor(device) {
-    return `<details class="placement-editor"><summary aria-label="编辑摆放位置">${esc(device.placement_note || "添加位置备注")}</summary>
-      <form><label>摆放位置<input type="text" name="placement" maxlength="80" placeholder="例如：书房书桌"
-        value="${esc(device.placement_note || "")}"></label><button class="btn btn-primary btn-sm">保存位置</button></form></details>`;
+    return `<details class="placement-editor"><summary aria-label="Edit placement note">${esc(device.placement_note || "Add placement note")}</summary>
+      <form><label>Placement note<input type="text" name="placement" maxlength="80" placeholder="e.g. Home office"
+        value="${esc(device.placement_note || "")}"></label><button class="btn btn-primary btn-sm">Save placement</button></form></details>`;
   }
 
   function bindPlacement(editor, device, endpoint, account, saved) {
@@ -121,12 +122,12 @@
         const result = await api(endpoint, { method: "POST", body: { account, device_id: device.id,
           placement_note: note, expected_note: device.placement_note || "" } });
         device.placement_note = input.value = result.placement_note;
-        editor.querySelector("summary").textContent = result.placement_note || "添加位置备注";
+        editor.querySelector("summary").textContent = result.placement_note || "Add placement note";
         editor.open = false;
         if (editor.isConnected) {
           if (saved) saved();
           editor.querySelector("summary").focus();
-          toast(note ? "位置备注已保存" : "位置备注已清除");
+          toast(note ? "Placement note saved." : "Placement note cleared.");
         }
       } catch (err) { if (editor.isConnected) toast(err.message, true); }
       finally { input.disabled = form.querySelector("button").disabled = false; }

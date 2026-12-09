@@ -1,10 +1,10 @@
 /* ============================================================
-   小屏控制台 · 前端逻辑
-   纯原生 JS，无构建步骤；状态全部来自 /api/v1/admin/state
+   Developer console frontend
    ============================================================ */
 (function () {
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.prototype.slice.call(document.querySelectorAll(s));
+  const { faceName, loadLocale, text: t } = window.DeveloperUI;
 
   const STATE_KEYS = ["idle", "thinking", "writing", "running", "done", "error", "confirm"];
   const STATE_COLORS = {
@@ -12,8 +12,7 @@
     done: "#34c759", error: "#ff3b30", confirm: "#ff6b00",
   };
   const RANGES = ["1D", "5D", "1M", "6M", "1Y"];
-  const DAY_ZH = ["一", "二", "三", "四", "五", "六", "日"];
-  const DAY_EN = ["M", "T", "W", "T", "F", "S", "S"];
+  const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
   let targetMac = "";
   function deviceUrl(path) {
@@ -22,15 +21,16 @@
     return url;
   }
 
-  let S = null;          // 后台状态
-  let I = null;          // i18n 载荷（web + device）
-  let UI = {};           // 当前界面文案表
+  let S = null;
+  let consoleLocale = null;
+  let deviceLocale = null;
   let view = "overview";
-  let serverMs = 0;      // 服务器时间（毫秒）
-  let syncAt = 0;        // 本地接收时刻
+  let serverMs = 0;
+  let syncAt = 0;
+  let pollNumber = 0;
+  let appliedPoll = 0;
 
-  /* ---------------- 基础工具 ---------------- */
-  function t(k) { return (UI && UI[k]) || k; }
+  /* ---------------- Utilities ---------------- */
 
   function toast(msg, isErr) {
     const box = $("#toasts");
@@ -64,14 +64,15 @@
       });
       const txt = await r.text();
       let d = {};
-      try { d = JSON.parse(txt); } catch (e) { /* 非 JSON 响应 */ }
+      try { d = JSON.parse(txt); } catch { /* Non-JSON response. */ }
       if (!r.ok || d.ok === false) {
-        throw new Error(d.error || ("HTTP " + r.status));
+        toast(t("c_failed") + " · " + (d.error || ("HTTP " + r.status)), true);
+        return null;
       }
-      await poll(true);
+      await poll();
       return d;
-    } catch (e) {
-      toast(t("c_failed") + (e && e.message ? " · " + e.message : ""), true);
+    } catch {
+      toast(t("c_failed"), true);
       return null;
     }
   }
@@ -103,7 +104,7 @@
     return v.toFixed(4);
   }
 
-  /* ---------------- 视图切换 ---------------- */
+  /* ---------------- Navigation ---------------- */
   const VIEW_TITLE = {
     overview: ["ov_title", "ov_sub"],
     display: ["dsp_title", "dsp_sub"],
@@ -122,27 +123,7 @@
     try { localStorage.setItem("tfx1.view", v); } catch (e) { /* ignore */ }
   }
 
-  /* ---------------- 文案 ---------------- */
-  function applyLocale() {
-    const loc = (S && S.locale) || "zh-CN";
-    UI = (window.UI_I18N && (window.UI_I18N[loc] || window.UI_I18N["zh-CN"])) || {};
-    document.documentElement.lang = loc;
-    $$("[data-i18n]").forEach((el) => {
-      const k = el.dataset.i18n;
-      if (UI[k]) el.textContent = UI[k];
-    });
-    $$("[data-i18n-ph]").forEach((el) => {
-      const k = el.dataset.i18nPh;
-      if (UI[k]) el.setAttribute("placeholder", UI[k]);
-    });
-    $$("#sideLangs button").forEach((b) =>
-      b.classList.toggle("on", b.dataset.locale === loc));
-    // 文案变了，动态区域要重建
-    ["#agentSeg", "#faceGrid", "#timerPresets"].forEach((s) => { const el = $(s); if (el) el.innerHTML = ""; });
-    setView(view);
-  }
-
-  /* ---------------- 渲染 ---------------- */
+  /* ---------------- Rendering ---------------- */
   function render() {
     if (!S) return;
     renderStatus();
@@ -190,19 +171,15 @@
   }
 
   function pageLabel(key) {
-    const d = (I && I.web) || {};
-    return d["page_" + key] || key || "—";
+    return consoleLocale.web?.["page_" + key] || key || "—";
   }
 
   function renderAgent() {
     const seg = $("#agentSeg");
     if (!seg.children.length) {
       seg.innerHTML = STATE_KEYS.map((k) => {
-        const raw = ((I && I.device && I.device.states) || {})[k] || k;
-        const label = /[A-Za-z]/.test(raw)
-          ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase()
-          : raw;
-        return `<button data-state="${k}"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:6px;background:${STATE_COLORS[k]}"></span>${label}</button>`;
+        const label = consoleLocale.web?.["s_" + k] || (k[0].toUpperCase() + k.slice(1));
+        return `<button data-state="${k}"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:6px;background:${STATE_COLORS[k]}"></span>${escapeHtml(label)}</button>`;
       }).join("");
       seg.addEventListener("click", (e) => {
         const b = e.target.closest("button[data-state]");
@@ -250,11 +227,11 @@
     const box = $("#faceGrid");
     if (!box) return;
     const faces = S.faces || [];
-    const sig = faces.map((f) => f.id + f.name).join("|");
+    const sig = faces.map((f) => f.id).join("|");
     if (box.dataset.sig !== sig) {
       box.dataset.sig = sig;
       box.innerHTML = faces.map((f) =>
-        `<button class="face" data-face="${f.id}"><canvas width="240" height="240"></canvas><span>${f.name}</span></button>`
+        `<button class="face" data-face="${escapeHtml(f.id)}"><canvas width="240" height="240"></canvas><span>${escapeHtml(faceName(consoleLocale, f.id))}</span></button>`
       ).join("");
       box.onclick = (e) => {
         const b = e.target.closest(".face");
@@ -269,7 +246,7 @@
       el.classList.toggle("on", el.dataset.face === S.face);
       const cv = el.querySelector("canvas");
       try {
-        window.Preview.draw(cv, Object.assign({}, base, { face: el.dataset.face }), I.device);
+        window.Preview.draw(cv, Object.assign({}, base, { face: el.dataset.face }), deviceLocale);
       } catch (e) { /* ignore */ }
     });
   }
@@ -287,8 +264,13 @@
       { k: "cn", label: t("scheme_cn") },
     ], s.color_scheme || "us", (v) => post("/api/v1/admin/patch", { settings: { color_scheme: v } }));
 
+    $$("#sideLangs button").forEach((button) => {
+      const selected = button.dataset.locale === S.locale;
+      button.classList.toggle("on", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
     seg("#langSeg", [
-      { k: "zh-CN", label: "中文" },
+      { k: "zh-CN", label: "Chinese" },
       { k: "en-US", label: "English" },
     ], S.locale, (v) => post("/api/v1/admin/locale", { locale: v }));
 
@@ -320,7 +302,7 @@
     $("#tzLabel").textContent = (loc.city || "—") + (off ? " · " + off : "");
   }
 
-  /* ---------------- 待办 ---------------- */
+  /* ---------------- To-dos ---------------- */
   function renderTodos() {
     const box = $("#todoList");
     const list = S.todos || [];
@@ -366,7 +348,7 @@
     post("/api/v1/admin/todos", { todos: next }).then(() => toast(t("c_added")));
   }
 
-  /* ---------------- 倒计时 ---------------- */
+  /* ---------------- Timer ---------------- */
   function renderTimer() {
     const list = S.timers || [];
     const tm = list.length ? list[list.length - 1] : null;
@@ -409,7 +391,7 @@
     post("/api/v1/admin/timer", { action: "start", total_sec: Math.round(min * 60), label: "Focus" });
   }
 
-  /* ---------------- 闹钟 ---------------- */
+  /* ---------------- Alarms ---------------- */
   function renderAlarms() {
     const box = $("#alarmList");
     const list = S.alarms || [];
@@ -417,11 +399,10 @@
       box.innerHTML = `<div class="list-empty">${t("alarm_empty")}</div>`;
       return;
     }
-    const days = S.locale === "en-US" ? DAY_EN : DAY_ZH;
     box.innerHTML = list.map((a) => {
       const ds = (a.days || []).length === 0 || (a.days || []).length === 7
         ? t("every_day")
-        : (a.days || []).map((i) => days[i]).join(" ");
+        : (a.days || []).map((i) => DAYS[i]).join(" ");
       return `<div class="list-row">
         <div class="grow">
           <div style="font-size:22px;font-weight:300;letter-spacing:-.02em;font-variant-numeric:tabular-nums">${a.time}</div>
@@ -448,7 +429,6 @@
   }
 
   function openAlarmSheet() {
-    const days = S.locale === "en-US" ? DAY_EN : DAY_ZH;
     const picked = new Set([0, 1, 2, 3, 4]);
     const body = `
       <label class="field">
@@ -456,13 +436,13 @@
         <input type="time" id="alTime" value="07:30">
       </label>
       <label class="field">
-        <span class="field-label">${t("alarm_label_ph")}</span>
+        <span class="field-label">Label</span>
         <input type="text" id="alLabel" placeholder="${t("alarm_label_ph")}">
       </label>
       <div class="field">
         <span class="field-label">${t("alarm_days")}</span>
         <div class="days" id="alDays">
-          ${days.map((d, i) => `<button class="day${picked.has(i) ? " on" : ""}" data-d="${i}">${d}</button>`).join("")}
+          ${DAYS.map((d, i) => `<button class="day${picked.has(i) ? " on" : ""}" data-d="${i}">${d}</button>`).join("")}
         </div>
       </div>`;
     openSheet(t("alarm_add"), body, `
@@ -488,7 +468,7 @@
     });
   }
 
-  /* ---------------- 行情 ---------------- */
+  /* ---------------- Markets ---------------- */
   function renderMarket() {
     const mk = S.market || {};
     const syms = mk.symbols || [];
@@ -609,7 +589,7 @@
     }
   }
 
-  /* ---------------- 设备 ---------------- */
+  /* ---------------- Device ---------------- */
   function renderDevice() {
     const dev = S.device || {};
     const backend = S.backend_url || (location.origin + "/api/v1");
@@ -631,7 +611,7 @@
     ).join("");
   }
 
-  /* ---------------- 今天 ---------------- */
+  /* ---------------- Today ---------------- */
   function renderToday() {
     const box = $("#todayRows");
     if (!box) return;
@@ -657,7 +637,7 @@
     ).join("");
   }
 
-  /* ---------------- 预览 ---------------- */
+  /* ---------------- Preview ---------------- */
   function renderRail() {
     const cv = $("#deviceCanvas");
     const order = window.Preview.displayOrder(S.pages);
@@ -665,11 +645,11 @@
     const current = order.includes(reported) ? reported : S.pages?.current || order[0];
     const st = Object.assign({}, S, { local: localParts(), pages: { ...S.pages, current } });
     try {
-      window.Preview.draw(cv, st, I.device);
+      window.Preview.draw(cv, st, deviceLocale);
     } catch (e) { /* ignore */ }
     $("#railPage").textContent = pageLabel(current);
     const face = (S.faces || []).find((f) => f.id === S.face);
-    $("#railFace").textContent = face ? face.name : "";
+    $("#railFace").textContent = face ? faceName(consoleLocale, face.id) : "";
     const on = !!S.device_online;
     const line = $("#railDot").parentElement;
     line.className = "preview-line preview-line-sub " + (on ? "is-online" : "is-offline");
@@ -677,7 +657,7 @@
     $("#railFw").textContent = (S.device && S.device.fw) || "—";
   }
 
-  /* ---------------- 弹层 ---------------- */
+  /* ---------------- Dialog ---------------- */
   function openSheet(title, bodyHtml, footHtml, onMount) {
     $("#sheetTitle").textContent = title;
     $("#sheetBody").innerHTML = bodyHtml;
@@ -694,28 +674,32 @@
     $("#sheetScrim").hidden = true;
   }
 
-  /* ---------------- 拉取 ---------------- */
-  async function poll(force) {
+  /* ---------------- Polling ---------------- */
+  async function poll() {
+    const requestNumber = ++pollNumber;
     try {
       const r = await fetch(deviceUrl("/api/v1/admin/state"), { cache: "no-store" });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error || String(r.status));
-      const prevLocale = S && S.locale;
+      if (!r.ok) return;
+      const receivedAt = Date.now();
+      const [english, localized] = await Promise.all([
+        loadLocale("en-US"),
+        loadLocale(d.locale || "zh-CN"),
+      ]);
+      if (requestNumber < appliedPoll) return;
+      appliedPoll = requestNumber;
       S = d;
-      serverMs = (d.server_time || Math.floor(Date.now() / 1000)) * 1000;
-      syncAt = Date.now();
-      if (!I || force || prevLocale !== d.locale) {
-        const ri = await fetch("/api/v1/i18n?locale=" + encodeURIComponent(d.locale));
-        I = await ri.json();
-        applyLocale();
-      }
+      consoleLocale = english;
+      deviceLocale = localized.device;
+      serverMs = (d.server_time || Math.floor(receivedAt / 1000)) * 1000;
+      syncAt = receivedAt;
       render();
-    } catch (e) {
-      /* 后台重启时静默 */
+    } catch {
+      /* Resume polling when the backend is available. */
     }
   }
 
-  /* ---------------- 事件绑定 ---------------- */
+  /* ---------------- Events ---------------- */
   function bind() {
     $("#nav").addEventListener("click", (e) => {
       const b = e.target.closest(".nav-item");
@@ -802,13 +786,16 @@
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
-  /* ---------------- 启动 ---------------- */
+  /* ---------------- Startup ---------------- */
   async function boot() {
     const params = new URLSearchParams(location.search);
     try {
       const response = await fetch("/api/v1/mch/device-options");
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
+      if (!response.ok) {
+        toast(data.error || t("devices_failed"), true);
+        return;
+      }
       const picker = $("#targetDevice");
       picker.replaceChildren(...data.items.map((d) => new Option(d.name + " · " + d.mac, d.mac)));
       const selected = window.UI.deviceTarget(data.items, params.get("mac"));
@@ -818,7 +805,7 @@
         location.href = url.toString();
       });
       if (!selected) {
-        const notice = data.items.length ? "当前设备不在列表中，请重新选择" : "等待设备首次连接";
+        const notice = t(data.items.length ? "device_unlisted" : "device_waiting");
         picker.prepend(new Option(notice, ""));
         picker.value = "";
         toast(notice, true);
@@ -826,17 +813,20 @@
       }
       targetMac = selected.mac;
       picker.value = targetMac;
-    } catch (err) { toast(err.message, true); return; }
+    } catch {
+      toast(t("devices_failed"), true);
+      return;
+    }
     const qs = params.get("view");
     view = qs || localStorage.getItem("tfx1.view") || "overview";
     bind();
-    await poll(true);
+    await poll();
     setView(view);
     setInterval(() => {
       if (!S) return;
       renderRail();
     }, 1000);
-    setInterval(() => poll(false), 2000);
+    setInterval(poll, 2000);
     if (new URLSearchParams(location.search).get("measure")) {
       setTimeout(() => {
         const g = (sel) => { const e = $(sel); if (!e) return null; const r = e.getBoundingClientRect(); return Math.round(r.width); };

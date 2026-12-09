@@ -17,28 +17,28 @@ def clock_time(value):
 
 def utc_offset(value):
     if isinstance(value, bool) or re.fullmatch(r"-?[0-9]{1,5}", str(value)) is None:
-        raise ValueError("无效的时区偏移")
+        raise ValueError("Invalid time zone offset.")
     seconds = int(value)
     if not -12 * 3600 <= seconds <= 14 * 3600:
-        raise ValueError("时区偏移须在 UTC-12 到 UTC+14 之间")
+        raise ValueError("The time zone offset must be between UTC−12 and UTC+14.")
     return seconds
 
 
 def quiet_update(previous, fields, now):
     if not isinstance(fields, dict) or not fields or set(fields) - DEFAULT_QUIET.keys():
-        raise ValueError("未知或缺少免打扰设置")
+        raise ValueError("Some Do Not Disturb settings are invalid or missing.")
     result = {**DEFAULT_QUIET, **previous, **fields}
     for key in ("enabled", "allow_severe", "hide_labels"):
         if type(result[key]) is not bool:
-            raise ValueError("免打扰开关需要布尔值")
+            raise ValueError("Set Do Not Disturb to on or off.")
     if not clock_time(result["start"]) or not clock_time(result["end"]):
-        raise ValueError("请输入 HH:MM 格式的时间")
+        raise ValueError("Enter a time in HH:MM format.")
     if result["enabled"] and result["start"] == result["end"]:
-        raise ValueError("开始和结束时间需要不同")
+        raise ValueError("Choose different start and end times.")
     if "meeting_until" in fields:
         until = fields["meeting_until"]
         if type(until) is not int or (until != 0 and not now < until <= now + 86400):
-            raise ValueError("会议结束时间须在未来 24 小时内，或设为 0 结束会议")
+            raise ValueError("Set the end time within the next 24 hours, or enter 0 to end meeting mode.")
     return result
 
 
@@ -88,10 +88,10 @@ def new_alarm(fields, rows):
     days = fields.get("days", [])
     if (not clock_time(hhmm) or not isinstance(days, list) or
             any(type(day) is not int or not 0 <= day <= 6 for day in days)):
-        raise ValueError("闹钟需要有效时间和星期")
+        raise ValueError("Choose a valid time and days for the alarm.")
     enabled = fields.get("enabled", True)
     if type(enabled) is not bool or not isinstance(fields.get("label", ""), str):
-        raise ValueError("无效的闹钟设置")
+        raise ValueError("Invalid alarm settings.")
     return {"id": new_id(rows), "time": hhmm, "days": sorted(set(days)), "enabled": enabled,
             "label": fields.get("label", "")}
 

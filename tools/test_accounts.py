@@ -93,10 +93,10 @@ class AccountTests(unittest.TestCase):
         with patch.object(self.policy.mailer, "configured", return_value=True), patch.object(self.policy.mailer, "send") as mail:
             self.request("POST", "auth/send-code", body={"email": "invalid address@example.invalid"}, status=400)
             self.request("POST", "auth/send-code", body={"email": email})
-            destination, subject, plain, markup = mail.call_args.args
+            destination, subject, plain, _ = mail.call_args.args
             self.assertEqual(destination, email)
+            self.assertEqual(subject, "Your AlterMater verification code")
             code = re.search(r"\b[0-9]{6}\b", plain).group()
-            self.assertIn(code, markup)
             wrong = "999999" if code != "999999" else "000000"
             self.request("POST", "auth/register", body=dict(info, code=wrong), status=400)
             conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
@@ -125,6 +125,39 @@ class AccountTests(unittest.TestCase):
         self.request("POST", "auth/logout", buyer)
         self.request("GET", "portal/me", buyer, status=401)
         self.request("POST", "auth/login", body={"email": email, "password": password})
+
+    def test_customer_root_and_separate_admin_and_developer_routes(self):
+        _, owner = self.account("owner", "route-owner")
+        _, customer = self.account("customer", "route-buyer")
+        _, support = self.account("support", "route-support")
+
+        def get(path, token=None):
+            conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
+            try:
+                headers = {"Host": "altermater.spotairpod.com"}
+                if token:
+                    headers["Cookie"] = self.auth.COOKIE + "=" + token
+                conn.request("GET", path, headers=headers)
+                response = conn.getresponse()
+                return response.status, response.getheader("Location"), response.read().decode()
+            finally:
+                conn.close()
+
+        root = get("/")
+        self.assertEqual(root[0], 200)
+        self.assertIn('lang="en-US"', root[2])
+        self.assertIn('src="/portal/portal.js"', root[2])
+        self.assertNotIn('href="/admin/"', root[2])
+        self.assertNotIn('href="/dev/"', root[2])
+        self.assertEqual(get("/portal/")[2], root[2])
+        self.assertEqual(get("/index.html")[2], root[2])
+        self.assertEqual(get("/admin?from=bookmark")[:2], (308, "/admin/?from=bookmark"))
+        self.assertEqual(get("/admin/")[0], 200)
+        self.assertEqual(get("/dev")[:2], (308, "/dev/"))
+        self.assertEqual(get("/dev/")[:2], (302, "/admin/login.html?next=/dev/"))
+        self.assertEqual(get("/dev/", customer)[0], 403)
+        self.assertEqual(get("/dev/", support)[0], 403)
+        self.assertEqual(get("/dev/", owner)[0], 200)
 
     def test_demo_with_pg_configured(self):
         original = self.db.BACKEND

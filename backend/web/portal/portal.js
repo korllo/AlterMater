@@ -1,18 +1,18 @@
-/* 买家后台 · 逻辑 */
+/* Customer portal */
 (function () {
   const { $, $$, api, toast, esc, ago, date, dt, num, debounce } = window.UI;
 
   const TITLES = {
-    device: ["设备概览", "屏幕现在显示什么，一目了然。"],
-    display: ["显示与表盘", "安排小屏的展示顺序，选择时钟表盘和亮度。"],
-    content: ["内容", "待办、闹钟与倒计时。"],
-    prefs: ["偏好设置", "语言、时间制、时区与涨跌配色。"],
-    chime: ["报时与提醒", "整点报时音色可挑，美国灾害预警在这里看。"],
-    profile: ["个人资料", "我们用它联系你，也会出现在发票上。"],
-    security: ["安全与登录", "看看谁在用这个账号登录。"],
-    plan: ["套餐与用量", "本周期用了多少、还剩多少。"],
-    feedback: ["反馈与工单", "遇到问题或想要新功能，直接提。"],
-    help: ["帮助中心", "最常见的几个问题。"],
+    device: ["Device Overview", "See what’s on your display right now."],
+    display: ["Display & Clock Faces", "Choose which pages appear, set the clock face, and adjust brightness."],
+    content: ["Content", "Manage to-dos, alarms, and timers."],
+    prefs: ["Preferences", "Set the display language, time format, time zone, and market colors."],
+    chime: ["Chimes & Alerts", "Customize hourly chimes and view U.S. weather alerts."],
+    profile: ["Profile", "Manage your contact and billing details."],
+    security: ["Security & Sign-in", "Manage your password and active sessions."],
+    plan: ["Plan & Usage", "See how much you’ve used in this billing period."],
+    feedback: ["Feedback & Tickets", "Report a problem or request a feature."],
+    help: ["Help Center", "Find answers to common questions."],
   };
 
   const state = {
@@ -21,7 +21,8 @@
     mac: null,
     me: null,
     dev: null,       // /api/v1/admin/state
-    i18n: null,
+    deviceLabels: null,
+    webLabels: null,
   };
 
   function localParts() {
@@ -37,11 +38,25 @@
     };
   }
 
-  const pageName = (k) => ((state.i18n && state.i18n.web && state.i18n.web["page_" + k]) || k);
+  const pageName = (key) => state.webLabels?.web?.["page_" + key] || key;
+  const faceName = (id) => state.webLabels?.faces?.find((face) => face.id === id)?.name || id;
+  const translationRequests = new Map();
+
+  function loadTranslations(locale) {
+    if (!translationRequests.has(locale)) {
+      const request = api("/api/v1/i18n?locale=" + encodeURIComponent(locale)).catch((error) => {
+        translationRequests.delete(locale);
+        throw error;
+      });
+      translationRequests.set(locale, request);
+    }
+    return translationRequests.get(locale);
+  }
+
   const PAGE_GROUPS = [
-    ["日常", ["clock", "weather", "calendar"]],
-    ["效率", ["todo", "timer"]],
-    ["专业", ["agent", "market"]],
+    ["Everyday", ["clock", "weather", "calendar"]],
+    ["Productivity", ["todo", "timer"]],
+    ["Advanced", ["agent", "market"]],
   ];
   const savedPages = (d) => window.Preview.displayOrder(d?.pages);
   function visiblePage(d) {
@@ -72,7 +87,7 @@
   }
 
 
-  /* ---------------- 数据 ---------------- */
+  /* ---------------- Data ---------------- */
   function deviceOptionLabel(d) {
     return [d.name, d.placement_note, d.mac].filter(Boolean).join(" · ");
   }
@@ -93,11 +108,11 @@
     state.mac = nextMac;
     const picker = $("#targetDevice");
     picker.replaceChildren(...devices.map((d) => new Option(deviceOptionLabel(d), d.mac)));
-    if (devices.length && !selected) picker.prepend(new Option("请选择设备", ""));
+    if (devices.length && !selected) picker.prepend(new Option("Select a device", ""));
     picker.value = state.mac || "";
     picker.hidden = devices.length < 2 && !(devices.length && !selected);
 
-    if (me.name) document.title = me.name + " 的屏幕 · 小屏";
+    if (me.name) document.title = me.name + " · TF-X1";
   }
 
   let nextRead = 0, appliedRead = 0;
@@ -106,67 +121,70 @@
     if (!mac) {
       state.dev = null;
       $("#devDot").className = "dot off";
-      $("#devText").textContent = state.me?.devices?.length ? "请选择设备" : "尚未绑定";
+      $("#devText").textContent = state.me?.devices?.length ? "Select a device" : "No device paired";
       return;
     }
     const device = await api("/api/v1/admin/state?mac=" + encodeURIComponent(mac));
     const receivedAt = performance.now();
-    const translations = state.i18n && state.dev?.locale === device.locale ? state.i18n :
-      await api("/api/v1/i18n?locale=" + encodeURIComponent(device.locale || "zh-CN"));
+    const [deviceLabels, webLabels] = await Promise.all([
+      loadTranslations(device.locale || "zh-CN"),
+      loadTranslations("en-US"),
+    ]);
     if (mac !== state.mac || read < appliedRead) return;
     appliedRead = read;
     state.dev = device;
     state.devReceivedAt = receivedAt;
-    state.i18n = translations;
+    state.deviceLabels = deviceLabels.device;
+    state.webLabels = webLabels;
     const on = !!state.dev.device_online;
     $("#devDot").className = "dot " + (on ? "on" : "off");
-    $("#devText").textContent = on ? "设备在线" : "设备离线";
+    $("#devText").textContent = on ? "Device online" : "Device offline";
     paintOverviewConnection(on);
   }
 
   async function post(url, body) {
-    if (!state.mac) throw new Error("请先选择设备");
+    if (!state.mac) throw new Error("Select a device first.");
     const d = await api(url + "?mac=" + encodeURIComponent(state.mac), { method: "POST", body: body || {} });
     try {
       await loadDevice();
     } catch (e) {
-      throw new Error("操作已提交，读取最新状态失败 · " + e.message);
+      throw new Error("Request sent. We couldn’t refresh the device status. " + e.message);
     }
     return d;
   }
 
   function showError(err) {
-    toast(err.message || "操作失败", true);
+    toast(err.message || "The action couldn’t be completed.", true);
   }
 
-  /* ---------------- 设备概览 ---------------- */
+  /* ---------------- Device Overview ---------------- */
   function wifiGuide() {
-    return `<details class="setup-help"><summary>用手机连接小屏 Wi-Fi</summary>
-      <ol><li>用 USB-C 给小屏供电。已配网的设备长按触摸区约 3 秒，可重新进入配网。</li>
-        <li>在手机 Wi-Fi 设置里选择小屏显示的热点名，输入屏上的热点密码。</li>
-        <li>打开配网页。手机没有自动弹出时，在浏览器访问小屏显示的地址。</li>
-        <li>选择家里的 2.4 GHz Wi-Fi，输入家里的 Wi-Fi 密码并保存。小屏重启后可只接电源使用。</li></ol>
+    return `<details class="setup-help"><summary>Connect your display to Wi-Fi with your phone</summary>
+      <ol><li>Power the display via USB-C. If it’s already set up, hold the touch area for about 3 seconds to reopen Wi-Fi setup.</li>
+        <li>In your phone’s Wi-Fi settings, select the hotspot shown on the display and enter the password it shows.</li>
+        <li>Open the setup page. If it doesn’t open automatically, enter the address shown on the display in your phone’s browser.</li>
+        <li>Select your 2.4 GHz Wi-Fi network, enter its password, and save. After the display restarts, it only needs power.</li></ol>
     </details>`;
   }
 
   function renderBind(me) {
-    $("#title").textContent = "绑定你的屏幕";
-    $("#subtitle").textContent = "输入随设备提供的 6 位绑定码。";
+    $("#title").textContent = "Pair your display";
+    $("#subtitle").textContent = "Enter the 6-character pairing code that came with your device.";
     $("#view").innerHTML = `
       <form id="bindForm" class="card bind-card">
-        <label class="field"><span class="field-label">绑定码</span>
-          <input type="text" id="bindCode" class="bind-code" placeholder="例如 K7QP2M" maxlength="6"
+        <label class="field"><span class="field-label">Pairing code</span>
+          <input type="text" id="bindCode" class="bind-code" placeholder="e.g., K7QP2M" maxlength="6"
                  autocomplete="off" autocapitalize="characters" spellcheck="false" pattern="[A-Za-z0-9]{6}" required>
         </label>
-        <label class="field" style="margin-top:10px"><span class="field-label">给这块屏起个名字（可选）</span>
-          <input type="text" id="bindName" placeholder="例如 前台柜台的屏">
+        <label class="field" style="margin-top:10px"><span class="field-label">Device name (optional)</span>
+          <input type="text" id="bindName" placeholder="e.g., Front desk display">
         </label>
         <div class="actions-row" style="margin-top:14px">
-          <button type="submit" class="btn btn-primary" id="bindGo">绑定设备</button>
-          ${me.devices?.length ? '<button type="button" class="btn btn-quiet" id="bindBack">返回设备概览</button>' : ""}
+          <button type="submit" class="btn btn-primary" id="bindGo">Pair Device</button>
+          ${me.devices?.length ? '<button type="button" class="btn btn-quiet" id="bindBack">Back to Device Overview</button>' : ""}
         </div>
         <p id="bindStatus" class="bind-status" role="status"></p>
-        <details class="setup-help"><summary>找不到绑定码？</summary><p>请向商家提供设备标签上的 MAC 地址，领取绑定码。</p></details>
+        <details class="setup-help"><summary>Can’t find your pairing code?</summary><p>Send the MAC address on your device label to the seller for a pairing code.</p></details>
         ${wifiGuide()}
       </form>`;
 
@@ -181,7 +199,7 @@
         const result = await api("/api/v1/portal/bind", {
           method: "POST", body: { code, name: $("#bindName").value.trim() },
         });
-        toast("绑定成功");
+        toast("Device paired.");
         const url = new URL(location.href);
         url.searchParams.set("mac", result.device.mac);
         url.hash = "device";
@@ -199,7 +217,7 @@
   function paintOverviewConnection(online) {
     const label = $("#overviewConnection");
     if (!label) return;
-    const text = online ? "在线" : "离线";
+    const text = online ? "Online" : "Offline";
     label.textContent = text;
     $("#overviewDot").className = "dot " + (online ? "on" : "off");
     const badge = $("#overviewBadge");
@@ -229,48 +247,48 @@
             <span class="pg">${esc(pageName(cur))}</span>
             <span class="st"><span id="overviewDot" class="dot"></span><span id="overviewConnection"></span> · <span id="overviewFirmware">${esc((dev.fw || "—").replace("tfx1-", "v"))}</span></span>
           </div>
-          <div class="quick" id="quick" role="group" aria-label="快捷切页"></div>
-          <a class="btn btn-quiet btn-sm" href="#display">管理展示页</a>
+          <div class="quick" id="quick" role="group" aria-label="Quick page switching"></div>
+          <a class="btn btn-quiet btn-sm" href="#display">Manage display pages</a>
         </div>
 
         <div>
           <div class="card">
-            <div class="card-head"><div><h2>这台设备</h2><p>${esc(dev.name || "我的屏幕")}</p></div>
+            <div class="card-head"><div><h2>This Device</h2><p>${esc(dev.name || "My Display")}</p></div>
               <span id="overviewBadge" class="badge"></span>
             </div>
-            <p id="setupOffline" class="offline-note" hidden>设备尚未连接后台。请确认小屏已通电，并按下方步骤连接 Wi-Fi。</p>
+            <p id="setupOffline" class="offline-note" hidden>The display is offline. Check that it has power, then follow the Wi-Fi steps below.</p>
             <div class="kv">
-              <div class="kv-row"><span class="k">设备名称</span><span class="v">${esc(bound.name || "我的屏幕")}</span></div>
-              <div class="kv-row"><span class="k">摆放位置</span>${window.UI.placementEditor(bound)}</div>
+              <div class="kv-row"><span class="k">Device name</span><span class="v">${esc(bound.name || "My Display")}</span></div>
+              <div class="kv-row"><span class="k">Placement</span>${window.UI.placementEditor(bound)}</div>
               <div class="kv-row"><span class="k">MAC</span><span class="v mono">${esc(mac)}</span></div>
-              <div class="kv-row"><span class="k">信号</span><span class="v">${rssi ? rssi + " dBm" : "—"}</span></div>
-              <div class="kv-row"><span class="k">当前表盘</span><span class="v">${esc(face ? face.name : "—")}</span></div>
+              <div class="kv-row"><span class="k">Signal</span><span class="v">${rssi ? rssi + " dBm" : "—"}</span></div>
+              <div class="kv-row"><span class="k">Current clock face</span><span class="v">${esc(face ? faceName(face.id) : "—")}</span></div>
             </div>
             <div class="actions-row" style="margin-top:12px">
-              <button class="btn btn-quiet btn-sm" id="btnRefresh">刷新画面</button>
-              <button class="btn btn-quiet btn-sm" id="btnSelftest">屏幕自检</button>
-              <button class="btn btn-quiet btn-sm" id="bindAnother">绑定另一台</button>
-              <button class="btn btn-quiet btn-sm" id="btnReboot">重启设备</button>
+              <button class="btn btn-quiet btn-sm" id="btnRefresh">Refresh Preview</button>
+              <button class="btn btn-quiet btn-sm" id="btnSelftest">Run Screen Test</button>
+              <button class="btn btn-quiet btn-sm" id="bindAnother">Pair Another Device</button>
+              <button class="btn btn-quiet btn-sm" id="btnReboot">Restart Device</button>
             </div>
             ${wifiGuide()}
           </div>
 
           <section class="card">
-            <div class="card-head"><h2>固件更新</h2></div>
+            <div class="card-head"><h2>Firmware Update</h2></div>
             <div id="deviceFirmware"></div>
           </section>
 
           <div class="card">
-            <div class="card-head"><div><h2>今天</h2><p>待办、倒计时、下一个闹钟</p></div></div>
+            <div class="card-head"><div><h2>Today</h2><p>To-dos, timer, and next alarm</p></div></div>
             <div class="kv" id="todayKv"></div>
           </div>
 
           <div class="card">
-            <div class="card-head"><div><h2>需要帮忙？</h2><p>常见问题直接看帮助中心，复杂的提工单</p></div></div>
+            <div class="card-head"><div><h2>Need Help?</h2><p>Browse common questions or open a support ticket.</p></div></div>
             <div class="actions-row">
-              <button class="btn btn-quiet btn-sm" onclick="location.hash='#help'">帮助中心</button>
-              <button class="btn btn-quiet btn-sm" onclick="location.hash='#feedback'">提交反馈</button>
-              <button class="btn btn-quiet btn-sm" onclick="location.hash='#plan'">查看套餐</button>
+              <button class="btn btn-quiet btn-sm" onclick="location.hash='#help'">Help Center</button>
+              <button class="btn btn-quiet btn-sm" onclick="location.hash='#feedback'">Send Feedback</button>
+              <button class="btn btn-quiet btn-sm" onclick="location.hash='#plan'">View Plan</button>
             </div>
           </div>
         </div>
@@ -288,36 +306,36 @@
       const b = e.target.closest("[data-p]");
       if (!b) return;
       post("/api/v1/admin/page", { page: b.dataset.p })
-        .then(() => { toast("已切到 " + pageName(b.dataset.p)); renderDevice(); })
-        .catch((err) => toast("切换失败 · " + err.message, true));
+        .then(() => { toast("Switched to " + pageName(b.dataset.p)); renderDevice(); })
+        .catch((err) => toast("Couldn’t switch pages. " + err.message, true));
     });
-    $("#btnRefresh").addEventListener("click", () => { drawPreview(); toast("已刷新"); });
+    $("#btnRefresh").addEventListener("click", () => { drawPreview(); toast("Preview refreshed."); });
     $("#btnSelftest").addEventListener("click", () => {
-      post("/api/v1/admin/command", { cmd: "SELFTEST" }).then(() => toast("自检已触发，看屏幕 8 秒")).catch(showError);
+      post("/api/v1/admin/command", { cmd: "SELFTEST" }).then(() => toast("Screen test started. Watch the display for 8 seconds.")).catch(showError);
     });
     $("#bindAnother").addEventListener("click", () => renderBind(me));
     $("#btnReboot").addEventListener("click", () => {
-      if (!confirm("重启设备？大约需要 5 秒，设置不会丢。")) return;
-      post("/api/v1/admin/command", { cmd: "REBOOT" }).then(() => toast("已下发重启")).catch(showError);
+      if (!confirm("Restart the device? It takes about 5 seconds and keeps your settings.")) return;
+      post("/api/v1/admin/command", { cmd: "REBOOT" }).then(() => toast("Restart requested.")).catch(showError);
     });
 
     const todos = (d.todos || []).filter((x) => !x.done).length;
     const timers = d.timers || [];
     const tm = timers.length ? timers[timers.length - 1] : null;
-    let timerTxt = "未开始";
+    let timerTxt = "Not started";
     if (tm) {
       const r = Math.max(0, tm.live_remain != null ? tm.live_remain : tm.remain_sec);
       timerTxt = String(Math.floor(r / 60)).padStart(2, "0") + ":" + String(r % 60).padStart(2, "0");
     }
     $("#todayKv").innerHTML = `
-      <div class="kv-row"><span class="k">未完成待办</span><span class="v">${todos} 项</span></div>
-      <div class="kv-row"><span class="k">倒计时</span><span class="v">${timerTxt}</span></div>
-      <div class="kv-row"><span class="k">下一项提醒</span><span class="v" id="nextReminder">${esc(nextDescription(d))}</span></div>`;
+      <div class="kv-row"><span class="k">Open to-dos</span><span class="v">${todos}</span></div>
+      <div class="kv-row"><span class="k">Timer</span><span class="v">${timerTxt}</span></div>
+      <div class="kv-row"><span class="k">Next reminder</span><span class="v" id="nextReminder">${esc(nextDescription(d))}</span></div>`;
   }
 
   function drawPreview() {
     const cv = $("#cv");
-    if (!cv || !state.dev || !state.i18n) return;
+    if (!cv || !state.dev || !state.deviceLabels) return;
     const elapsed = Math.floor((performance.now() - state.devReceivedAt) / 1000);
     const st = Object.assign({}, state.dev, { local: localParts(), server_time: state.dev.server_time + elapsed });
     st.pages = { ...st.pages, current: reportedPage(st) };
@@ -325,10 +343,10 @@
       const age = performance.now() - state.devReceivedAt;
       st.alert_playback = age < 6000 ? { ...st.alert_playback, elapsed_ms: st.alert_playback.elapsed_ms + age } : null;
     }
-    try { window.Preview.draw(cv, st, state.i18n.device); } catch (e) { /* ignore */ }
+    try { window.Preview.draw(cv, st, state.deviceLabels); } catch (e) { /* ignore */ }
   }
 
-  /* ---------------- 显示与表盘 ---------------- */
+  /* ---------------- Display & Clock Faces ---------------- */
   let layoutDraft = null;
   let layoutBase = null;
   let savingLayout = false;
@@ -350,20 +368,20 @@
         aria-label="${esc(name + " " + pageName(id))}" ${disabled || savingLayout ? "disabled" : ""}>${name}</button>`;
     $("#pageOrder").innerHTML = order.map((id, i) => `<li>
       <span class="layout-rank" aria-hidden="true">${i + 1}</span>
-      <span class="layout-name">${esc(pageName(id))}${i === 0 ? ' <span class="layout-home">首页</span>' : ""}</span>
-      <span class="layout-actions">${controls(id, "up", "上移", i === 0)}${controls(id, "down", "下移", i === order.length - 1)}${controls(id, "remove", "移除", order.length === 1)}</span>
+      <span class="layout-name">${esc(pageName(id))}${i === 0 ? ' <span class="layout-home">Home</span>' : ""}</span>
+      <span class="layout-actions">${controls(id, "up", "Move up", i === 0)}${controls(id, "down", "Move down", i === order.length - 1)}${controls(id, "remove", "Remove", order.length === 1)}</span>
     </li>`).join("");
     $("#pageCatalog").innerHTML = PAGE_GROUPS.map(([name, pages]) => `<fieldset><legend>${name}</legend>
       <div class="layout-options">${pages.map(id => `<label><input type="checkbox" data-layout-action="toggle" data-page="${id}"
         ${order.includes(id) ? "checked" : ""} ${savingLayout || (order.length === 1 && id === order[0]) ? "disabled" : ""}>
         ${esc(pageName(id))}</label>`).join("")}</div></fieldset>`).join("");
     $("#savePages").disabled = !dirty || savingLayout;
-    $("#savePages").textContent = savingLayout ? "正在保存…" : "保存展示页";
+    $("#savePages").textContent = savingLayout ? "Saving…" : "Save Display Pages";
     $("#reloadPages").hidden = !layoutDraft;
     $("#reloadPages").disabled = savingLayout;
     $("#layoutCapability").hidden = supported;
     const stale = layoutBase && saved.join() !== layoutBase.join();
-    $("#layoutStatus").textContent = layoutNotice || (stale ? "其他设备已更新展示页。放弃草稿并重载后可继续编辑。" : dirty ? "有未保存的更改" : "");
+    $("#layoutStatus").textContent = layoutNotice || (stale ? "Display pages changed in another session. Discard your draft and reload to continue." : dirty ? "Unsaved changes" : "");
     if (focused.layoutAction) {
       editor.querySelector(`[data-layout-action="${focused.layoutAction}"][data-page="${focused.page}"]:enabled`)?.focus();
     }
@@ -415,11 +433,11 @@
       state.dev.pages = { ...state.dev.pages, ...result.pages, display_order: result.pages?.display_order || order };
       state.dev.pages.current = visiblePage(state.dev);
       layoutDraft = layoutBase = null;
-      layoutNotice = "展示页已保存";
+      layoutNotice = "Display pages saved.";
       try { await loadDevice(); }
-      catch (_) { layoutNotice = "展示页已保存，等待刷新设备状态"; }
+      catch (_) { layoutNotice = "Display pages saved. Waiting for the device status to refresh."; }
     } catch (e) {
-      layoutNotice = "保存失败，草稿已保留 · " + e.message;
+      layoutNotice = "Couldn’t save. Your draft is still available. " + e.message;
     } finally {
       savingLayout = false;
       if (state.view === "display" && state.mac === mac && $("#pageLayoutEditor")) {
@@ -438,40 +456,40 @@
 
     $("#view").innerHTML = `
       <section class="card" id="pageLayoutEditor" aria-labelledby="layoutTitle">
-        <div class="card-head"><div><h2 id="layoutTitle">我的展示页</h2><p>第一页是首页，轻触小屏按顺序翻页。至少保留一页。</p></div></div>
+        <div class="card-head"><div><h2 id="layoutTitle">My Display Pages</h2><p>The first page is Home. Tap the display to cycle through pages in order. Keep at least one page.</p></div></div>
         <div class="layout-editor">
-          <div><h3 class="layout-heading" id="pageOrderTitle">展示顺序</h3>
+          <div><h3 class="layout-heading" id="pageOrderTitle">Page Order</h3>
             <ol class="layout-order" id="pageOrder" aria-labelledby="pageOrderTitle"></ol></div>
-          <div><h3 class="layout-heading">选择页面</h3><div id="pageCatalog"></div></div>
+          <div><h3 class="layout-heading">Choose Pages</h3><div id="pageCatalog"></div></div>
         </div>
-        <div class="layout-footer"><button id="savePages" type="button" class="btn btn-primary">保存展示页</button>
-          <button id="reloadPages" type="button" class="btn btn-quiet" hidden>放弃草稿并重载</button>
+        <div class="layout-footer"><button id="savePages" type="button" class="btn btn-primary">Save Display Pages</button>
+          <button id="reloadPages" type="button" class="btn btn-quiet" hidden>Discard Draft and Reload</button>
           <span id="layoutStatus" role="status" aria-live="polite"></span></div>
-        <p id="layoutCapability" class="fine">当前设备尚未报告自定义展示页能力。可以先保存，固件升级并连接后会同步到小屏。</p>
+        <p id="layoutCapability" class="fine">You can save your page order now. It will sync once the display reconnects with firmware that supports custom pages.</p>
       </section>
       <div class="card">
-        <div class="card-head"><div><h2>切换页面</h2><p>立即跳到已保存的展示页</p></div></div>
-        <div class="quick" id="pg" role="group" aria-label="切换页面"></div>
+        <div class="card-head"><div><h2>Switch Pages</h2><p>Jump to a saved display page.</p></div></div>
+        <div class="quick" id="pg" role="group" aria-label="Switch Pages"></div>
       </div>
       <div class="card" id="clockFaces">
-        <div class="card-head"><div><h2>时钟表盘</h2><p>选择时钟页的外观</p></div></div>
+        <div class="card-head"><div><h2>Clock Faces</h2><p>Choose a style for your clock page.</p></div></div>
         <div class="faces-grid" id="faces">
           ${faces.map((f) => `<button class="face-tile ${f.id === d.face ? "on" : ""}" data-f="${f.id}" aria-pressed="${f.id === d.face}">
-            <canvas aria-hidden="true" width="240" height="240"></canvas><span>${esc(f.name)}</span></button>`).join("")}
+            <canvas aria-hidden="true" width="240" height="240"></canvas><span>${esc(faceName(f.id))}</span></button>`).join("")}
         </div>
       </div>
 
       <div class="card">
         <div class="pref-row">
-          <div><div class="lbl">亮度</div><div class="sub">白天 60% 左右比较舒服</div></div>
+          <div><div class="lbl">Brightness</div><div class="sub">About 60% works well in daylight.</div></div>
           <div style="display:flex;align-items:center;gap:10px">
-            <input type="range" id="bright" aria-label="屏幕亮度" min="5" max="100" value="${s.brightness || 60}" style="width:180px">
+            <input type="range" id="bright" aria-label="Screen brightness" min="5" max="100" value="${s.brightness || 60}" style="width:180px">
             <span class="fine mono" id="brightVal" style="width:38px;text-align:right">${s.brightness || 60}%</span>
           </div>
         </div>
         <div class="pref-row">
-          <div><div class="lbl">夜间调光</div><div class="sub">22:00 后自动降到 15%，不刺眼</div></div>
-          <button class="switch" id="night" aria-label="夜间调光" role="switch" aria-checked="${s.night_mode ? "true" : "false"}"><span></span></button>
+          <div><div class="lbl">Night Dimming</div><div class="sub">Automatically dims to 15% after 10:00 PM.</div></div>
+          <button class="switch" id="night" aria-label="Night Dimming" role="switch" aria-checked="${s.night_mode ? "true" : "false"}"><span></span></button>
         </div>
       </div>`;
 
@@ -487,14 +505,14 @@
     $("#reloadPages").addEventListener("click", async () => {
       if (savingLayout) return;
       savingLayout = true;
-      layoutNotice = "正在读取最新展示页…";
+      layoutNotice = "Loading the latest display pages…";
       paintPageEditor();
       try {
         await loadDevice();
         layoutDraft = layoutBase = null;
-        layoutNotice = "已载入最新展示页";
+        layoutNotice = "Display pages reloaded.";
       } catch (e) {
-        layoutNotice = "重载失败，草稿已保留 · " + e.message;
+        layoutNotice = "Couldn’t reload. Your draft is still available. " + e.message;
       } finally {
         savingLayout = false;
         if (state.view === "display" && $("#pageLayoutEditor")) {
@@ -511,14 +529,14 @@
     });
     $("#clockFaces").hidden = !savedPages(d).includes("clock");
 
-    // 表盘缩略图
+    // Clock face thumbnails
     const base = Object.assign({}, d, { alert_playback: null, alarm: null, alert: null, local: localParts(), pages: Object.assign({}, d.pages, { current: "clock" }) });
     $$("#faces .face-tile").forEach((el) => {
       const cv = el.querySelector("canvas");
-      try { window.Preview.draw(cv, Object.assign({}, base, { face: el.dataset.f }), state.i18n.device); } catch (e) { /* ignore */ }
+      try { window.Preview.draw(cv, Object.assign({}, base, { face: el.dataset.f }), state.deviceLabels); } catch (e) { /* ignore */ }
       el.addEventListener("click", () =>
         post("/api/v1/admin/face", { face: el.dataset.f })
-          .then(() => { toast("已换表盘"); renderDisplay(); })
+          .then(() => { toast("Clock face updated."); renderDisplay(); })
           .catch(showError));
     });
 
@@ -541,8 +559,10 @@
 
   }
 
-  /* ---------------- 内容 ---------------- */
-  const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+  /* ---------------- Content ---------------- */
+  const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const minuteLabel = (minutes) => minutes + (minutes === 1 ? " minute" : " minutes");
+  const hourLabel = (hours) => hours + (hours === 1 ? " hour" : " hours");
 
   function deviceTime(utc, d) {
     const shifted = new Date((utc + (d.location?.utc_offset || 0)) * 1000);
@@ -551,39 +571,40 @@
 
   function nextDescription(d) {
     const next = d.next_reminder;
-    if (!next || !Number.isFinite(next.due)) return "暂无即将到来的提醒";
-    const kind = {alarm: "闹钟", timer: "倒计时", focus: "专注"}[next.kind] || "提醒";
+    if (!next || !Number.isFinite(next.due)) return "No upcoming reminders";
+    const kind = {alarm: "Alarm", timer: "Timer", focus: "Focus"}[next.kind] || "Reminder";
     const minutes = Math.max(0, Math.ceil((next.due - d.server_time) / 60));
     const hours = Math.floor(minutes / 60);
-    let relative = minutes ? minutes + " 分钟后" : "即将到点";
-    if (hours >= 24) relative = Math.floor(hours / 24) + " 天" + (hours % 24 ? " " + hours % 24 + " 小时" : "") + "后";
-    else if (hours) relative = hours + " 小时" + (minutes % 60 ? " " + minutes % 60 + " 分钟" : "") + "后";
+    const days = Math.floor(hours / 24);
+    let relative = minutes ? "In " + minuteLabel(minutes) : "Due now";
+    if (days) relative = "In " + days + (days === 1 ? " day" : " days") + (hours % 24 ? " " + hourLabel(hours % 24) : "");
+    else if (hours) relative = "In " + hourLabel(hours) + (minutes % 60 ? " " + minuteLabel(minutes % 60) : "");
     return kind + " · " + deviceTime(next.due, d) + " · " + relative;
   }
 
   function alarmCard(d) {
     const alarms = d.alarms || [];
     return `<section class="card">
-      <div class="card-head"><div><h2>闹钟</h2><p>按小屏当地时间响铃</p></div></div>
+      <div class="card-head"><div><h2>Alarms</h2><p>Alarms follow the display’s local time.</p></div></div>
       <div class="kv">${alarms.map((a, i) => {
         const days = WEEKDAYS.filter((_, n) => (a.days || []).includes(n));
         return `<div class="alarm-row"><div><strong class="mono">${esc(a.time)}</strong> ${esc(a.label || "")}
-          <div class="fine">${days.length === 0 || days.length === 7 ? "每天" : "周" + days.join("、")}</div></div>
-          <button type="button" class="switch" data-alarm-toggle="${i}" role="switch" aria-label="${esc(a.time)} 闹钟" aria-checked="${!!a.enabled}"><span></span></button>
-          <button type="button" class="btn btn-quiet btn-sm" data-alarm-remove="${i}">删除</button></div>`;
+          <div class="fine">${days.length === 0 || days.length === 7 ? "Daily" : days.join(", ")}</div></div>
+          <button type="button" class="switch" data-alarm-toggle="${i}" role="switch" aria-label="${esc(a.time)} Alarm" aria-checked="${!!a.enabled}"><span></span></button>
+          <button type="button" class="btn btn-quiet btn-sm" data-alarm-remove="${i}">Delete</button></div>`;
       }).join("")}</div>
       <form id="alarmForm">
         <div class="alarm-fields">
-          <label class="field"><span class="field-label">时间</span><input id="alarmTime" type="time" required></label>
-          <label class="field"><span class="field-label">提醒名称（可选）</span><input id="alarmLabel" maxlength="40" placeholder="例如 午休结束"></label>
+          <label class="field"><span class="field-label">Time</span><input id="alarmTime" type="time" required></label>
+          <label class="field"><span class="field-label">Reminder name (optional)</span><input id="alarmLabel" maxlength="40" placeholder="e.g., End of lunch break"></label>
         </div>
-        <fieldset class="day-picker"><legend class="field-label">重复日期</legend>
-          ${WEEKDAYS.map((s, i) => `<label><input type="checkbox" name="day" value="${i}" checked>周${s}</label>`).join("")}
+        <fieldset class="day-picker"><legend class="field-label">Repeat on</legend>
+          ${WEEKDAYS.map((s, i) => `<label><input type="checkbox" name="day" value="${i}" checked>${s}</label>`).join("")}
         </fieldset>
-        <button class="btn btn-primary btn-sm" type="submit">添加闹钟</button>
+        <button class="btn btn-primary btn-sm" type="submit">Add Alarm</button>
       </form>
-      ${d.device?.reminders ? `<div class="pref-row"><div><div class="lbl">在小屏隐藏提醒名称</div><div class="sub">日历页仍显示下一项提醒的类型和时间</div></div>
-        <button class="switch" id="hideLabels" role="switch" aria-label="在小屏隐藏提醒名称" aria-checked="${d.quiet?.hide_labels !== false}"><span></span></button></div>` : ""}
+      ${d.device?.reminders ? `<div class="pref-row"><div><div class="lbl">Hide reminder names on the display</div><div class="sub">The calendar page still shows the type and time of the next reminder.</div></div>
+        <button class="switch" id="hideLabels" role="switch" aria-label="Hide reminder names on the display" aria-checked="${d.quiet?.hide_labels !== false}"><span></span></button></div>` : ""}
     </section>`;
   }
 
@@ -600,7 +621,7 @@
     form.onsubmit = (e) => {
       e.preventDefault();
       const days = $$("input[name=day]:checked", form).map(el => +el.value);
-      if (!days.length) { toast("请选择至少一个重复日期", true); return; }
+      if (!days.length) { toast("Select at least one day.", true); return; }
       change(form.querySelector("button"), "alarm", {action: "add", time: $("#alarmTime").value,
         days, label: $("#alarmLabel").value.trim(), enabled: true});
     };
@@ -610,7 +631,7 @@
     });
     $$("[data-alarm-remove]").forEach(button => button.onclick = () => {
       const a = d.alarms[+button.dataset.alarmRemove];
-      if (confirm("删除 " + a.time + " 的闹钟？")) change(button, "alarm", {action: "delete", id: a.id});
+      if (confirm("Delete the " + a.time + " alarm?")) change(button, "alarm", {action: "delete", id: a.id});
     });
     const privacy = $("#hideLabels");
     if (privacy) privacy.onclick = () => change(privacy, "quiet", {hide_labels: privacy.getAttribute("aria-checked") !== "true"});
@@ -625,7 +646,7 @@
 
     $("#view").innerHTML = `
       <div class="card">
-        <div class="card-head"><div><h2>待办</h2><p>屏幕上最多显示 4 条</p></div></div>
+        <div class="card-head"><div><h2>To-dos</h2><p>The display shows up to 4 items.</p></div></div>
         <div class="kv" id="todos">
           ${todos.length ? todos.map((t, i) => `
             <div class="kv-row">
@@ -633,27 +654,27 @@
                 <input type="checkbox" data-t="${i}" ${t.done ? "checked" : ""} style="width:16px;height:16px;accent-color:#0071e3">
                 <span style="${t.done ? "text-decoration:line-through;color:#86868b" : ""}">${esc(t.text)}</span>
               </span>
-            </div>`).join("") : `<div class="empty">还没有待办</div>`}
+            </div>`).join("") : `<div class="empty">No to-dos yet</div>`}
         </div>
         <div class="inline" style="margin-top:12px">
-          <input type="text" id="newTodo" placeholder="加一件事，回车">
-          <button class="btn btn-primary" id="addTodo">添加</button>
+          <input type="text" id="newTodo" placeholder="Add a to-do and press Enter">
+          <button class="btn btn-primary" id="addTodo">Add</button>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><div><h2>倒计时</h2><p>${d.device?.reminders ? (d.device.local_reminders ? "已同步到小屏的计时可在断网时提醒。" : "当前由后台发送到点提醒。") + " 在小屏计时页按住约 1 秒再松开，可启动或暂停 25 分钟专注。" : "按设备设置在结束时提醒。"}</p></div></div>
+        <div class="card-head"><div><h2>Timer</h2><p>${d.device?.reminders ? (d.device.local_reminders ? "Timers synced to the display can alert you while it’s offline." : "The display receives timer reminders from the server.") + " On the display’s timer page, press and hold for about one second, then release to start or pause a 25-minute focus session." : "Alerts when the timer ends according to your device settings."}</p></div></div>
         <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px">
           <span class="big-time" id="tmVal">00:00</span>
-          <span class="fine">${tm && tm.running ? "进行中" : tm ? "已暂停" : "未开始"}</span>
+          <span class="fine">${tm && tm.running ? "Running" : tm ? "Paused" : "Not started"}</span>
         </div>
         <div class="quick" id="tmPreset">
-          ${[5, 15, 25, 45].map((m) => `<button class="chip" data-m="${m}">${m} 分钟</button>`).join("")}
+          ${[5, 15, 25, 45].map((m) => `<button class="chip" data-m="${m}">${minuteLabel(m)}</button>`).join("")}
         </div>
         <div class="actions-row" style="margin-top:12px">
-          <button class="btn btn-quiet btn-sm" id="tmPause">暂停</button>
-          <button class="btn btn-quiet btn-sm" id="tmResume">继续</button>
-          <button class="btn btn-quiet btn-sm" id="tmReset">重置</button>
+          <button class="btn btn-quiet btn-sm" id="tmPause">Pause</button>
+          <button class="btn btn-quiet btn-sm" id="tmResume">Resume</button>
+          <button class="btn btn-quiet btn-sm" id="tmReset">Reset</button>
         </div>
       </div>
       ${alarmCard(d)}`;
@@ -667,14 +688,14 @@
       const v = $("#newTodo").value.trim();
       if (!v) return;
       const next = todos.concat([{ id: Date.now() % 100000, text: v, done: false }]);
-      post("/api/v1/admin/todos", { todos: next }).then(() => { toast("已添加"); renderContent(); }).catch(showError);
+      post("/api/v1/admin/todos", { todos: next }).then(() => { toast("To-do added."); renderContent(); }).catch(showError);
     };
     $("#addTodo").addEventListener("click", add);
     $("#newTodo").addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
 
     $$("#tmPreset [data-m]").forEach((b) => b.addEventListener("click", () =>
-      post("/api/v1/admin/timer", { action: "start", total_sec: +b.dataset.m * 60, label: "专注" })
-        .then(() => { toast("开始 " + b.dataset.m + " 分钟"); renderContent(); }).catch(showError)));
+      post("/api/v1/admin/timer", { action: "start", total_sec: +b.dataset.m * 60, label: state.deviceLabels?.locale === "zh-CN" ? state.deviceLabels.labels?.focus || "Focus" : "Focus" })
+        .then(() => { toast(minuteLabel(+b.dataset.m) + " timer started."); renderContent(); }).catch(showError)));
     $("#tmPause").addEventListener("click", () => post("/api/v1/admin/timer", { action: "pause" }).then(renderContent).catch(showError));
     $("#tmResume").addEventListener("click", () => post("/api/v1/admin/timer", { action: "resume" }).then(renderContent).catch(showError));
     $("#tmReset").addEventListener("click", () => post("/api/v1/admin/timer", { action: "reset" }).then(renderContent).catch(showError));
@@ -685,7 +706,7 @@
     }
   }
 
-  /* ---------------- 偏好 ---------------- */
+  /* ---------------- Preferences ---------------- */
   function renderPrefs() {
     if (state.view !== "prefs") return;
     const d = state.dev || {};
@@ -697,25 +718,25 @@
     $("#view").innerHTML = `
       <div class="card">
         <div class="pref-row">
-          <div><div class="lbl">小屏语言</div><div class="sub">用于小屏的菜单和内容标签</div></div>
-          ${seg("lang", [["zh-CN", "中文"], ["en-US", "English"]], d.locale)}
+          <div><div class="lbl">Display language</div><div class="sub">Changes the menus and labels on the display.</div></div>
+          ${seg("lang", [["zh-CN", "Chinese (Simplified)"], ["en-US", "English"]], d.locale)}
         </div>
         <div class="pref-row">
-          <div><div class="lbl">时间制</div><div class="sub">12 小时制适合美国客户</div></div>
-          ${seg("time", [["24h", "24 小时"], ["12h", "12 小时"]], d.time_format || "24h")}
+          <div><div class="lbl">Time format</div><div class="sub">Choose how the display shows time.</div></div>
+          ${seg("time", [["24h", "24-hour"], ["12h", "12-hour"]], d.time_format || "24h")}
         </div>
         <div class="pref-row">
-          <div><div class="lbl">涨跌配色</div><div class="sub">绿涨红跌 / 红涨绿跌</div></div>
-          ${seg("scheme", [["us", "绿涨红跌"], ["cn", "红涨绿跌"]], s.color_scheme || "us")}
+          <div><div class="lbl">Market colors</div><div class="sub">Choose how the display colors price movements.</div></div>
+          ${seg("scheme", [["us", "Green up, red down"], ["cn", "Red up, green down"]], s.color_scheme || "us")}
         </div>
         <div class="pref-row" style="display:block">
-          <div class="lbl">时区与城市</div>
-          <div class="sub" style="margin:4px 0 8px">当前：${esc(loc.city || "—")} · ${esc(d.offset_label || "")}</div>
+          <div class="lbl">Time zone and city</div>
+          <div class="sub" style="margin:4px 0 8px">Current: ${esc(loc.city || "—")} · ${esc(d.offset_label || "")}</div>
           <div class="inline">
-            <input type="text" id="city" placeholder="输入城市，如 New York">
-            <button class="btn btn-primary" id="cityGo">应用</button>
+            <input type="text" id="city" placeholder="Enter a city, e.g., New York">
+            <button class="btn btn-primary" id="cityGo">Apply</button>
           </div>
-          <p class="fine" style="margin-top:8px">闹钟、日历和行情时间都按这个时区走。</p>
+          <p class="fine" style="margin-top:8px">Alarms, the calendar, and market times use this time zone.</p>
         </div>
       </div>`;
 
@@ -732,14 +753,13 @@
     });
   }
 
-  /* ---------------- 个人资料 ---------------- */
-  /* ---------------- 报时与提醒 ---------------- */
+  /* ---------------- Chimes & Alerts ---------------- */
   const PRESETS = [
-    ["westminster", "Westminster", "伦敦大本钟旋律，最经典"],
-    ["bigben", "Big Ben", "低音大钟，只听下数"],
-    ["school", "School bell", "课间铃，上行四音"],
-    ["digital", "Digital", "三连短促提示音，最不扰人"],
-    ["marimba", "Marimba", "木琴琶音，适合卧室"],
+    ["westminster", "Westminster", "The classic Westminster melody"],
+    ["bigben", "Big Ben", "A deep bell that strikes the hour"],
+    ["school", "School bell", "Four ascending notes, like a school bell"],
+    ["digital", "Digital", "Three short beeps"],
+    ["marimba", "Marimba", "A soft marimba arpeggio"],
   ];
 
   function updateAlertSummary() {
@@ -753,16 +773,16 @@
       const diag = state.dev.device?.diag;
       const feedback = $("#alertPlayback");
       if (feedback && preview.dataset.delivery && diag?.speech_id === preview.dataset.delivery) {
-        const messages = { dynamic_ok: "小屏已播完英文预警", dynamic_fallback: "语音下载失败，小屏已播放内置英文提醒", audio_error: "小屏播放失败", muted: "小屏已静音" };
+        const messages = { dynamic_ok: "The display finished playing the English alert.", dynamic_fallback: "The display couldn’t download speech and played its built-in English alert.", audio_error: "The display couldn’t play the alert.", muted: "The display is muted." };
         if (messages[diag.speech_result]) feedback.textContent = messages[diag.speech_result];
       }
     }
     const where = region.mode === "manual" ? [region.name, region.state].filter(Boolean).join(" · ") : [loc.city, loc.cc].filter(Boolean).join(" · ");
-    const messages = { outside: "设备城市不在 NWS 覆盖范围，可手动选择美国地区", pending: "等待查询 NWS", error: "NWS 暂时不可用，稍后自动重试", ready: alert ? "有生效预警" : "暂无生效预警" };
-    const rows = [["当前关注", where || "尚未定位"], ["状态", messages[status.state] || "等待查询 NWS"]];
-    if (status.checked) rows.push(["上次成功查询", dt(status.checked)]);
-    if (alert) rows.push([status.state === "error" ? "上次获取的预警" : "最高级别预警", alert.event + " · " + alert.severity + "（共 " + alert.count + " 条）"],
-      ["影响地区", alert.area], ["摘要", alert.headline], ["预计结束", alert.ends]);
+    const messages = { outside: "The device city is outside NWS coverage. Choose a U.S. region manually.", pending: "Waiting to check the NWS", error: "The NWS is temporarily unavailable. The next check will retry automatically.", ready: alert ? "Active alerts" : "No active alerts" };
+    const rows = [["Monitored region", where || "Location unavailable"], ["Status", messages[status.state] || "Waiting to check the NWS"]];
+    if (status.checked) rows.push(["Last successful check", dt(status.checked)]);
+    if (alert) rows.push([status.state === "error" ? "Last known alert" : "Highest priority alert", alert.event + " · " + alert.severity + " (" + alert.count + (alert.count === 1 ? " alert)" : " alerts)")],
+      ["Affected area", alert.area], ["Summary", alert.headline], ["Estimated end", alert.ends]);
     const html = rows.filter(([, v]) => v).map(([k, v]) => `<div class="kv-row"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join("");
     if (html !== el.innerHTML) el.innerHTML = html;
   }
@@ -791,19 +811,19 @@
         if (!area.options.length) {
           if (!alertStates) alertStates = (await api(url)).states;
           if (seq !== request || !form.isConnected) return;
-          area.replaceChildren(new Option("选择州或特区", ""), ...Object.entries(alertStates).map(([k,v]) => new Option(v + " · " + k, k)));
+          area.replaceChildren(new Option("Select a state or territory", ""), ...Object.entries(alertStates).map(([k,v]) => new Option(v + " · " + k, k)));
           area.value = pref.state || "";
         }
         if (byCounty && area.value) {
           const selected = county.dataset.state === area.value ? county.value : area.value === pref.state ? pref.county : "";
           county.replaceChildren();
-          note.textContent = "正在读取县目录…";
+          note.textContent = "Loading counties…";
           const { counties } = await api(url + "&state=" + encodeURIComponent(area.value));
           if (seq !== request || !form.isConnected) return;
           county.dataset.state = area.value;
-          county.replaceChildren(new Option("选择县或同级地区", ""), ...Object.entries(counties).map(([k,v]) => new Option(v + " · " + k, k)));
+          county.replaceChildren(new Option("Select a county or equivalent", ""), ...Object.entries(counties).map(([k,v]) => new Option(v + " · " + k, k)));
           county.value = selected || "";
-          note.textContent = Object.keys(counties).length ? "" : "NWS 暂无该州的县目录，可选择全州。";
+          note.textContent = Object.keys(counties).length ? "" : "The NWS has no county list for this region. You can select the entire state or territory.";
         }
         save.disabled = !area.value || (byCounty && !county.value);
       } catch (err) {
@@ -821,7 +841,7 @@
       save.disabled = true;
       try {
         await post("/api/v1/admin/alert/region", prefs);
-        if (form.isConnected) { updateAlertSummary(); toast("预警地区已保存"); }
+        if (form.isConnected) { updateAlertSummary(); toast("Alert region saved."); }
       } catch (err) { showError(err); }
       finally { if (form.isConnected) save.disabled = false; }
     };
@@ -839,18 +859,18 @@
     if (!q) return "";
     const available = !!d.device?.reminders;
     return `<section class="card quiet-card">
-      <div class="card-head"><div><h2>免打扰</h2>
-        <p>${available ? "在设备当地时间段内静音。主动试听仍可播放。" : "小屏更新到 0.4.0 并重新连接后可设置。"}</p></div></div>
+      <div class="card-head"><div><h2>Do Not Disturb</h2>
+        <p>${available ? "Mute sounds during a set period in the device’s local time. Manual previews still play." : "Update the display to 0.4.0 and reconnect it to use these settings."}</p></div></div>
       ${available ? `<form id="quietForm">
-        <label class="choice-line"><input type="checkbox" id="quietEnabled" ${q.enabled ? "checked" : ""}>每天定时静音</label>
+        <label class="choice-line"><input type="checkbox" id="quietEnabled" ${q.enabled ? "checked" : ""}>Mute on a daily schedule</label>
         <div class="alarm-fields">
-          <label class="field"><span class="field-label">开始</span><input id="quietStart" type="time" required value="${esc(q.start)}"></label>
-          <label class="field"><span class="field-label">结束</span><input id="quietEnd" type="time" required value="${esc(q.end)}"></label>
+          <label class="field"><span class="field-label">Start</span><input id="quietStart" type="time" required value="${esc(q.start)}"></label>
+          <label class="field"><span class="field-label">End</span><input id="quietEnd" type="time" required value="${esc(q.end)}"></label>
         </div>
-        <label class="choice-line"><input type="checkbox" id="quietSevere" ${q.allow_severe ? "checked" : ""}>允许严重或极端天气预警出声</label>
-        <button type="submit" class="btn btn-primary btn-sm">保存免打扰</button>
+        <label class="choice-line"><input type="checkbox" id="quietSevere" ${q.allow_severe ? "checked" : ""}>Play sounds for severe or extreme weather alerts</label>
+        <button type="submit" class="btn btn-primary btn-sm">Save Do Not Disturb</button>
       </form>
-      <div class="pref-row"><div><div class="lbl">会议静音</div><div id="meetingStatus" class="sub" role="status"></div></div>
+      <div class="pref-row"><div><div class="lbl">Meeting Mute</div><div id="meetingStatus" class="sub" role="status"></div></div>
         <button class="btn btn-quiet btn-sm" type="button" id="meetingToggle"></button></div>` : ""}
     </section>`;
   }
@@ -861,8 +881,8 @@
     const d = state.dev;
     const end = d.quiet?.meeting_until || 0;
     const active = end > d.server_time;
-    $("#meetingStatus").textContent = active ? "静音至设备当地 " + deviceTime(end, d) : "临时静音 1 小时，到时自动结束";
-    button.textContent = active ? "提前结束" : "静音 1 小时";
+    $("#meetingStatus").textContent = active ? "Muted until " + deviceTime(end, d) : "Mute the display temporarily for one hour.";
+    button.textContent = active ? "Unmute Now" : "Mute for 1 Hour";
   }
 
   function bindQuiet() {
@@ -872,11 +892,11 @@
     form.onsubmit = async e => {
       e.preventDefault();
       const enabled = $("#quietEnabled").checked, start = $("#quietStart").value, end = $("#quietEnd").value;
-      if (enabled && start === end) { toast("开始和结束时间需要不同", true); return; }
+      if (enabled && start === end) { toast("Choose different start and end times.", true); return; }
       save.disabled = true;
       try {
         await post("/api/v1/admin/quiet", {enabled, start, end, allow_severe: $("#quietSevere").checked});
-        toast("已保存免打扰设置");
+        toast("Do Not Disturb settings saved.");
       } catch (err) { showError(err); }
       finally { save.disabled = false; }
     };
@@ -902,59 +922,59 @@
     $("#view").innerHTML = `
       <div class="card">
         <div class="pref-row">
-          <label for="playMode" class="lbl">小屏播放方式</label>
-          <select id="playMode" ${speech ? "" : "disabled"} aria-label="小屏播放方式">
-            <option value="voice" ${voiceMode ? "selected" : ""}>英文语音</option>
-            <option value="tone" ${voiceMode ? "" : "selected"}>钟声与提示音</option>
+          <label for="playMode" class="lbl">Display audio mode</label>
+          <select id="playMode" ${speech ? "" : "disabled"} aria-label="Display audio mode">
+            <option value="voice" ${voiceMode ? "selected" : ""}>English speech</option>
+            <option value="tone" ${voiceMode ? "" : "selected"}>Chimes and tones</option>
           </select>
         </div>
         <div class="pref-row">
-          <div><div class="lbl">整点报时</div><div class="sub">${voiceMode ? "按设备当地时间，用英文读出当前整点" : "按设备当地时间播放所选钟声"}</div></div>
-          <button class="switch" id="chimeOn" aria-label="整点报时" role="switch" aria-checked="${ch.enabled ? "true" : "false"}"><span></span></button>
+          <div><div class="lbl">Hourly chime</div><div class="sub">${voiceMode ? "Announces the hour in English using the device’s local time." : "Plays the selected chime on the hour in the device’s local time."}</div></div>
+          <button class="switch" id="chimeOn" aria-label="Hourly chime" role="switch" aria-checked="${ch.enabled ? "true" : "false"}"><span></span></button>
         </div>
         <div class="pref-row" style="display:${voiceMode ? "none" : "block"}">
-          <div class="lbl">钟声音色</div>
-          <div class="sub" style="margin:4px 0 10px">挑一个喜欢的，点右下的「试听」立刻听到</div>
+          <div class="lbl">Chime sound</div>
+          <div class="sub" style="margin:4px 0 10px">Choose a sound or use Preview to hear it on your display.</div>
           <div class="quick" id="presets" style="flex-wrap:wrap">
             ${PRESETS.map((p) => `<button class="chip ${p[0] === (ch.preset || "westminster") ? "on" : ""}" data-p="${p[0]}" title="${esc(p[2])}">${esc(p[1])}</button>`).join("")}
           </div>
           <p class="fine" style="margin-top:8px" id="presetHint">${esc((PRESETS.find((p) => p[0] === (ch.preset || "westminster")) || PRESETS[0])[2])}</p>
         </div>
         <div class="pref-row">
-          <div><div class="lbl">音量</div><div class="sub">整点与预警试听的扬声器音量</div></div>
+          <div><div class="lbl">Volume</div><div class="sub">Speaker volume for hourly chimes and alert previews.</div></div>
           <div style="display:flex;align-items:center;gap:10px">
-            <input type="range" id="chimeVol" min="0" max="100" value="${ch.volume != null ? ch.volume : 60}" style="width:160px">
+            <input type="range" id="chimeVol" aria-label="Volume" min="0" max="100" value="${ch.volume != null ? ch.volume : 60}" style="width:160px">
             <span class="fine mono" id="chimeVolVal" style="width:38px;text-align:right">${ch.volume != null ? ch.volume : 60}%</span>
           </div>
         </div>
         <div class="pref-row" style="border:0;padding-top:2px">
-          <div><div class="sub">先听一下再决定，试听不影响开关</div></div>
-          <button class="btn btn-quiet" id="chimeTest">试听</button>
+          <div><div class="sub">Preview the sound on your display at any time.</div></div>
+          <button class="btn btn-quiet" id="chimeTest">Preview</button>
         </div>
       </div>
 
       ${quietCard(d)}
       <div class="card" style="margin-top:14px">
         <div class="card-head">
-          <div><h2>美国灾害预警</h2><p>选择这块屏幕关注的地区。预警来自美国国家气象局（NWS），设备时间和天气仍按设备城市显示。</p></div>
+          <div><h2>U.S. Weather Alerts</h2><p>Choose a region for National Weather Service (NWS) alerts. The display uses its configured city for local time and forecasts.</p></div>
         </div>
         <form id="alertForm">
-          <label class="field"><span class="field-label">预警地区</span>
-            <select id="alertMode"><option value="auto">跟随设备城市</option><option value="manual">手动选择美国地区</option></select>
+          <label class="field"><span class="field-label">Alert region</span>
+            <select id="alertMode"><option value="auto">Use the device city</option><option value="manual">Choose a U.S. region manually</option></select>
           </label>
           <div id="alertManual" hidden>
             <div class="inline" style="flex-wrap:wrap;margin:10px 0">
-              <label class="field"><span class="field-label">州或特区</span><select id="alertState" required></select></label>
-              <label class="field"><span class="field-label">接收范围</span><select id="alertScope"><option value="area">全州</option><option value="county">指定县</option></select></label>
-              <div id="countyField" hidden><label class="field"><span class="field-label">县或同级地区</span><select id="alertCounty" required></select></label></div>
+              <label class="field"><span class="field-label">State or territory</span><select id="alertState" required></select></label>
+              <label class="field"><span class="field-label">Coverage</span><select id="alertScope"><option value="area">Entire state or territory</option><option value="county">Specific county</option></select></label>
+              <div id="countyField" hidden><label class="field"><span class="field-label">County or equivalent</span><select id="alertCounty" required></select></label></div>
             </div>
             <span class="fine" id="catalogNote" role="status"></span>
-            <button type="button" class="btn btn-quiet btn-sm" id="retryCatalog" hidden>重试目录</button>
+            <button type="button" class="btn btn-quiet btn-sm" id="retryCatalog" hidden>Retry Loading Regions</button>
           </div>
           <div class="actions-row" style="margin:12px 0">
-            <button class="btn btn-primary" id="saveAlert">保存地区</button>
-            <button type="button" class="btn btn-quiet" id="refreshAlert">刷新当前预警</button>
-            <button type="button" class="btn btn-quiet" id="alertPreview" disabled>在小屏试听英文预警</button>
+            <button class="btn btn-primary" id="saveAlert">Save Region</button>
+            <button type="button" class="btn btn-quiet" id="refreshAlert">Refresh Alerts</button>
+            <button type="button" class="btn btn-quiet" id="alertPreview" disabled>Preview English Alert on Display</button>
             <span class="fine" role="status" id="alertPlayback"></span>
           </div>
         </form>
@@ -978,18 +998,18 @@
       preview.dataset.sending = "yes";
       preview.dataset.delivery = "";
       preview.disabled = true;
-      feedback.textContent = "正在准备英文语音…";
+      feedback.textContent = "Preparing English speech…";
       try {
         const result = await post("/api/v1/admin/alert/preview", {});
         preview.dataset.delivery = result.id;
-        feedback.textContent = "已发送，等待小屏播放";
+        feedback.textContent = "Preview sent. Waiting for the display to play it.";
       } catch (err) { feedback.textContent = err.message; }
       finally { preview.dataset.sending = ""; updateAlertSummary(); }
     };
     $("#chimeOn").addEventListener("click", () => {
       const on = $("#chimeOn").getAttribute("aria-checked") === "true";
       post("/api/v1/admin/chime", { enabled: !on })
-        .then(() => toast(on ? "已关闭整点报时" : "已开启整点报时"))
+        .then(() => toast(on ? "Hourly chime turned off." : "Hourly chime turned on."))
         .then(renderChime).catch(showError);
     });
     $$("#presets .chip").forEach((b) => b.addEventListener("click", () => {
@@ -999,7 +1019,7 @@
         .then(() => {
           $("#presetHint").textContent = hint;
           $$("#presets .chip").forEach((x) => x.classList.toggle("on", x === b));
-          toast("已切换并试听");
+          toast("Sound updated and preview sent.");
         }).catch(showError);
     }));
     const vol = $("#chimeVol");
@@ -1008,7 +1028,7 @@
       vol.disabled = true;
       try {
         await post("/api/v1/admin/chime", { volume: +vol.value });
-        toast("音量已更新");
+        toast("Volume updated.");
       } catch (err) {
         vol.value = (state.dev.chime || ch).volume;
         if ($("#chimeVol") === vol) $("#chimeVolVal").textContent = vol.value + "%";
@@ -1016,32 +1036,34 @@
       } finally { vol.disabled = false; }
     });
     $("#chimeTest").addEventListener("click", () =>
-      post("/api/v1/admin/chime", { test: true }).then(() => toast("已发送试听")).catch(showError));
+      post("/api/v1/admin/chime", { test: true }).then(() => toast("Preview sent to the display.")).catch(showError));
   }
 
+  /* ---------------- Profile ---------------- */
   function renderProfile() {
     if (state.view !== "profile") return;
     const a = state.me || {};
+    const statuses = { active: "Active", trial: "Trial", expired: "Expired", suspended: "Suspended" };
     $("#view").innerHTML = `
       <div class="card">
-        <div class="card-head"><div><h2>基本资料</h2><p>用于账单与售后联系</p></div></div>
+        <div class="card-head"><div><h2>Contact Details</h2><p>Used for billing and customer support.</p></div></div>
         <div class="grid grid-2">
-          <label class="field"><span class="field-label">姓名</span><input type="text" id="pName" value="${esc(a.name || "")}"></label>
-          <label class="field"><span class="field-label">公司</span><input type="text" id="pCompany" value="${esc(a.company || "")}"></label>
-          <label class="field"><span class="field-label">登录邮箱</span><input type="email" id="pEmail" readonly value="${esc(a.email || "")}"></label>
-          <label class="field"><span class="field-label">账号 ID</span><input type="text" value="#${esc(a.id || "")}" disabled></label>
+          <label class="field"><span class="field-label">Name</span><input type="text" id="pName" value="${esc(a.name || "")}"></label>
+          <label class="field"><span class="field-label">Company</span><input type="text" id="pCompany" value="${esc(a.company || "")}"></label>
+          <label class="field"><span class="field-label">Sign-in email</span><input type="email" id="pEmail" readonly value="${esc(a.email || "")}"></label>
+          <label class="field"><span class="field-label">Account ID</span><input type="text" value="#${esc(a.id || "")}" disabled></label>
         </div>
         <div class="actions-row" style="margin-top:14px">
-          <button class="btn btn-primary" id="pSave">保存资料</button>
+          <button class="btn btn-primary" id="pSave">Save Profile</button>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><div><h2>账单信息</h2><p>套餐与额度在「套餐与用量」里</p></div></div>
+        <div class="card-head"><div><h2>Billing Details</h2><p>See Plan & Usage for your limits and usage.</p></div></div>
         <div class="kv">
-          <div class="kv-row"><span class="k">当前套餐</span><span class="v">${esc(a.plan_label || a.plan || "—")}</span></div>
-          <div class="kv-row"><span class="k">账号状态</span><span class="v">${esc(a.status === "active" ? "正常" : a.status === "trial" ? "试用中" : a.status || "—")}</span></div>
-          <div class="kv-row"><span class="k">注册时间</span><span class="v">${date(a.created_at)}</span></div>
+          <div class="kv-row"><span class="k">Current plan</span><span class="v">${esc(a.plan_label || a.plan || "—")}</span></div>
+          <div class="kv-row"><span class="k">Account status</span><span class="v">${esc(statuses[a.status] || a.status || "—")}</span></div>
+          <div class="kv-row"><span class="k">Member since</span><span class="v">${date(a.created_at)}</span></div>
         </div>
       </div>`;
 
@@ -1056,49 +1078,49 @@
           },
         });
         await loadAccount();
-        toast("资料已保存");
+        toast("Profile saved.");
         renderProfile();
-      } catch (e) { toast("保存失败 · " + e.message, true); }
+      } catch (e) { toast("Couldn’t save. " + e.message, true); }
     });
   }
 
-  /* ---------------- 安全 ---------------- */
+  /* ---------------- Security ---------------- */
   function renderSecurity() {
     if (state.view !== "security") return;
     const a = state.me || {};
     const ss = a.sessions || [];
     $("#view").innerHTML = `
       <div class="card">
-        <div class="card-head"><div><h2>登录记录</h2><p>发现不认识的设备就退出它</p></div></div>
+        <div class="card-head"><div><h2>Sign-in Activity</h2><p>Sign out any device you don’t recognize.</p></div></div>
         <div class="kv">
           ${ss.length ? ss.map((s) => `
             <div class="kv-row">
               <span class="k">${esc(s.region || "—")}<br><span class="mono" style="font-size:10.5px">${esc(s.ip)}</span></span>
               <span class="v">${esc(s.ua || "")}<br>
-                <span class="fine">${ago(s.last_active)}${s.current ? " · 本次登录" : s.active ? "" : " · 已结束"}</span>
-                ${s.current || !s.active ? "" : ` · <span class="link" data-revoke="${s.id}">退出</span>`}
+                <span class="fine">${ago(s.last_active)}${s.current ? " · Current session" : s.active ? "" : " · Signed out"}</span>
+                ${s.current || !s.active ? "" : ` · <span class="link" data-revoke="${s.id}">Sign out</span>`}
               </span>
-            </div>`).join("") : `<div class="empty">暂无记录</div>`}
+            </div>`).join("") : `<div class="empty">No sign-in activity yet</div>`}
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><div><h2>修改密码</h2><p>保存后其它设备上的登录会自动失效，需要用新密码重新登录</p></div></div>
+        <div class="card-head"><div><h2>Change Password</h2><p>After you change your password, sign in again on your other devices.</p></div></div>
         <form id="pwForm" style="display:grid;gap:12px;max-width:420px">
-          <label class="field"><span class="field-label">当前密码</span>
+          <label class="field"><span class="field-label">Current password</span>
             <input type="password" id="pwCur" autocomplete="current-password" required></label>
-          <label class="field"><span class="field-label">新密码</span>
-            <input type="password" id="pwNew" autocomplete="new-password" minlength="8" placeholder="至少 8 位" required></label>
-          <label class="field"><span class="field-label">确认新密码</span>
+          <label class="field"><span class="field-label">New password</span>
+            <input type="password" id="pwNew" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required></label>
+          <label class="field"><span class="field-label">Confirm new password</span>
             <input type="password" id="pwNew2" autocomplete="new-password" minlength="8" required></label>
           <div class="actions-row" style="align-items:center">
-            <button class="btn btn-primary btn-sm" id="pwSave" type="submit">保存新密码</button>
+            <button class="btn btn-primary btn-sm" id="pwSave" type="submit">Save New Password</button>
             <span class="fine" id="pwMsg"></span>
           </div>
         </form>
         <div class="kv" style="margin-top:16px">
-          <div class="kv-row"><span class="k">登录方式</span><span class="v">邮箱 + 密码</span></div>
-          <div class="kv-row"><span class="k">两步验证</span><span class="v"><span class="badge muted">待实现</span></span></div>
+          <div class="kv-row"><span class="k">Sign-in method</span><span class="v">Email and password</span></div>
+          <div class="kv-row"><span class="k">Two-step verification</span><span class="v"><span class="badge muted">Unavailable</span></span></div>
         </div>
       </div>`;
 
@@ -1110,18 +1132,18 @@
       const n2 = $("#pwNew2").value;
       const msg = $("#pwMsg");
       const say = (t, bad) => { msg.textContent = t; msg.style.color = bad ? "#d70015" : "#1d7a3d"; };
-      if (n1.length < 8) return say("新密码至少 8 位", true);
-      if (n1 !== n2) return say("两次输入的新密码不一致", true);
-      if (n1 === cur) return say("新密码不能与当前密码相同", true);
+      if (n1.length < 8) return say("Enter at least 8 characters for the new password.", true);
+      if (n1 !== n2) return say("The new passwords don’t match.", true);
+      if (n1 === cur) return say("Choose a password different from your current one.", true);
       const btn = $("#pwSave");
       btn.disabled = true;
       try {
         await api("/api/v1/auth/password", { method: "POST", body: { current: cur, password: n1 } });
         pf.reset();
-        say("已更新，其它设备需重新登录");
-        toast("密码已更新");
+        say("Password updated. Sign in again on your other devices.");
+        toast("Password updated.");
       } catch (err) {
-        say(err.message || "更新失败", true);
+        say(err.message || "Couldn’t update your password.", true);
       } finally { btn.disabled = false; }
     });
 
@@ -1131,13 +1153,13 @@
           method: "POST", body: { account: state.accountId, session_id: +b.dataset.revoke },
         });
         await loadAccount();
-        toast("已退出该会话");
+        toast("Session signed out.");
         renderSecurity();
-      } catch (e) { toast("操作失败", true); }
+      } catch (e) { toast("The action couldn’t be completed.", true); }
     }));
   }
 
-  /* ---------------- 套餐 ---------------- */
+  /* ---------------- Plan ---------------- */
   function renderPlan() {
     if (state.view !== "plan") return;
     const a = state.me || {};
@@ -1149,73 +1171,73 @@
 
     $("#view").innerHTML = `
       <div class="plan-hero">
-        <h2>${esc(a.plan_label || a.plan || "试用")} 套餐</h2>
-        <p>每 30 天为一个周期 · 超出后屏幕进入只读模式</p>
+        <h2>${esc(a.plan_label || a.plan || "Trial")} Plan</h2>
+        <p>Your allowance resets every 30 days. The display enters read-only mode when you reach your limit.</p>
         <div class="row">
-          <span class="num">${num(used)}<small>/ ${num(quota)} 分钟</small></span>
-          <span style="font-size:12.5px;opacity:.7">已用 ${pct}%</span>
+          <span class="num">${num(used)}<small>/ ${num(quota)} minutes</small></span>
+          <span style="font-size:12.5px;opacity:.7">${pct}% used</span>
         </div>
         <div class="quota"><i style="width:${pct}%"></i></div>
       </div>
 
       <div class="card">
-        <div class="card-head"><div><h2>近 14 天用量</h2><p>屏幕点亮时长</p></div></div>
+        <div class="card-head"><div><h2>Usage Over the Past 14 Days</h2><p>Time the display was on</p></div></div>
         <div class="bars" style="height:96px">
-          ${usage.map((u) => `<div class="bar" title="${u.day} · ${u.minutes} 分钟"><i style="height:${Math.round(u.minutes / max * 100)}%"></i></div>`).join("")}
+          ${usage.map((u) => `<div class="bar" title="${esc(u.day)} · ${minuteLabel(u.minutes)}"><i style="height:${Math.round(u.minutes / max * 100)}%"></i></div>`).join("")}
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><div><h2>我的设备</h2><p>一个账号可绑定多台</p></div></div>
+        <div class="card-head"><div><h2>My Devices</h2><p>Pair multiple displays with one account.</p></div></div>
         <div class="kv">
           ${(a.devices || []).map((d) => `
             <div class="kv-row"><span class="k">${esc(d.name)}${d.placement_note ? " · "+esc(d.placement_note) : ""}<br><span class="mono" style="font-size:10.5px">${esc(d.mac)}</span></span>
-            <span class="v">${d.status === "online" ? `<span class="badge ok">在线</span>` : `<span class="badge muted">离线</span>`}<br><span class="fine">${esc(d.fw || "")}</span></span></div>`).join("")
-            || `<div class="empty">还没有绑定设备</div>`}
+            <span class="v">${d.status === "online" ? `<span class="badge ok">Online</span>` : `<span class="badge muted">Offline</span>`}<br><span class="fine">${esc(d.fw || "")}</span></span></div>`).join("")
+            || `<div class="empty">No devices paired yet</div>`}
         </div>
       </div>`;
   }
 
-  /* ---------------- 反馈 ---------------- */
+  /* ---------------- Feedback ---------------- */
   function renderFeedback() {
     if (state.view !== "feedback") return;
     const a = state.me || {};
     const list = a.feedback || [];
-    const statusMap = { open: ["待处理", "warn"], replied: ["已回复", "ok"], closed: ["已关闭", "muted"] };
-    const kindMap = { bug: ["问题", "danger"], feature: ["需求", "info"], other: ["其他", "muted"] };
+    const statusMap = { open: ["Open", "warn"], replied: ["Replied", "ok"], closed: ["Closed", "muted"] };
+    const kindMap = { bug: ["Issue", "danger"], feature: ["Feature request", "info"], other: ["Other", "muted"] };
 
     $("#view").innerHTML = `
       <div class="card">
-        <div class="card-head"><div><h2>提交反馈</h2><p>描述越具体，修得越快；可以附上设备</p></div></div>
+        <div class="card-head"><div><h2>Send Feedback</h2><p>Include what happened and select the affected device if applicable.</p></div></div>
         <div class="grid grid-2">
-          <label class="field"><span class="field-label">类型</span>
+          <label class="field"><span class="field-label">Type</span>
             <select id="fbKind">
-              <option value="bug">遇到问题</option>
-              <option value="feature">想要新功能</option>
-              <option value="other">其他</option>
+              <option value="bug">Report an issue</option>
+              <option value="feature">Request a feature</option>
+              <option value="other">Other</option>
             </select>
           </label>
-          <label class="field"><span class="field-label">关联设备</span>
+          <label class="field"><span class="field-label">Affected device</span>
             <select id="fbDev">
-              <option value="">不指定</option>
+              <option value="">None selected</option>
               ${(a.devices || []).map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("")}
             </select>
           </label>
         </div>
-        <label class="field" style="margin-top:10px"><span class="field-label">标题</span>
-          <input type="text" id="fbTitle" placeholder="一句话说明，例如：换表盘后秒针不走">
+        <label class="field" style="margin-top:10px"><span class="field-label">Subject</span>
+          <input type="text" id="fbTitle" placeholder="e.g., The second hand stopped after I changed the clock face">
         </label>
-        <label class="field" style="margin-top:10px"><span class="field-label">详细描述</span>
-          <textarea id="fbBody" placeholder="什么时候出现的、做了什么操作、是否重启过"></textarea>
+        <label class="field" style="margin-top:10px"><span class="field-label">Description</span>
+          <textarea id="fbBody" placeholder="When did it happen? What were you doing? Did you restart the display?"></textarea>
         </label>
         <div class="actions-row" style="margin-top:12px">
-          <button class="btn btn-primary" id="fbSend">提交</button>
-          <span class="fine">工作日 24 小时内回复</span>
+          <button class="btn btn-primary" id="fbSend">Submit</button>
+          <span class="fine">We reply within 24 hours on business days.</span>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><div><h2>我的反馈</h2><p>${list.length} 条记录</p></div></div>
+        <div class="card-head"><div><h2>My Tickets</h2><p>${list.length} ${list.length === 1 ? "ticket" : "tickets"}</p></div></div>
         ${list.length ? list.map((f) => `
           <div class="ticket">
             <div class="h">
@@ -1225,13 +1247,13 @@
               <span class="fine" style="margin-left:auto">${date(f.created_at)}</span>
             </div>
             <div class="body">${esc(f.body || "")}</div>
-            ${f.reply ? `<div class="rep"><b>官方回复：</b>${esc(f.reply)}<div class="fine" style="margin-top:4px">${esc(f.replied_by || "")} · ${dt(f.updated_at)}</div></div>` : ""}
-          </div>`).join("") : `<div class="empty"><b>还没有提交过反馈</b>有问题直接在上面的表单里写</div>`}
+            ${f.reply ? `<div class="rep"><b>Support reply: </b>${esc(f.reply)}<div class="fine" style="margin-top:4px">${esc(f.replied_by || "")} · ${dt(f.updated_at)}</div></div>` : ""}
+          </div>`).join("") : `<div class="empty"><b>No tickets yet</b>Use the form above to contact support.</div>`}
       </div>`;
 
     $("#fbSend").addEventListener("click", async () => {
       const title = $("#fbTitle").value.trim();
-      if (!title) { toast("先写个标题", true); return; }
+      if (!title) { toast("Enter a subject.", true); return; }
       try {
         await api("/api/v1/portal/feedback", {
           method: "POST",
@@ -1241,40 +1263,40 @@
           },
         });
         await loadAccount();
-        toast("已提交，我们会尽快回复");
+        toast("Ticket submitted. We’ll get back to you soon.");
         renderFeedback();
-      } catch (e) { toast("提交失败 · " + e.message, true); }
+      } catch (e) { toast("Couldn’t submit your ticket. " + e.message, true); }
     });
   }
 
-  /* ---------------- 帮助 ---------------- */
+  /* ---------------- Help ---------------- */
   function renderHelp() {
     if (state.view !== "help") return;
     const faqs = [
-      ["屏幕突然不亮了怎么办？", "先看设备是否通电；再在「设备概览」点一次「屏幕自检」，如果四角标记能显示，说明屏幕正常，只是亮度太低或进入了夜间调光。"],
-      ["换了 Wi-Fi 之后屏幕连不上？", "长按设备背面触摸键 3 秒，屏幕会进入配网热点（名字形如 TF-X1-xxxx），手机连上后打开 192.168.4.1 重新填写 Wi-Fi。"],
-      ["为什么行情数据不是实时的？", "数据经本地后台直连公开行情源，个股通常是实时或延迟 15 分钟内。每张卡片上方会显示报价时间，以那个时间为准。"],
-      ["表盘能自己加吗？", "目前提供 6 套内置表盘。需要自定义（品牌色、Logo）可以提交「需求」工单，我们按项目评估。"],
-      ["套餐用超了会怎样？", "屏幕进入只读模式：不再刷新行情与天气，但时钟和待办仍可用。续费后立即恢复。"],
+      ["What should I do if my display goes dark?", "Check that the display has power. In Device Overview, select Run Screen Test. If markers appear in all four corners, check the brightness and Night Dimming settings."],
+      ["How do I reconnect after changing my Wi-Fi?", "Hold the touch button on the back for 3 seconds to start setup. Connect your phone to the display’s hotspot (such as TF-X1-xxxx), then open 192.168.4.1 to enter your new Wi-Fi settings."],
+      ["Why are market quotes delayed?", "The local server uses public market data sources. Stock quotes are usually real-time or delayed by up to 15 minutes. Check the timestamp at the top of each card."],
+      ["Can I add a custom clock face?", "The display includes six built-in faces. Submit a feature request for a custom face with your brand colors or logo, and we’ll review it."],
+      ["What happens when I reach my plan limit?", "The display enters read-only mode. The clock and to-dos still work, and market and weather updates resume when you renew."],
     ];
     $("#view").innerHTML = `
       <div class="card">
-        <div class="card-head"><div><h2>常见问题</h2><p>还没解决就提工单，附上设备名更快</p></div></div>
+        <div class="card-head"><div><h2>Frequently Asked Questions</h2><p>If you need more help, open a ticket and include the device name.</p></div></div>
         ${faqs.map(([q, a]) => `<details class="faq-item"><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("")}
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>联系我们</h2><p>工作日 9:00–18:00（美东）</p></div></div>
+        <div class="card-head"><div><h2>Contact Us</h2><p>Weekdays, 9:00 AM–6:00 PM ET</p></div></div>
         <div class="kv">
-          <div class="kv-row"><span class="k">支持邮箱</span><span class="v mono">support@tfx1.dev</span></div>
-          <div class="kv-row"><span class="k">平均响应</span><span class="v">4 小时</span></div>
+          <div class="kv-row"><span class="k">Support email</span><span class="v mono">support@tfx1.dev</span></div>
+          <div class="kv-row"><span class="k">Average response time</span><span class="v">4 hours</span></div>
         </div>
         <div class="actions-row" style="margin-top:12px">
-          <button class="btn btn-quiet btn-sm" onclick="location.hash='#feedback'">去提交工单</button>
+          <button class="btn btn-quiet btn-sm" onclick="location.hash='#feedback'">Open a Ticket</button>
         </div>
       </div>`;
   }
 
-  /* ---------------- 路由 ---------------- */
+  /* ---------------- Navigation ---------------- */
   const RENDER = {
     device: renderDevice, display: renderDisplay, content: renderContent,
     prefs: renderPrefs, chime: renderChime, profile: renderProfile, security: renderSecurity,
@@ -1283,8 +1305,8 @@
 
   let routeVersion = 0;
   function showLoadFailure(error, retry) {
-    $("#view").innerHTML = `<div class="card"><div class="empty"><b>暂时无法加载</b>${esc(error.message)}
-      <p><button type="button" class="btn btn-quiet" id="retryLoad">重新加载</button></p></div></div>`;
+    $("#view").innerHTML = `<div class="card"><div class="empty"><b>Temporarily unavailable</b>${esc(error.message)}
+      <p><button type="button" class="btn btn-quiet" id="retryLoad">Retry</button></p></div></div>`;
     $("#retryLoad").addEventListener("click", retry, { once: true });
   }
 
@@ -1306,7 +1328,7 @@
       if (version !== routeVersion) return;
       if (!state.mac && ["device", "display", "content", "prefs", "chime"].includes(state.view)) {
         if (state.me.devices?.length) {
-          $("#view").innerHTML = '<div class="card"><div class="empty"><b>当前设备不在账号列表中</b>请在上方选择要查看的设备。</div></div>';
+          $("#view").innerHTML = '<div class="card"><div class="empty"><b>This device isn’t on your account</b>Select a device above to view it.</div></div>';
         } else {
           renderBind(state.me);
         }
@@ -1323,7 +1345,15 @@
     let who;
     try { who = await api("/api/v1/auth/me"); }
     catch (e) { showLoadFailure(e, boot); return; }
-    if (!who.authed && !who.demo) { location.href = "/portal/login.html"; return; }
+    const qs = new URLSearchParams(location.search);
+    if (!who.authed && !who.demo) {
+      const login = new URL("/portal/login.html", location.origin);
+      const mac = qs.get("mac");
+      if (mac) login.searchParams.set("mac", mac);
+      login.hash = location.hash;
+      location.href = login.toString();
+      return;
+    }
     $("#who").hidden = !who.demo;
     if (who.authed && who.account) {
       $("#logout").hidden = false;
@@ -1338,7 +1368,6 @@
       });
     }
 
-    const qs = new URLSearchParams(location.search);
     state.accountId = parseInt(qs.get("account") || localStorage.getItem("portal.account") || "2", 10);
     const menu = $("#mobileMenu");
     function toggleMenu(open) {
@@ -1368,7 +1397,7 @@
         `<option value="${a.id}" ${a.id === state.accountId ? "selected" : ""}>${esc(a.name)} · ${esc(a.company || a.email)}</option>`).join("");
       sel.addEventListener("change", () => {
         localStorage.setItem("portal.account", sel.value);
-        location.href = "/portal/?account=" + sel.value + location.hash;
+        location.href = "/?account=" + encodeURIComponent(sel.value) + location.hash;
       });
     } catch (e) { /* ignore */ }
 
@@ -1379,7 +1408,7 @@
     });
     await route();
 
-    // 秒针走动：设备页/表盘缩略图每秒重画
+    // Update the preview every second so the second hand keeps moving.
     let lastPreviewAt = 0;
     setInterval(() => {
       if (state.view !== "device" || document.hidden) return;
