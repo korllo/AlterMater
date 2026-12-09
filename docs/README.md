@@ -2,6 +2,8 @@
 
 | 文档 | 内容 | 什么时候看 |
 |---|---|---|
+| [用户手册 · 中文](user-guide-zh.md) | 开箱、配网、绑定、功能、OTA 与 DIY | 首次安装和日常使用 |
+| [User Guide · English](user-guide-en.md) | Setup, pairing, daily controls, OTA, and DIY | First-time setup and everyday use |
 | `architecture-v4.md` | 三端边界、菜单树、权限、数据模型、必备模块清单 | 动架构/加功能前 |
 | `console.md` | 单端控制台的布局与交互规范（v3 时期，仍适用于 dev） | 改 UI 细节 |
 | `protocol-v2.md` | 设备 ↔ 后台协议：同步、行情、表盘、位置 | 改固件或接口 |
@@ -21,10 +23,9 @@ backend/
   api_portal.py    买家接口 /api/v1/portal/*
   core/            设备运行时：store / i18n / geo / weather / market
   web/
-    index.html     系统门户
+    portal/        买家后台，网站根路径使用 portal/index.html
     assets/        共享设计系统（ui.css）、common.js、preview.js
     admin/         商家后台
-    portal/        买家后台
     dev/           本地开发控制台（固件调试）
 ```
 
