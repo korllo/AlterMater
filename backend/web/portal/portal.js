@@ -6,6 +6,7 @@
     device: ["Device Overview", "See what’s on your display right now."],
     display: ["Display & Clock Faces", "Choose which pages appear, set the clock face, and adjust brightness."],
     content: ["Content", "Manage to-dos, alarms, and timers."],
+    markets: ["Markets", "Track prices and choose what your display shows."],
     prefs: ["Preferences", "Set the display language, time format, time zone, and market colors."],
     chime: ["Chimes & Alerts", "Customize hourly chimes and view U.S. weather alerts."],
     profile: ["Profile", "Manage your contact and billing details."],
@@ -1292,8 +1293,20 @@
   }
 
   /* ---------------- Navigation ---------------- */
+  let closeMarkets;
+  function renderMarkets() {
+    const version = routeVersion;
+    const mac = state.mac;
+    closeMarkets = window.PortalMarkets.mount($("#view"), {
+      mac,
+      scheme: state.dev?.settings?.color_scheme,
+      active: () => version === routeVersion && state.mac === mac && location.hash === "#markets",
+    });
+  }
+
+  const DEVICE_VIEWS = ["device", "display", "content", "markets", "prefs", "chime"];
   const RENDER = {
-    device: renderDevice, display: renderDisplay, content: renderContent,
+    device: renderDevice, display: renderDisplay, content: renderContent, markets: renderMarkets,
     prefs: renderPrefs, chime: renderChime, profile: renderProfile, security: renderSecurity,
     plan: renderPlan, feedback: renderFeedback, help: renderHelp,
   };
@@ -1307,6 +1320,8 @@
 
   async function route() {
     const version = ++routeVersion;
+    closeMarkets?.();
+    closeMarkets = null;
     const v = (location.hash || "#device").slice(1);
     state.view = TITLES[v] ? v : "device";
     $$(".nav-item").forEach((b) => {
@@ -1316,12 +1331,15 @@
     });
     $("#title").textContent = TITLES[state.view][0];
     $("#subtitle").textContent = TITLES[state.view][1];
+    if (state.view === "markets" || $("#marketsPanel")) {
+      $("#view").innerHTML = '<div class="card"><p class="empty" role="status">Loading…</p></div>';
+    }
     try {
-      await loadAccount();
+      await loadAccount(version);
       if (version !== routeVersion) return;
-      if (["device", "display", "content", "prefs", "chime"].includes(state.view)) await loadDevice();
+      if (DEVICE_VIEWS.includes(state.view)) await loadDevice();
       if (version !== routeVersion) return;
-      if (!state.mac && ["device", "display", "content", "prefs", "chime"].includes(state.view)) {
+      if (!state.mac && DEVICE_VIEWS.includes(state.view)) {
         if (state.me.devices?.length) {
           $("#view").innerHTML = '<div class="card"><div class="empty"><b>This device isn’t on your account</b>Select a device above to view it.</div></div>';
         } else {

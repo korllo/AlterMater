@@ -311,62 +311,144 @@ inline void pageTimer() {
   label(gesture,120,205,217,MC_DATUM,ink);
 }
 
-inline String marketSession(const MarketSym &m,int width) {
-  String exchange=m.exch.indexOf("Nasdaq")>=0 ? "NASDAQ" : m.exch.indexOf("NYSE")>=0 ? "NYSE" :
-                  m.exch.indexOf("ARCA")>=0 ? "ARCA" : m.exch.indexOf("BATS")>=0 ? "CBOE" : "";
-  const char *session=m.stale ? words("Stale","旧报价") : m.state=="24H" ? "24H" :
-    m.state=="REGULAR" ? words("Live","交易中") : m.state=="PRE" ? words("Pre","盘前") :
-    m.state=="POST" ? words("After","盘后") : m.state=="CLOSED" ? words("Closed","休市") : "-";
-  String full=String(session)+" "+exchange;
-  return exchange.length() && spacedWidth(full)<=width ? full : String(session);
+using MarketChart=AppState::MarketChart;
+
+inline bool marketOffline() {return !app.online || app.marketFetchFailed;}
+inline bool marketHasPrice(const MarketSym &m) {return isfinite(m.price) && m.price>0;}
+
+inline const char *marketQuality(const MarketSym &m,bool compact) {
+  if(marketOffline()) return words("Offline","离线");
+  if(!marketHasPrice(m)) return words("No quote",compact ? "无报价" : "暂无报价");
+  if(m.stale) return words("Stale","旧报价");
+  if(m.quality=="realtime") return words(compact ? "Live" : "Real-time","实时");
+  if(m.quality=="delayed") return words("Delayed","延迟");
+  if(m.quality=="eod") return words(compact ? "EOD" : "End of day","日终");
+  return words("Unknown","未知");
 }
-inline void sparkline(const MarketSym &m,int x,int y,int w,int h,Color color) {
-  if(m.n<2) {
-    label(LL("market_warming",words("Sampling","采样中")),x+w/2,y+h/2,w,MC_DATUM,muted,panel);
+
+inline const char *marketSession(const MarketSym &m,bool compact) {
+  if(m.state=="OVERNIGHT") return words(compact ? "Night" : "Overnight","夜盘");
+  if(m.state=="PRE") return words(compact ? "Pre" : "Pre-market","盘前");
+  if(m.state=="POST") return words(compact ? "Post" : "After hours","盘后");
+  if(m.state=="REGULAR") return words("Open","开盘");
+  if(m.state=="CLOSED") return words("Closed","休市");
+  if(m.state=="24H") return "24H";
+  return words(compact ? "?" : "Unknown","未知");
+}
+
+inline void marketStatus(const MarketSym &m,int y,bool compact) {
+  String status=String(marketQuality(m,compact))+" "+marketSession(m,compact);
+  Color color=marketOffline() || m.stale ? amber : muted;
+  if(compact && app.localeEn) {
+    for(unsigned i=0;i<status.length();++i)
+      spr.drawChar(22+i*6,y-4,status[i],ClockCanvas::rgb(color),ClockCanvas::rgb(panel),1);
+  } else label(status,22,y,compact ? 90 : 195,ML_DATUM,color,panel);
+}
+
+inline Color marketMove(float change) {
+  return change==0 ? muted : ((change>0)==app.usColors ? mint : rose);
+}
+
+inline bool marketChartReady(const MarketSym &m,bool primary) {
+  return app.marketChart==MarketChart::Candles ? primary && app.marketCandleCount>0 : m.n>=2;
+}
+
+inline void marketChart(const MarketSym &m,int x,int y,int w,int h,Color color) {
+  bool candles=app.marketChart==MarketChart::Candles;
+  int n=candles ? app.marketCandleCount : m.n;
+  float lo=candles ? app.marketCandles[0].low : m.series[0];
+  float hi=candles ? app.marketCandles[0].high : m.series[0];
+  for(int i=1;i<n;++i) {
+    lo=min(lo,candles ? app.marketCandles[i].low : m.series[i]);
+    hi=max(hi,candles ? app.marketCandles[i].high : m.series[i]);
+  }
+  auto cy=[&](float v) {
+    return hi==lo ? y+h/2 : y+h-1-int((double(v)-lo)/(double(hi)-lo)*(h-1));
+  };
+  if(candles) {
+    int bodyWidth=max(1,min(11,w/n-2));
+    for(int i=0;i<n;++i) {
+      const MarketCandle &bar=app.marketCandles[i];
+      int cx=x+(2*i+1)*w/(2*n);
+      int top=cy(bar.high), bottom=cy(bar.low);
+      int open=cy(bar.open), close=cy(bar.close);
+      uint16_t c=ClockCanvas::rgb(m.stale || marketOffline() ? muted : marketMove(bar.close-bar.open));
+      spr.drawFastVLine(cx,top,bottom-top+1,c);
+      spr.fillRect(cx-bodyWidth/2,min(open,close),bodyWidth,max(1,abs(open-close)+1),c);
+    }
     return;
   }
-  float lo=m.series[0],hi=lo;
-  for(int i=1;i<m.n;++i) {lo=min(lo,m.series[i]);hi=max(hi,m.series[i]);}
-  if(m.prev>0) {lo=min(lo,m.prev);hi=max(hi,m.prev);}
-  auto cy=[&](float v){return hi==lo?y+h/2:y+h-1-int((v-lo)/(hi-lo)*(h-1));};
-  if(m.prev>0) for(int xx=x;xx<x+w;xx+=6) spr.drawFastHLine(xx,cy(m.prev),2,ClockCanvas::rgb(edge));
-  int px=x,py=cy(m.series[0]);
-  for(int i=1;i<m.n;++i) {
-    int nx=x+i*(w-1)/(m.n-1),ny=cy(m.series[i]);
-    line(px,py,nx,ny,1.4f,color);px=nx;py=ny;
+  if(app.marketChart==MarketChart::Area) {
+    uint16_t fill=spr.alphaBlend(64,ClockCanvas::rgb(color),ClockCanvas::rgb(panel));
+    for(int xx=0;xx<w;++xx) {
+      int position=xx*(n-1), i=position/(w-1);
+      int top=cy(m.series[i]);
+      if(i+1<n) top+=(cy(m.series[i+1])-top)*(position%(w-1))/(w-1);
+      spr.drawFastVLine(x+xx,top,y+h-top,fill);
+    }
   }
-  dot(px,py,2,color);
+  int px=x, py=cy(m.series[0]);
+  for(int i=1;i<n;++i) {
+    int nx=x+i*(w-1)/(n-1), ny=cy(m.series[i]);
+    if(nx!=px || ny!=py) line(px,py,nx,ny,1.4f,color);
+    px=nx; py=ny;
+  }
+  dot(px,py,1.5f,color);
 }
+
+inline void marketQuote(const MarketSym &m,int y,bool detail) {
+  bool hasPrice=marketHasPrice(m);
+  bool hasChange=hasPrice && isfinite(m.pct);
+  char price[24]="--",change[24]="--";
+  if(hasPrice) snprintf(price,sizeof price,m.price>=1 ? "%.2f" : "%.4f",m.price);
+  if(hasChange) snprintf(change,sizeof change,"%+.2f%%",m.pct);
+  Color color=hasChange && !m.stale && !marketOffline() ? marketMove(m.pct) : muted;
+  label(price,detail ? 22 : 217,y,detail ? 104 : 98,detail ? ML_DATUM : MR_DATUM,
+        hasPrice ? ink : muted,panel);
+  label(change,217,detail ? y : y+23,detail ? 84 : 66,MR_DATUM,color,panel);
+}
+
+inline void marketDetail(const MarketSym &m) {
+  card(12,41,216,173,12,panel);
+  label(m.ticker.length()?m.ticker:m.id,22,56,98,ML_DATUM,ink,panel);
+  label(app.marketChart==MarketChart::Candles ? words("Candles","K线") :
+        app.marketChart==MarketChart::Area ? words("Area","面积图") : words("Line","折线"),
+        217,56,90,MR_DATUM,blue,panel);
+  marketQuote(m,81,true);
+  marketStatus(m,104,false);
+  constexpr int x=22,y=119,w=196,h=82;
+  if(marketChartReady(m,true)) {
+    for(int i=0;i<3;++i) rule(x,y+i*(h-1)/2,w);
+    marketChart(m,x,y,w,h,m.stale || marketOffline() ? muted : blue);
+  } else {
+    label(app.marketChart==MarketChart::Candles ? words("No candle data","暂无K线") :
+          words("No chart data","暂无图表"),120,159,195,MC_DATUM,muted,panel);
+  }
+}
+
 inline void pageMarket() {
   header(words("Markets","行情"),app.marketRange,blue);
   if(!app.marketCount) {
     card(12,41,216,151,15,panel);
     line(91,105,104,91,3,blue);line(104,91,115,100,3,blue);
     line(115,100,138,77,3,blue);dot(138,77,3,blue);
-    label(LL("market_empty",words("No market data","暂无行情")),120,146,187,MC_DATUM,ink,panel);
+    label(marketOffline() ? words("Quotes unavailable","行情不可用") :
+          app.marketRev<0 ? words("Loading quotes","正在加载行情") :
+          words("No market data","暂无行情"),120,146,187,MC_DATUM,ink,panel);
     return;
   }
-  int count=min(app.marketCount,3);
-  int h=count==3?55:count==2?83:168;
-  for(int i=0;i<count;++i) {
+  if(app.marketDetail) {marketDetail(app.market[0]); return;}
+  for(int i=0;i<app.marketCount;++i) {
     const auto &m=app.market[i];
-    int y=41+i*(h+5);
-    card(12,y,216,h,9,panel);
-    Color col=m.stale || m.pct==0 ? muted : ((m.pct>0)==app.usColors ? mint : rose);
-    char price[22],change[22];
-    snprintf(price,sizeof price,m.price>=1?"%.2f":"%.4f",m.price);
-    snprintf(change,sizeof change,"%+.2f%%",m.pct);
-    label(m.ticker.length()?m.ticker:m.id,22,y+13,90,ML_DATUM,ink,panel);
-    label(price,217,y+13,98,MR_DATUM,ink,panel);
-    if(count==3) {
-      label(marketSession(m,77),22,y+36,77,ML_DATUM,muted,panel);
-      if(m.n>=2) sparkline(m,102,y+29,45,15,col);
-      label(change,217,y+36,66,MR_DATUM,col,panel);
-    } else {
-      label(marketSession(m,116),22,y+34,116,ML_DATUM,muted,panel);
-      label(change,217,y+34,77,MR_DATUM,col,panel);
-      sparkline(m,23,y+46,193,h-49,col);
-    }
+    int y=41+i*60;
+    card(12,y,216,55,9,panel);
+    label(m.ticker.length()?m.ticker:m.id,22,y+13,91,ML_DATUM,ink,panel);
+    marketQuote(m,y+13,false);
+    marketStatus(m,y+36,true);
+    if(marketChartReady(m,i==0))
+      marketChart(m,114,y+29,32,15,m.stale || marketOffline() ? muted : blue);
+    else if(i==0)
+      label("--",130,y+36,32,MC_DATUM,muted,panel);
   }
 }
 } // namespace desktop_pages

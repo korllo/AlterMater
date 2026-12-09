@@ -13,7 +13,7 @@ import uuid
 import math
 from pathlib import Path
 from contextvars import ContextVar
-from . import firmware_update, page_layout, reminders
+from . import firmware_update, market, market_view, page_layout, reminders
 import tempfile
 import threading
 import time
@@ -87,6 +87,7 @@ DEFAULT_STATE = {
         {"id": "BTC-USD", "name": "Bitcoin", "kind": "cryptocurrency"},
     ],
     "market_range": "1D",
+    "market_settings": dict(market_view.DEFAULT),
     "market_rev": 0,
     "market": {"symbols": [], "updated": 0, "range": "1D"},
     "alarm_active": None,
@@ -452,20 +453,42 @@ def _thin(arr, limit):
     return out
 
 
-def market_payload(rev=None):
+def market_preferences():
+    state = current()
+    settings = state["market_settings"]
+    watchlist = market.normalize_watchlist(state["market_symbols"])
+    quotes = market_view.snapshot(state, watchlist)
+    return {"ok": True, "settings": settings, "watchlist": watchlist,
+            "range": state["market_range"], "market": quotes,
+            "clock_active": market_view.clock_active(settings, watchlist, quotes, now_ts())}
+
+
+def market_payload(rev=None, *, v2=False):
     """行情单独下发：只在设备停在行情页时拉，不拖慢页面切换。"""
     mrev = current().get("market_rev", 0)
+    prefs = market_preferences()
+    settings = prefs["settings"]
+    display = ({"chart": settings["chart"], "layout": settings["layout"],
+                "clock_active": prefs["clock_active"]} if v2 else {})
     if rev is not None and str(rev) == str(mrev):
-        return {"rev": mrev, "changed": False}
+        return {"rev": mrev, "changed": False, **display}
 
-    mk = current().get("market") or {}
+    mk = prefs["market"]
     syms = []
     for x in mk.get("symbols", []):
+        if x.get("price") is None and not v2:
+            continue
         d = {k: x.get(k) for k in MK_KEYS if k in x}
         d["series"] = _thin(x.get("series") or [], 60)
+        if v2:
+            d["quality"] = x.get("quality") or "unknown"
+            if settings["chart"] == "candles" and not syms:
+                d["candles"] = market_view.screen_candles(x.get("candles"))
         syms.append(d)
-    return {"rev": mrev, "changed": True, "range": current().get("market_range", "1D"),
-            "updated": mk.get("updated", 0), "symbols": syms}
+        if v2 and (settings["layout"] == "detail" or len(syms) >= 3):
+            break
+    return {"rev": mrev, "changed": True, "range": prefs["range"],
+            "updated": mk.get("updated", 0), "symbols": syms, **display}
 
 
 def bump_market():

@@ -404,6 +404,7 @@ void loop() {
     shownPercent=-1;
     static unsigned long lastClock = 0, selfTestAt = 0;
     static int lastTimer = -1;
+    static bool lastMarketClock = false;
     if (app.wantSelfTest) {
       app.wantSelfTest = false;
       selfTestAt = millis();
@@ -413,11 +414,14 @@ void loop() {
     if (selfTestAt && millis() - selfTestAt >= 8000) { selfTestAt = 0; g_needRender = true; }
     int remaining = local_reminders::focus.saved.phase==reminders::Phase::Running ? local_reminders::focus.left(millis()) : currentTimer();
     bool alertFrame = !app.alarmActive && weather_playback::due(millis());
-    if (!selfTestAt && (g_needRender || alertFrame || ((app.page == "clock" || app.page == "calendar") && millis() - lastClock >= 1000) ||
+    bool marketClock = app.showMarketClock();
+    if (!selfTestAt && (g_needRender || alertFrame || marketClock != lastMarketClock ||
+                        ((app.page == "clock" || app.page == "calendar" || marketClock) && millis() - lastClock >= 1000) ||
                         (app.page == "timer" && lastTimer != remaining))) {
       g_needRender = false;
       lastTimer = remaining;
       lastClock = millis();
+      lastMarketClock = marketClock;
       render();
     }
 

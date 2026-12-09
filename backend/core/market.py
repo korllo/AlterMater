@@ -1,34 +1,23 @@
 # -*- coding: utf-8 -*-
-"""行情数据层（面向美股市场）
+"""行情、历史 K 线及交易状态，保留数据源提供的时间和质量。"""
 
-一手数据源（均免 key、经本机代理直连）：
-  - Yahoo Finance v8 chart  → 美股 / ETF / 指数 / 加密 / 外汇，含 OHLCV、交易所时区、报价时间
-  - Coinbase Exchange       → 加密兜底（官方公共行情）
-  - Kraken                  → 加密第二兜底
-
-设计要点：
-  1. 所有请求强制走代理（默认系统代理 127.0.0.1:7897），失败自动轮换直连
-  2. 报价带 regularMarketTime，UI 可以如实标注数据时点，不假装实时
-  3. 序列按区间取（1D/5D/1M/1Y），下采样到 ≤90 点，控制下发体积
-  4. 抓取失败时用上一次成功的快照兜底，并标 stale
-"""
-
-import calendar
 import concurrent.futures
 import datetime as _dt
 import gzip
 import io
 import json
 import os
-import socket
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+
+from . import market_providers as providers
 
 YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/"
 YAHOO_SEARCH = "https://query2.finance.yahoo.com/v1/finance/search"
 COINBASE = "https://api.exchange.coinbase.com/products/%s/candles"
-KRAKEN = "https://api.kraken.com/0/public/OHLC?pair=%s&interval=%d"
+COINBASE_TICKER = "https://api.exchange.coinbase.com/products/%s/ticker"
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
 
@@ -36,6 +25,7 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 RANGES = {
     "1D": ("1d", "5m", 78),
     "5D": ("5d", "30m", 65),
+    "30D": (None, "1d", 30),
     "1M": ("1mo", "1d", 22),
     "6M": ("6mo", "1d", 126),
     "1Y": ("1y", "1wk", 52),
@@ -43,7 +33,6 @@ RANGES = {
 
 # 代理候选：环境变量优先，其次系统代理（Clash Verge 默认 7897），最后直连
 _PROXY = None
-_PROXY_TRIED = []
 
 
 def _proxy_candidates():
@@ -89,7 +78,7 @@ def _opener(proxy):
     return urllib.request.build_opener(h)
 
 
-def _get(url, timeout=10):
+def _get(url, timeout=10, headers=None):
     """带代理轮换的 GET。成功后把可用代理固化下来。"""
     global _PROXY
     order = _proxy_candidates()
@@ -105,28 +94,26 @@ def _get(url, timeout=10):
                 "Accept": "application/json,text/plain,*/*",
                 "Accept-Language": "en-US,en;q=0.9",
             })
+            for name, value in (headers or {}).items():
+                req.add_unredirected_header(name, value)
             with _opener(p).open(req, timeout=timeout) as r:
                 raw = r.read()
                 if r.headers.get("Content-Encoding") == "gzip":
                     raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read()
-            if _PROXY != p:
-                print("[market] 代理切换 ->", p or "直连")
-                _PROXY = p
+            _PROXY = p
             return raw.decode("utf-8", "ignore")
-        except Exception as e:                      # noqa: BLE001
-            last = e
-            continue
-    raise RuntimeError("all routes failed: %s" % last)
+        except urllib.error.HTTPError as exc:
+            last = "HTTP %d" % exc.code
+            exc.close()
+            # Do not retry upstream authentication, entitlement and rate-limit responses on other routes.
+            if 400 <= exc.code < 500 and exc.code != 407:
+                break
+        except (OSError, ValueError) as exc:
+            last = type(exc).__name__
+    raise RuntimeError("market request failed: %s" % last)
 
 
 # ---------------------------------------------------------------- 抓取
-
-def _float(v):
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
-
 
 def _downsample(arr, limit=90):
     if len(arr) <= limit:
@@ -141,11 +128,14 @@ _SUFFIX = (" Corporation", " Incorporated", " Company", " Limited", " Inc.", " I
 
 def _ticker(symbol):
     s = ALIAS.get(symbol, symbol)
+    pair, kind = providers.pair(symbol)
+    if kind in ("currency", "commodity"):
+        return pair
     return s.replace("-USD", "").replace("=X", "").lstrip("^")
 
 
 def _clean_name(name, symbol):
-    n = (name or "").strip()
+    n = name.strip() if isinstance(name, str) else ""
     for suf in _SUFFIX:
         if n.endswith(suf):
             n = n[: -len(suf)].strip()
@@ -155,109 +145,123 @@ def _clean_name(name, symbol):
     return n or _ticker(symbol)
 
 
-def _market_state(meta):
-    """按交易所时区与交易时段推导：PRE / REGULAR / POST / CLOSED，加密为 24H。"""
-    if (meta.get("instrumentType") or "").upper() == "CRYPTOCURRENCY":
+def _pack(symbol, rng, now, quote):
+    quote = dict(quote)
+    price = quote.get("price")
+    prev = quote.get("prev")
+    change = price - prev if price is not None and prev is not None else None
+    candles = _downsample(quote.pop("candles", []))
+    ticker = _ticker(symbol)
+    tz = quote.get("tz") or ""
+    base = {"id": symbol, "ticker": ticker, "kind": "equity", "name": ticker,
+            "currency": "USD", "exchange": "", "tz": "", "tz_offset": providers.tz_offset(tz, now),
+            "high": None, "low": None, "volume": None,
+            "price": None, "prev": None, "quote_ts": None, "state": "UNKNOWN",
+            "state_verified": False, "quality": "unknown", "source": "", "stale": False}
+    base.update(quote, range=rng, candles=candles, series=[bar[4] for bar in candles], updated=now)
+    base["name"] = _clean_name(base["name"], symbol)
+    base["chg"] = change
+    base["pct"] = round(change / prev * 100, 3) if change is not None else None
+    return base
+
+
+def _yahoo_state(meta, kind, now):
+    if kind == "cryptocurrency":
         return "24H"
-    off = meta.get("gmtoffset")
-    if off is None:
-        off = -18000
-    now_et = _dt.datetime.utcfromtimestamp(time.time() + off)
-    if now_et.weekday() >= 5:
-        return "CLOSED"
-    mins = now_et.hour * 60 + now_et.minute
-    if 4 * 60 <= mins < 9 * 60 + 30:
-        return "PRE"
-    if 9 * 60 + 30 <= mins < 16 * 60:
-        return "REGULAR"
-    if 16 * 60 <= mins < 20 * 60:
-        return "POST"
-    return "CLOSED"
+    state = meta.get("marketState")
+    if state in ("REGULAR", "PRE", "POST", "CLOSED"):
+        return state
+    periods = meta.get("currentTradingPeriod") or {}
+    for key, label in (("pre", "PRE"), ("regular", "REGULAR"), ("post", "POST")):
+        period = periods.get(key) or {}
+        begin = providers.positive(period.get("start"))
+        end = providers.positive(period.get("end"))
+        if begin is not None and end is not None and begin <= now < end:
+            return label
+    return "UNKNOWN"
 
 
 def _yahoo(symbol, rng="1D"):
-    yrange, interval, _ = RANGES.get(rng, RANGES["1D"])
-    q = urllib.parse.urlencode({"range": yrange, "interval": interval,
-                                "includePrePost": "false"})
-    url = YAHOO + urllib.parse.quote(symbol) + "?" + q
+    now = int(time.time())
+    yrange, interval, _ = RANGES[rng]
+    intraday = interval in ("5m", "30m")
+    params = {"interval": interval, "includePrePost": str(intraday).lower()}
+    start = providers.range_start(rng, now) if rng == "30D" else None
+    if start is None:
+        params["range"] = yrange
+    else:
+        params.update(period1=start, period2=now)
+    url = YAHOO + urllib.parse.quote(providers.yahoo_symbol(symbol), safe="") + "?" + urllib.parse.urlencode(params)
     d = json.loads(_get(url))
     res = (d.get("chart") or {}).get("result") or []
     if not res:
-        err = ((d.get("chart") or {}).get("error") or {}).get("description")
-        raise RuntimeError(err or "no result")
+        raise RuntimeError("Yahoo has no result for this symbol")
     r = res[0]
     meta = r["meta"]
     q1 = (r.get("indicators", {}).get("quote") or [{}])[0]
-    ts = r.get("timestamp") or []
-    closes, vols = q1.get("close") or [], q1.get("volume") or []
-
-    series, candles = [], []
-    for i, t in enumerate(ts):
-        c = _float(closes[i]) if i < len(closes) else None
-        if c is None:
+    columns = [q1.get(key) or [] for key in ("open", "high", "low", "close", "volume")]
+    rows = {}
+    for i, raw in enumerate(r.get("timestamp") or []):
+        stamp = providers.epoch(raw, now)
+        if stamp is None or stamp > now or (start is not None and stamp < start):
             continue
-        series.append(round(c, 4))
-        candles.append([t,
-                        _float(q1.get("open", [None] * len(ts))[i]),
-                        _float(q1.get("high", [None] * len(ts))[i]),
-                        _float(q1.get("low", [None] * len(ts))[i]),
-                        c,
-                        _float(vols[i]) if i < len(vols) else None])
+        values = [providers.number(col[i]) if i < len(col) else None for col in columns]
+        if all(values[pos] is not None and values[pos] > 0 for pos in range(4)):
+            rows[stamp] = [stamp, *values]
+    candles = [rows[stamp] for stamp in sorted(rows)]
 
-    price = _float(meta.get("regularMarketPrice"))
-    if price is None and series:
-        price = series[-1]
-    prev = _float(meta.get("previousClose")) or _float(meta.get("chartPreviousClose"))
-    if prev in (None, 0) and len(series) > 1:
-        prev = series[0]
-    chg = (price - prev) if (price is not None and prev) else 0.0
-    pct = (chg / prev * 100.0) if prev else 0.0
-    qts = meta.get("regularMarketTime") or (ts[-1] if ts else int(time.time()))
-
-    return {
-        "id": symbol,
-        "ticker": _ticker(symbol),
-        "kind": (meta.get("instrumentType") or "EQUITY").lower(),
-        "name": _clean_name(meta.get("shortName") or meta.get("longName"), symbol),
+    observed = int(time.time())
+    price = providers.positive(meta.get("regularMarketPrice"))
+    stamp = providers.epoch(meta.get("regularMarketTime"), observed) if price is not None else None
+    for session in ("preMarket", "postMarket"):
+        session_stamp = providers.epoch(meta.get(session + "Time"), observed)
+        session_price = providers.positive(meta.get(session + "Price"))
+        if session_stamp and session_price is not None and (stamp is None or session_stamp > stamp):
+            price, stamp = session_price, session_stamp
+    if candles and (price is None or (intraday and (stamp is None or candles[-1][0] > stamp))):
+        price, stamp = candles[-1][4], candles[-1][0]
+    if price is None:
+        raise RuntimeError("Yahoo has no quote or candles for this symbol")
+    prev = providers.positive(meta.get("previousClose"))
+    if prev is None and rng == "1D":
+        prev = providers.positive(meta.get("chartPreviousClose"))
+    if prev is None and rng != "1D":
+        # chartPreviousClose on a long window is the close before that window.
+        # Use a complete short-window quote to keep the latest price and change paired.
+        try:
+            latest = _yahoo(symbol, "1D")
+        except (OSError, RuntimeError, TypeError, ValueError, AttributeError, KeyError):
+            latest = None
+        if latest and latest["prev"] is not None and (stamp is None or (latest["quote_ts"] or 0) >= stamp):
+            return _pack(symbol, rng, latest["updated"], {**latest, "candles": candles})
+    _, known_kind = providers.pair(symbol)
+    kind = known_kind or str(meta.get("instrumentType") or "EQUITY").lower()
+    delay = providers.positive(meta.get("exchangeDataDelayedBy"))
+    return _pack(symbol, rng, observed, {
+        "price": price, "prev": prev, "quote_ts": stamp, "kind": kind,
+        "name": "Gold Spot / US Dollar" if symbol == "XAU/USD" else meta.get("shortName") or meta.get("longName"),
         "currency": meta.get("currency") or "USD",
         "exchange": meta.get("fullExchangeName") or meta.get("exchangeName") or "",
-        "tz": meta.get("exchangeTimezoneName") or "",
-        "tz_offset": meta.get("gmtoffset") or 0,
-        "price": round(price or 0, 4),
-        "prev": round(prev or 0, 4),
-        "chg": round(chg, 4),
-        "pct": round(pct, 3),
-        "high": round(_float(meta.get("regularMarketDayHigh")) or max(series or [0]), 4),
-        "low": round(_float(meta.get("regularMarketDayLow")) or min([s for s in series if s] or [0]), 4),
-        "volume": _float(meta.get("regularMarketVolume")) or 0,
-        "quote_ts": int(qts),
-        "state": _market_state(meta),
-        "range": rng,
-        "series": _downsample(series, 90),
-        "candles": _downsample(candles, 90),
-        "stale": False,
-        "source": "yahoo",
-        "updated": int(time.time()),
-    }
+        "tz": meta.get("exchangeTimezoneName") or "", "tz_offset": meta.get("gmtoffset"),
+        "high": providers.positive(meta.get("regularMarketDayHigh")),
+        "low": providers.positive(meta.get("regularMarketDayLow")),
+        "volume": providers.number(meta.get("regularMarketVolume")),
+        "state": _yahoo_state(meta, kind, observed), "source": "yahoo",
+        "quality": "delayed" if delay and stamp else "unknown", "candles": candles,
+    })
 
 
 def _coinbase(symbol, rng="1D"):
     """加密兜底：Coinbase 官方公共行情。"""
-    gran = {"1D": 300, "5D": 3600, "1M": 21600, "6M": 86400, "1Y": 86400}[rng]
+    gran = {"1D": 300, "5D": 3600, "30D": 86400, "1M": 21600, "6M": 86400, "1Y": 86400}[rng]
     end = int(time.time())
-    now = _dt.datetime.fromtimestamp(end, _dt.timezone.utc)
-    if rng in ("1D", "5D"):
-        start = end - (1 if rng == "1D" else 5) * 86400
-    else:
-        months = {"1M": 1, "6M": 6, "1Y": 12}[rng]
-        year, month = divmod(now.year * 12 + now.month - 1 - months, 12)
-        day = min(now.day, calendar.monthrange(year, month + 1)[1])
-        start = int(now.replace(year=year, month=month + 1, day=day).timestamp())
+    start = providers.range_start(rng, end)
     # Exclude the partial bucket straddling the left edge of the requested period.
     first = ((start + gran - 1) // gran) * gran
     by_time = {}
     # Sharing the page boundary works with inclusive or exclusive API ends.
     # Even an inclusive response contains at most 300 bucket starts.
+    product = urllib.parse.quote(symbol, safe="")
     for begin in range(first, end + 1, 299 * gran):
         stop = min(begin + 299 * gran, end + 1)
         query = urllib.parse.urlencode({
@@ -265,66 +269,98 @@ def _coinbase(symbol, rng="1D"):
             "start": _dt.datetime.fromtimestamp(begin, _dt.timezone.utc).isoformat(),
             "end": _dt.datetime.fromtimestamp(max(begin + 1, min(stop, end)), _dt.timezone.utc).isoformat(),
         })
-        page = json.loads(_get(COINBASE % urllib.parse.quote(symbol, safe="") + "?" + query))
+        page = json.loads(_get(COINBASE % product + "?" + query))
         if not isinstance(page, list):
             raise RuntimeError("invalid Coinbase candle response")
         for row in page:
-            ts = int(row[0])
-            if begin <= ts < stop:
-                by_time[ts] = row
-    rows = [by_time[ts] for ts in sorted(by_time)]
-    series = [round(float(r[4]), 4) for r in rows]
-    if not series:
+            if not isinstance(row, list) or len(row) < 6:
+                continue
+            ts = providers.epoch(row[0], end)
+            prices = [providers.positive(row[i]) for i in (3, 2, 1, 4)]
+            if ts is not None and begin <= ts < stop and all(price is not None for price in prices):
+                by_time[ts] = [ts, *prices, providers.number(row[5])]
+    candles = [by_time[ts] for ts in sorted(by_time)]
+    if not candles:
         raise RuntimeError("empty candles")
-    candles = [[int(r[0]), float(r[3]), float(r[2]), float(r[1]), float(r[4]), float(r[5])]
-               for r in rows]
-    price, prev = series[-1], series[0]
-    pct = ((price - prev) / prev * 100.0) if prev else 0.0
-    return {
-        "id": symbol, "ticker": _ticker(symbol), "kind": "cryptocurrency",
-        "name": _clean_name(symbol.replace("-USD", ""), symbol),
-        "currency": "USD", "exchange": "Coinbase", "tz": "UTC", "tz_offset": 0,
-        "price": price, "prev": prev, "chg": round(price - prev, 4),
-        "pct": round(pct, 3),
+    stamp, price, quality = candles[-1][0], candles[-1][4], "unknown"
+    try:
+        last = json.loads(_get(COINBASE_TICKER % product))
+    except (OSError, RuntimeError, ValueError):
+        last = {}
+    observed = int(time.time())
+    if isinstance(last, dict):
+        trade_stamp = providers.iso_epoch(last.get("time"), observed)
+        trade_price = providers.positive(last.get("price"))
+        if trade_stamp and trade_stamp >= stamp and trade_price is not None:
+            stamp, price = trade_stamp, trade_price
+            quality = providers.quote_quality("realtime", stamp, observed, True)
+    volumes = [bar[5] for bar in candles if bar[5] is not None]
+    return _pack(symbol, rng, observed, {
+        "kind": "cryptocurrency", "currency": symbol.rsplit("-", 1)[-1],
+        "exchange": "Coinbase", "tz": "UTC", "price": price,
         "high": max(c[2] for c in candles), "low": min(c[3] for c in candles),
-        "volume": sum(float(r[5]) for r in rows),
-        "quote_ts": int(rows[-1][0]),
-        "state": "24H", "range": rng,
-        "series": _downsample(series, 90), "candles": _downsample(candles, 90),
-        "stale": False, "source": "coinbase", "updated": int(time.time()),
-    }
+        "volume": sum(volumes) if volumes else None, "quote_ts": stamp,
+        "state": "24H", "source": "coinbase", "quality": quality, "candles": candles,
+    })
 
 
 def fetch(symbol, rng="1D"):
+    symbol = providers.normalize_symbol(symbol)
+    if not symbol:
+        raise ValueError("invalid market symbol")
+    rng = rng if isinstance(rng, str) and rng in RANGES else "1D"
+    now = int(time.time())
+    for provider in (providers.massive, providers.twelve_data):
+        try:
+            quote = provider(_get, symbol, rng, now)
+            if quote is not None:
+                return _pack(symbol, rng, int(time.time()), quote)
+        except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
+            # Keep this independent of provider bodies and authentication details.
+            pass
     try:
         return _yahoo(symbol, rng)
-    except Exception as e:                          # noqa: BLE001
-        s = symbol.upper()
-        if "USD" in s or s.endswith("USDT"):
-            try:
-                return _coinbase(s, rng)
-            except Exception:
-                pass
-        raise RuntimeError("%s: %s" % (symbol, e))
+    except (OSError, RuntimeError, TypeError, ValueError, AttributeError, KeyError):
+        try:
+            if symbol == "XAU/USD":
+                return _pack(symbol, rng, now, providers.gold_api(_get, now))
+            if providers.pair(symbol)[1] == "cryptocurrency":
+                return _coinbase(symbol, rng)
+        except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
+            pass
+    raise RuntimeError("no usable quote for %s" % symbol)
 
 
 # ---------------------------------------------------------------- 对外
 
-def normalize_watchlist(items):
+def normalize_watchlist(items, *, limit=5):
+    if not isinstance(items, (list, tuple)):
+        return []
     out = []
-    for it in items[:5]:
-        sid = str(it.get("id") or "").strip().upper()
-        if not sid:
+    seen = set()
+    for it in items:
+        if not isinstance(it, dict):
             continue
-        out.append({"id": sid, "name": it.get("name") or sid,
-                    "kind": it.get("kind") or "equity"})
+        sid = providers.normalize_symbol(it.get("id"))
+        if not sid or sid in seen:
+            continue
+        name, kind = it.get("name"), it.get("kind")
+        seen.add(sid)
+        out.append({"id": sid, "name": (name.strip() if isinstance(name, str) else "") or sid,
+                    "kind": providers.pair(sid)[1] or
+                            (kind.strip().lower() if isinstance(kind, str) else "") or "equity"})
+        if limit is not None and len(out) >= limit:
+            break
     return out
 
 
 def refresh(watch, rng, previous=None):
     """Fetch a snapshot for one device; only reuse prices from the same range."""
-    cache = {s["id"]: s for s in (previous or {}).get("symbols", [])
-             if (previous or {}).get("range") == rng}
+    rng = rng if isinstance(rng, str) and rng in RANGES else "1D"
+    watch = normalize_watchlist(watch, limit=None)
+    previous = previous or {}
+    cache = {providers.normalize_symbol(s.get("id")): s for s in previous.get("symbols", [])
+             if isinstance(s, dict) and previous.get("range") == rng}
     if not watch:
         return {"symbols": [], "updated": int(time.time()), "range": rng, "ok": 0, "failed": 0}
     got, failed = [], 0
@@ -334,20 +370,15 @@ def refresh(watch, rng, previous=None):
             w = futs[fu]
             try:
                 d = fu.result()
-                if not d.get("name") or d["name"] == d["id"]:
+                if not d.get("name") or d["name"] in (d["id"], d.get("ticker")):
                     d["name"] = w.get("name") or d["id"]
                 got.append(d)
             except Exception as e:                  # noqa: BLE001
                 failed += 1
                 old = cache.get(w["id"])
                 if old:
-                    old = dict(old)
-                    old["stale"] = True
-                    old["range"] = rng
-                    got.append(old)
-                    print("[market] %s 失败，用缓存: %s" % (w["id"], e))
-                else:
-                    print("[market] %s 失败: %s" % (w["id"], e))
+                    got.append(dict(old, id=w["id"], stale=True, state_verified=False, range=rng))
+                print("[market] %s unavailable (%s)" % (w["id"], type(e).__name__))
 
     order = {w["id"]: i for i, w in enumerate(watch)}
     got.sort(key=lambda x: order.get(x["id"], 99))
@@ -357,16 +388,24 @@ def refresh(watch, rng, previous=None):
 
 def search_stock(kw):
     """按代码或公司名搜索（美股优先，也覆盖 ETF / 指数 / 加密）。"""
+    if not isinstance(kw, str) or not kw.strip():
+        return []
+    alias = {"黄金": "XAU/USD", "现货黄金": "XAU/USD", "GOLD SPOT": "XAU/USD"}
+    direct = alias.get(kw.strip().upper()) or providers.normalize_symbol(kw)
+    pair, kind = providers.pair(direct)
+    if kind in ("currency", "commodity"):
+        return [{"id": direct, "ticker": pair, "kind": kind, "exchange": "",
+                 "name": "Gold Spot / US Dollar" if kind == "commodity" else pair}]
     q = urllib.parse.urlencode({"q": kw, "quotesCount": 8, "newsCount": 0,
                                 "listsCount": 0, "enableFuzzyQuery": "true"})
     d = json.loads(_get(YAHOO_SEARCH + "?" + q))
     out = []
     for it in d.get("quotes") or []:
-        sym = it.get("symbol")
+        sym = providers.normalize_symbol(it.get("symbol"))
         if not sym:
             continue
         t = (it.get("quoteType") or "").upper()
-        if t not in ("EQUITY", "ETF", "INDEX", "CRYPTOCURRENCY", "CURRENCY", "MUTUALFUND"):
+        if t not in ("EQUITY", "ETF", "INDEX", "CRYPTOCURRENCY", "CURRENCY", "MUTUALFUND", "FUTURE"):
             continue
         out.append({
             "id": sym,
@@ -391,5 +430,9 @@ def probe():
         res["coinbase"] = True
     except Exception as e:                          # noqa: BLE001
         res["coinbase"] = "fail: %s" % e
-    res["proxy"] = _PROXY or "direct"
+    if _PROXY:
+        proxy = urllib.parse.urlsplit(_PROXY)
+        res["proxy"] = proxy.scheme + "://" + proxy.netloc.rsplit("@", 1)[-1]
+    else:
+        res["proxy"] = "direct"
     return res

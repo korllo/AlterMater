@@ -547,19 +547,43 @@
     }
   }
 
-  function marketCurve(ctx,m,x,y,w,h,color,t,en) {
-    const series=m.series||[];
-    if(series.length<2){deskLabel(ctx,t.labels?.market_warming||(en?"Sampling":"采样中"),x+w/2,y+h/2,w,desk.muted,"center");return;}
-    const values=m.prev>0?[...series,m.prev]:series,lo=Math.min(...values),hi=Math.max(...values);
+  function marketMove(value,st) {
+    return !value ? desk.muted : (value>0)===(st.settings?.color_scheme!=="cn") ? desk.mint : desk.rose;
+  }
+  function marketPlot(ctx,m,chart,x,y,w,h,detail,st) {
+    const series=(m.series||[]).filter(Number.isFinite);
+    const candles=chart==="candles" ? (m.candles||[]).filter(row=>row.length>=5&&row.every(Number.isFinite)) : [];
+    if(chart==="candles" ? !candles.length : series.length<2) return false;
+    if(detail) for(let i=0;i<3;i++) line(ctx,x,y+i*(h-1)/2,x+w,y+i*(h-1)/2,desk.edge);
+    const bounds=candles.length ? candles.flatMap(row=>[row[2],row[3]]) : series;
+    const lo=Math.min(...bounds),hi=Math.max(...bounds);
     const cy=v=>hi===lo?y+h/2:y+h-1-(v-lo)/(hi-lo)*(h-1);
-    if(m.prev>0) for(let xx=x;xx<x+w;xx+=6)line(ctx,xx,cy(m.prev),xx+2,cy(m.prev),desk.edge);
-    ctx.save();ctx.beginPath();ctx.moveTo(x,cy(series[0]));
-    series.slice(1).forEach((v,i)=>ctx.lineTo(x+(i+1)*(w-1)/(series.length-1),cy(v)));
-    ctx.strokeStyle=color;ctx.lineWidth=1.4;ctx.lineJoin=ctx.lineCap="round";ctx.stroke();ctx.restore();
-    dot(ctx,x+w-1,cy(series[series.length-1]),2,color);
+    const dim=m.stale||st.device_online===false,color=dim?desk.muted:desk.blue;
+    if(candles.length){
+      const bodyWidth=Math.max(1,Math.min(11,Math.floor(w/candles.length)-2));
+      candles.forEach(([,open,high,low,close],i)=>{
+        const cx=x+Math.floor((i+0.5)*w/candles.length),ink=dim?desk.muted:marketMove(close-open,st);
+        line(ctx,cx,cy(high),cx,cy(low),ink);
+        ctx.fillStyle=ink;ctx.fillRect(cx-bodyWidth/2,Math.min(cy(open),cy(close)),bodyWidth,Math.max(1,Math.abs(cy(open)-cy(close))));
+      });
+      return true;
+    }
+    const trace=()=>{
+      ctx.beginPath();ctx.moveTo(x,cy(series[0]));
+      series.slice(1).forEach((v,i)=>ctx.lineTo(x+(i+1)*(w-1)/(series.length-1),cy(v)));
+    };
+    ctx.save();
+    if(chart==="area"){
+      trace();ctx.lineTo(x+w-1,y+h);ctx.lineTo(x,y+h);ctx.closePath();
+      ctx.fillStyle=color;ctx.globalAlpha=0.25;ctx.fill();ctx.globalAlpha=1;
+    }
+    trace();ctx.strokeStyle=color;ctx.lineWidth=1.4;ctx.lineJoin=ctx.lineCap="round";ctx.stroke();ctx.restore();
+    dot(ctx,x+w-1,cy(series.at(-1)),1.5,color);
+    return true;
   }
   function pageMarket(ctx,st,t) {
-    const en=localeEn(st,t), mk=st.market||{}, list=(mk.symbols||[]).slice(0,3);
+    const en=localeEn(st,t), mk=st.market||{}, settings=st.market_settings||{};
+    const detail=settings.layout==="detail",chart=settings.chart||"line",list=(mk.symbols||[]).slice(0,detail?1:3);
     deskHeader(ctx,en?"Markets":"行情",mk.range||"1D",desk.blue);
     if(!list.length) {
       panel(ctx,12,41,216,151,15,desk.panel);
@@ -567,23 +591,43 @@
       deskLine(ctx,115,100,138,77,3,desk.blue);dot(ctx,138,77,3,desk.blue);
       deskLabel(ctx,t.labels?.market_empty||(en?"No market data":"暂无行情"),120,146,187,desk.ink,"center");return;
     }
-    const compact=list.length===3,h=compact?55:list.length===2?83:168;
     list.forEach((m,i)=>{
-      const y=41+i*(h+5);panel(ctx,12,y,216,h,9,desk.panel);
-      const col=m.stale||!m.pct?desk.muted:((m.pct>0)===(st.settings?.color_scheme!=="cn")?desk.mint:desk.rose);
-      const price=Number.isFinite(m.price)?m.price.toFixed(m.price>=1?2:4):"-";
-      const delta=Number.isFinite(m.pct)?(m.pct>=0?"+":"")+m.pct.toFixed(2)+"%":"-";
-      const exch=(/nasdaq/i.test(m.exchange)?"NASDAQ":/nyse/i.test(m.exchange)?"NYSE":/arca/i.test(m.exchange)?"ARCA":/bats/i.test(m.exchange)?"CBOE":"");
-      const sessions=en?{REGULAR:"Live",PRE:"Pre",POST:"After",CLOSED:"Closed","24H":"24H"}:
-        {REGULAR:"交易中",PRE:"盘前",POST:"盘后",CLOSED:"休市","24H":"24H"};
-      const status=m.stale?(en?"Stale":"旧报价"):(sessions[m.state]||"-");
-      deskLabel(ctx,m.ticker||m.id||"-",22,y+13,90);deskLabel(ctx,price,217,y+13,98,desk.ink,"right");
-      const metaWidth=compact?77:116, full=status+" "+exch;
-      ctx.font="400 16px 'Segoe UI','Microsoft YaHei',sans-serif";
-      deskLabel(ctx,exch&&ctx.measureText(full).width<=metaWidth?full:status,22,y+(compact?36:34),metaWidth,desk.muted);
-      deskLabel(ctx,delta,217,y+(compact?36:34),compact?66:77,col,"right");
-      if(compact){if(m.series?.length>=2)marketCurve(ctx,m,102,y+29,45,15,col,t,en);}
-      else marketCurve(ctx,m,23,y+46,193,h-49,col,t,en);
+      const y=41+i*60,offline=st.device_online===false;
+      panel(ctx,12,y,216,detail?173:55,detail?12:9,desk.panel);
+      const priced=Number.isFinite(m.price)&&m.price>0;
+      const price=priced?m.price.toFixed(m.price>=1?2:4):"--";
+      const delta=priced&&Number.isFinite(m.pct)?(m.pct>=0?"+":"")+m.pct.toFixed(2)+"%":"--";
+      const sessions=en?{REGULAR:"Open",PRE:detail?"Pre-market":"Pre",POST:detail?"After hours":"Post",
+        OVERNIGHT:detail?"Overnight":"Night",CLOSED:"Closed","24H":"24H"}:
+        {REGULAR:"开盘",PRE:"盘前",POST:"盘后",OVERNIGHT:"夜盘",CLOSED:"休市","24H":"24H"};
+      const qualities=en?{realtime:detail?"Real-time":"Live",delayed:"Delayed",eod:detail?"End of day":"EOD"}:
+        {realtime:"实时",delayed:"延迟",eod:"日终"};
+      const quality=offline?(en?"Offline":"离线"):!priced?(en?"No quote":"暂无报价"):m.stale?(en?"Stale":"旧报价"):
+        qualities[m.quality]||(en?"Unknown":"未知");
+      const status=quality+" "+(sessions[m.state]||(en?(detail?"Unknown":"?"):"未知"));
+      const statusColor=offline||m.stale?desk.amber:desk.muted;
+      const deltaColor=offline||m.stale||delta==="--"?desk.muted:marketMove(m.pct,st);
+      deskLabel(ctx,m.ticker||m.id||"--",22,detail?56:y+13,91);
+      if(detail){
+        const chartLabel=(en?{line:"Line",area:"Area",candles:"Candles"}:{line:"折线",area:"面积图",candles:"K线"})[chart];
+        deskLabel(ctx,chartLabel,217,56,90,desk.blue,"right");
+        deskLabel(ctx,price,22,81,104,priced?desk.ink:desk.muted);
+        deskLabel(ctx,delta,217,81,84,deltaColor,"right");
+        deskLabel(ctx,status,22,104,195,statusColor);
+        if(!marketPlot(ctx,m,chart,22,119,196,82,true,st)) {
+          const missing=chart==="candles"?(en?"No candle data":"暂无K线"):(en?"No chart data":"暂无图表");
+          deskLabel(ctx,missing,120,159,195,desk.muted,"center");
+        }
+      } else {
+        deskLabel(ctx,price,217,y+13,98,priced?desk.ink:desk.muted,"right");
+        deskLabel(ctx,delta,217,y+36,66,deltaColor,"right");
+        if(en) label(ctx,status,22,y+36,9,statusColor,"left",500,90);
+        else deskLabel(ctx,status,22,y+36,90,statusColor);
+        if(chart!=="candles"||i===0){
+          if(!marketPlot(ctx,m,chart,114,y+29,32,15,false,st)&&i===0)
+            deskLabel(ctx,"--",130,y+36,32,desk.muted,"center");
+        }
+      }
     });
   }
 
@@ -748,12 +792,24 @@
     function rows(value, size, weight, limit, byCounty=false) {
       ctx.font=weight+" "+size+"px 'Segoe UI','Microsoft YaHei',sans-serif";
       let rest=String(value||"").replace(/[\x00-\x20\x7f]+/g," ").trim();
+      // Onboard FontMain advances, including the firmware's six-pixel word space.
+      // Browser system fonts can otherwise fit a whole extra county on the first line.
+      const areaAdvance=[6,5,7,10,9,14,14,4,5,5,7,12,4,7,4,7,9,9,9,9,9,9,9,9,9,9,4,4,12,12,12,8,
+        16,11,10,11,12,9,8,12,12,5,6,10,8,16,13,13,10,13,10,9,9,12,11,16,10,10,10,5,7,5,12,7,
+        5,9,10,8,10,9,6,10,10,4,4,9,4,15,10,10,10,10,6,7,6,10,8,13,8,8,8,5,4,5,12];
+      function measure(s) {
+        const native=ctx.measureText(s).width;
+        if(!byCounty || /[^\x20-\x7e]/.test(s)) return native;
+        let pixels=0;
+        for(let i=0;i<s.length;i++) pixels+=areaAdvance[s.charCodeAt(i)-32];
+        return Math.max(pixels,native);
+      }
       const parts=[];
       for(let row=0;row<2&&rest;row++){
-        if(ctx.measureText(rest).width<=limit){parts.push(rest);break;}
+        if(measure(rest)<=limit){parts.push(rest);break;}
         const letters=Array.from(rest),suffix=row?"..":"";
         let n=0,space=0;
-        while(n<letters.length&&ctx.measureText(letters.slice(0,n+1).join("")+suffix).width<=limit){if(letters[n]===" ")space=n;n++;}
+        while(n<letters.length&&measure(letters.slice(0,n+1).join("")+suffix)<=limit){if(letters[n]===" ")space=n;n++;}
         const county=byCounty&&!row?letters.slice(0,n+1).lastIndexOf(";"):-1;
         if(county>0)n=county;
         else if(space&&!row)n=space;
@@ -792,7 +848,8 @@
     ctx.save();
     try {
       ctx.setTransform(canvas.width / 240, 0, 0, canvas.height / 240, 0, 0);
-      const page = st.pages?.current || "clock";
+      const currentPage = st.pages?.current || "clock";
+      const page = currentPage === "market" && st.market_clock_active === true ? "clock" : currentPage;
       if (st.alert_playback && !st.alarm) {
         alertCard(ctx, st.alert_playback);
         return;

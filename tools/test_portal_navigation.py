@@ -19,6 +19,10 @@ const account={id:9,name:'Buyer',company:'Studio',email:'buyer@example.invalid',
 const st={locale:'zh-CN',device:{...devices[1],page:'clock',page_layout:true,reminders:true},device_online:true,
   pages:{current:'clock',display_order:['clock','weather','todo']},face:'flip',faces:names.map(id=>({id,name:id})),
   settings:{brightness:55},location:{utc_offset:0},alarms:[],timers:[],todos:[],quiet:{},server_time:1800000000};
+const markets={ok:true,range:'1D',settings:{chart:'line',layout:'list',clock_on_close:false,primary_symbol:''},
+  watchlist:[{id:'MSFT',name:'Microsoft',kind:'equity'},{id:'XAU/USD',name:'Gold Spot',kind:'commodity'}],
+  market:{symbols:[{id:'MSFT',price:102,pct:2,quality:'delayed',state:'OVERNIGHT',quote_ts:1800000000,
+    source:'massive',series:[100,102],candles:[[1799999900,99,101,98,100],[1800000000,100,103,99,102]]}]}};
 if (scenario.startsWith('english_')) {
   st.location={city:'上海',cc:'CN',utc_offset:28800};
   st.weather={city:'上海',text:'多云',temp:18};
@@ -53,6 +57,12 @@ window.fetch=async(input,opts={})=>{
      {locale,months:Array(12).fill('JAN'),weekdays_full:Array(7).fill('MON')}};
  }
  else if(p==='/api/v1/admin/firmware')data={firmware:{current:st.device.fw,status:'up_to_date',can_update:false}};
+ else if(p==='/api/v1/admin/market/preferences'){
+   if(body){
+     Object.assign(markets,{...body,settings:{...markets.settings,...body.settings}});
+   }
+   data=markets;
+ }
  else if(p==='/api/v1/admin/face')st.face=body.face;
  else if(p==='/api/v1/admin/pages')st.pages.display_order=body.display_order;
  else if(p==='/api/v1/admin/alarm'&&body.action==='add')st.alarms.push({id:11,...body});
@@ -111,7 +121,7 @@ CASES = {
       await wait(()=>q('#cv'),'overview');
       const menu=q('#mobileMenu');
       for(const [view,selector] of [['device','#cv'],['display','#savePages'],['content','#alarmForm'],
-        ['prefs','#view .pref-row'],['chime','#alertForm'],['profile','#pEmail'],['security','#pwForm'],
+        ['prefs','#view .pref-row'],['chime','#alertForm'],['markets','#marketsPanel'],['profile','#pEmail'],['security','#pwForm'],
         ['plan','.plan-hero'],['feedback','#fbDev'],['help','.faq-item']]){
         if(innerWidth<=820){
           check(!q('#nav').getClientRects().length,'menu closed on entry');
@@ -122,6 +132,20 @@ CASES = {
         check(!q('#retryLoad'),view+' loaded');
         check(document.documentElement.scrollWidth<=innerWidth+1,view+' horizontally fits '+document.documentElement.scrollWidth);
       }
+    """),
+    'market_controls': ('portal/index.html', '?mac=02:00:00:00:00:02#markets', """
+      await wait(()=>q('#marketWatchlist [data-market-symbol]'),'watchlist');
+      const panel=q('#marketsPanel'), press=(kind,value)=>q('[data-market-'+kind+'="'+value+'"]');
+      check(panel.textContent.includes('Delayed')&&panel.textContent.includes('Overnight'),'quote quality and session');
+      press('range','30D').click();
+      await wait(()=>press('range','30D').getAttribute('aria-pressed')==='true','30 day range');
+      press('chart','candles').click();await wait(()=>qa('[data-market-candle]').length===2,'OHLC candles');
+      press('layout','detail').click();await wait(()=>qa('[data-market-on-display]').length===1,'detail layout');
+      q('[data-market-id="XAU/USD"][data-market-move="up"]').click();
+      await wait(()=>q('[data-market-on-display]')?.dataset.marketOnDisplay==='XAU/USD','reordered display');
+      check(calls.some(c=>c.body?.expected_watchlist?.join()==='MSFT,XAU/USD'&&c.body.watchlist[0].id==='XAU/USD'),'order verified on write');
+      check(calls.filter(c=>c.p.startsWith('/api/v1/admin/market/')).every(c=>c.mac===B),'all market calls scoped');
+      check(document.documentElement.scrollWidth<=innerWidth+1,'markets fits viewport');
     """),
     'controls': ('portal/index.html', '?mac=02:00:00:00:00:02#display', """
       await wait(()=>q('#savePages'),'display');check(document.documentElement.scrollWidth<=innerWidth+1,'no document overflow '+document.documentElement.scrollWidth);check(q('#targetDevice').value===B,'selected B');

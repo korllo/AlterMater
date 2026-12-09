@@ -38,6 +38,12 @@ ALTERMATER_SQLITE=/path/to/snapshot/app.db ALTERMATER_APP=/opt/altermater \
 
 工具先初始化应用表结构，随后锁定目标表，在一个事务内复制数据、逐行比对冲突项、核对数量并推进序列。重复运行时 `identical` 为已存在的相同行数，`inserted` 为本次实际写入数。出现数据冲突、缺表或多余目标行时以非零状态退出，回滚本次行与序列变更。初次创建的表结构可保留供重试。正式系统有新写入后，应在独立副本上做比对。
 
+## 行情数据源
+
+在后台服务的环境中配置 `ALTERMATER_MASSIVE_API_KEY` 以接入美股报价、历史和交易时段，配置 `ALTERMATER_TWELVE_DATA_API_KEY` 以接入外汇、现货黄金和加密币。密钥由后台读取。对应的 `ALTERMATER_MASSIVE_QUOTE_QUALITY` 和 `ALTERMATER_TWELVE_DATA_QUOTE_QUALITY` 接受 `realtime`、`delayed` 或 `eod`，按实际套餐能力设置，留空显示 `Unknown`。明确的延迟响应会覆盖实时配置。公开报价使用现有 Yahoo Finance 和 Coinbase 路径。XAU/USD 的免密钥补充源 Gold API 仅显示现货报价及其更新时间，历史图和涨跌幅仍需数据源返回 OHLC 和昨收。[Massive 美股文档](https://massive.com/docs/rest/stocks/overview) · [Twelve Data 现货黄金](https://twelvedata.com/markets/300755/commodity/xau-usd) · [Gold API 文档](https://gold-api.com/docs)
+
+对客户启用行情前，核对各市场、时段以及网页和设备展示对应的数据授权。在测试设备的 Markets 中选美股、`EURUSD=X`、`XAU/USD` 和 `BTC-USD`，逐项核对来源、时间戳、交易状态与 `30D` 图。打开 `Clock When Primary Market Closes` 后，只有主标的具有新鲜、已确认的休市状态，小屏才会显示所选表盘。现有固件仍可使用旧行情接口，新布局和图形需要 0.4.9 或更新版本。[Massive 数据条款](https://massive.com/terms/market_data_terms.pdf) · [Twelve Data 分发说明](https://support.twelvedata.com/en/articles/12682324-end-of-day-eod-pricing-market-data)
+
 ## OTA 发布
 
 先从当前源码编译 `firmware/build/tfx1.ino.bin`，在本地空目录生成候选发布件。版本来自固件内的 `TFX1_RELEASE=` 标记。工具校验 ESP32-S3 应用镜像格式、分区容量、段校验和、尾部 SHA-256 与唯一的版本标记。

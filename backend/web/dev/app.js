@@ -11,8 +11,8 @@
     idle: "#0071e3", thinking: "#af52de", writing: "#00a0b0", running: "#ff9500",
     done: "#34c759", error: "#ff3b30", confirm: "#ff6b00",
   };
-  const RANGES = ["1D", "5D", "1M", "6M", "1Y"];
   const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const RANGES = ["1D", "5D", "30D", "1M", "6M", "1Y"];
 
   let targetMac = "";
   function deviceUrl(path) {
@@ -98,7 +98,7 @@
   }
 
   function priceText(v) {
-    if (!isFinite(v)) return "—";
+    if (!Number.isFinite(v)) return "—";
     if (Math.abs(v) >= 1) return v.toFixed(2);
     return v.toFixed(4);
   }
@@ -491,7 +491,7 @@
         <div class="mk-spacer"></div>
         <div class="mk-num">
           <b>${priceText(m.price)}</b>
-          <span class="${up ? upCls : dnCls}">${up ? "+" : ""}${(m.pct || 0).toFixed(2)}%</span>
+          <span class="${up ? upCls : dnCls}">${Number.isFinite(m.pct) ? `${up ? "+" : ""}${m.pct.toFixed(2)}%` : "—"}</span>
         </div>
         <button class="icon-btn" data-mkdel="${i}" aria-label="delete">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"></path></svg>

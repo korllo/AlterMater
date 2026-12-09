@@ -27,7 +27,7 @@ import mailer
 import re
 import hashlib
 from datetime import datetime
-from core import alerts, device_access, firmware_update, geo, i18n, market, page_layout, reminders, store, voice, weather
+from core import alerts, device_access, firmware_update, geo, i18n, market, market_view, page_layout, reminders, store, voice, weather
 
 PORT = 8080
 STARTED = time.time()
@@ -166,18 +166,97 @@ def _geo_refresh(silent=True, force=False, ip=None):
     return True, None
 
 
-def _refresh_market():
+_market_wake = threading.Event()
+
+
+def _refresh_markets():
+    # Fetch each symbol and interval once for all displays sharing that range.
+    groups = {}
     with LOCK:
+        store.select_device()
+        for mac in store.device_ids() or [None]:
+            store.select_device(mac)
+            state = store.current()
+            groups.setdefault(state["market_range"], []).append(
+                (mac, state, state["market_symbols"], state["market"]))
+    for rng, devices in groups.items():
+        watch, previous = {}, {}
+        for _, _, symbols, old in devices:
+            for item in market.normalize_watchlist(symbols):
+                watch.setdefault(item["id"], {**item, "name": item["id"]})
+            if old.get("range") == rng:
+                for item in old.get("symbols", ()):
+                    current = previous.get(item["id"], {})
+                    if (item.get("updated") or 0) >= (current.get("updated") or 0):
+                        previous[item["id"]] = dict(item, name=item["id"])
+        snap = market.refresh(list(watch.values()), rng, {"range": rng, "symbols": list(previous.values())})
+        quotes = {item["id"]: item for item in snap["symbols"]}
+        with LOCK:
+            for mac, state, symbols, old in devices:
+                if symbols != state["market_symbols"] or rng != state["market_range"]:
+                    continue
+                matched = []
+                normalized = market.normalize_watchlist(symbols)
+                for item in normalized:
+                    quote = quotes.get(item["id"])
+                    if quote:
+                        name = quote.get("name")
+                        matched.append(dict(quote, name=item["name"] if not name or name == item["id"] else name))
+                usable = sum(not item.get("stale") for item in matched)
+                state["market"] = {**snap, "symbols": matched, "ok": usable, "failed": len(normalized) - usable}
+                if matched != old.get("symbols") or rng != old.get("range"):
+                    store.select_device(mac)
+                    store.bump_market()
+
+
+def _update_market_preferences(body):
+    with LOCK:
+        if not isinstance(body, dict) or not body or body.keys() - {"watchlist", "range", "settings", "expected_watchlist"}:
+            return {"ok": False, "error": "Invalid market settings."}, 400
         state = store.current()
-        watch, rng = list(state["market_symbols"]), state["market_range"]
-        old = state.get("market") or {}
-    snap = market.refresh(watch, rng, old)
-    with LOCK:
-        if watch == state["market_symbols"] and rng == state["market_range"]:
-            state["market"] = snap
-            if snap["symbols"] != old.get("symbols") or rng != old.get("range"):
-                store.bump_market()
-        return state["market"]
+        before = store.market_preferences()
+        watchlist, rng = before["watchlist"], before["range"]
+        if "expected_watchlist" in body and body["expected_watchlist"] != [item["id"] for item in watchlist]:
+            return {**before, "ok": False, "error": "The watchlist changed. Reload and try again."}, 409
+        try:
+            if "watchlist" in body:
+                items = body["watchlist"]
+                if not isinstance(items, list) or len(items) > 5 or not all(
+                    isinstance(item, dict) and isinstance(item.get("id"), str)
+                    and 0 < len(item["id"].strip()) <= 32
+                    and re.fullmatch(r"[A-Za-z0-9.^=/\-]+", item["id"].strip())
+                    and all(isinstance(item.get(key, ""), str) and len(item.get(key, "")) <= 120
+                            for key in ("name", "kind")) for item in items
+                ):
+                    raise ValueError("Choose up to five valid symbols.")
+                watchlist = market.normalize_watchlist(items)
+                if len({item["id"] for item in watchlist}) != len(items):
+                    raise ValueError("Add each symbol only once.")
+            if "range" in body:
+                rng = body["range"]
+                if not isinstance(rng, str) or rng not in market.RANGES:
+                    raise ValueError("Choose a valid chart range.")
+            patch = body.get("settings", {})
+            if not isinstance(patch, dict):
+                raise ValueError("Invalid market display settings.")
+            settings = {**before["settings"], **patch}
+            if "primary_symbol" not in patch and settings["primary_symbol"] not in {item["id"] for item in watchlist}:
+                settings["primary_symbol"] = ""
+            settings = market_view.validate(settings, watchlist)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, 400
+        if (watchlist, rng, settings) != (before["watchlist"], before["range"], before["settings"]):
+            previous = {key: state[key] for key in ("market_symbols", "market_range", "market_settings", "market_rev", "rev")}
+            state.update(market_symbols=watchlist, market_range=rng, market_settings=settings)
+            store.bump_market()
+            try:
+                store.bump("market:config")
+            except Exception:
+                state.update(previous)
+                raise
+            if watchlist != before["watchlist"] or rng != before["range"]:
+                _market_wake.set()
+        return store.market_preferences(), 200
 
 
 def _set_alert_item(state, item):
@@ -802,8 +881,16 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/admin/market/search":
-            q = (qs.get("q") or [""])[0]
-            self._json({"ok": True, "items": market.search_stock(q) if q else []})
+            q = (qs.get("q") or [""])[0].strip()
+            if len(q) > 80:
+                self._json({"ok": False, "error": "Search text is too long."}, 400)
+                return
+            try:
+                items = market.search_stock(q) if q else []
+            except Exception:
+                self._json({"ok": False, "error": "Symbol search is temporarily unavailable."}, 502)
+                return
+            self._json({"ok": True, "items": items})
             return
 
         if path == "/api/v1/device/sync":
@@ -813,11 +900,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/device/market":
             with LOCK:
-                payload = store.market_payload((qs.get("rev") or [None])[0])
+                payload = store.market_payload((qs.get("rev") or [None])[0], v2=qs.get("v") == ["2"])
             self._json(payload)
             return
 
         with LOCK:
+
+            if path == "/api/v1/admin/market/preferences":
+                self._json(store.market_preferences())
+                return
 
             if path == "/api/v1/admin/firmware":
                 self._json(*_firmware_response())
@@ -832,6 +923,10 @@ class Handler(BaseHTTPRequestHandler):
                 store.tick_timers()
                 store.check_alarms()
                 s = json.loads(json.dumps(store.current()))
+                market_prefs = store.market_preferences()
+                s.update(market=market_prefs["market"], market_symbols=market_prefs["watchlist"],
+                         market_settings=market_prefs["settings"],
+                         market_clock_active=market_prefs["clock_active"])
                 t = store.local_struct()
                 s["local"] = {"year": t.tm_year, "month": t.tm_mon, "day": t.tm_mday,
                               "hour": t.tm_hour, "minute": t.tm_min, "second": t.tm_sec,
@@ -1314,18 +1409,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "alert": alerts.summarize(res), "count": len(res["items"])})
             return
 
+        if path == "/api/v1/admin/market/preferences":
+            self._json(*_update_market_preferences(body))
+            return
+
         if path in ("/api/v1/admin/market/range", "/api/v1/admin/market/watchlist"):
-            with LOCK:
-                if path.endswith("/range") and body.get("range") in market.RANGES:
-                    s["market_range"] = body["range"]
-                elif path.endswith("/watchlist") and isinstance(body.get("symbols"), list):
-                    s["market_symbols"] = market.normalize_watchlist(body["symbols"])
-                else:
-                    self._json({"ok": False, "error": "Invalid market settings."}, 400)
-                    return
-                store.bump("market:config")
-            snap = _refresh_market()
-            self._json({"ok": True, "market": snap, "range": s["market_range"], "symbols": s["market_symbols"]})
+            patch = {"range": body.get("range")} if path.endswith("/range") else {"watchlist": body.get("symbols")}
+            payload, status = _update_market_preferences(patch)
+            if status == 200:
+                payload = {"ok": True, "market": payload["market"], "range": payload["range"], "symbols": payload["watchlist"]}
+            self._json(payload, status)
             return
 
         if path == "/api/v1/admin/location":
@@ -1402,13 +1495,12 @@ def main():
 
     def market_loop():
         while True:
-            for mac in store.device_ids() or [None]:
-                store.select_device(mac)
-                try:
-                    _refresh_market()
-                except Exception as e:
-                    print("[market]", mac, e)
-            time.sleep(20)
+            _market_wake.clear()
+            try:
+                _refresh_markets()
+            except Exception as exc:
+                print("[market]", type(exc).__name__)
+            _market_wake.wait(20)
 
     def alert_loop():
         previous = {}

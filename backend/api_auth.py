@@ -29,7 +29,7 @@ MERCHANT_READ = {
 CUSTOMER_CONTROLS = {
     "firmware", "page", "pages", "face", "patch", "todos", "timer", "alarm", "locale", "timezone",
     "location", "geo/detect", "weather/refresh", "chime", "quiet", "alert/refresh", "alert/region", "alert/preview",
-    "market/watchlist", "market/range", "command",
+    "market/watchlist", "market/range", "market/preferences", "command",
 }
 
 
@@ -46,7 +46,7 @@ def merchant_allowed(role, method, endpoint):
 def device_allowed(role, method, endpoint, body):
     if role == "owner":
         return True
-    if method == "GET" and endpoint == "firmware":
+    if method == "GET" and endpoint in ("firmware", "market/preferences", "market/search"):
         return role == "customer"
     if method == "GET":
         return role in ("customer", "support", "viewer") and endpoint in ("state", "alert/counties")

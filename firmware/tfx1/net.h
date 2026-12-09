@@ -160,11 +160,15 @@ struct DeviceConfig {
 };
 
 struct MarketSym {
-  String id, ticker, name, state, exch;
-  float price = 0, prev = 0, pct = 0, chg = 0, hi = 0, lo = 0;
+  String id, ticker, state, quality, exch;
+  float price = 0, prev = 0, pct = 0;
   float series[120];
   int n = 0;
   bool stale = false;
+};
+
+struct MarketCandle {
+  float open, high, low, close;
 };
 
 struct TodoItem {
@@ -211,11 +215,23 @@ struct AppState {
   int calRows = 0;
   int8_t cal[6][7];
 
-  // 闹钟
+  enum class MarketChart { Line, Area, Candles };
   MarketSym market[3];
+  MarketCandle marketCandles[30];
+  int marketCandleCount = 0;
   int marketCount = 0;
   int marketRev = -1;
-  String marketRange = "1D";
+  String marketRange = "30D";
+  MarketChart marketChart = MarketChart::Line;
+  bool marketDetail = false;
+  bool marketClockActive = false, marketFetchFailed = false;
+  uint32_t marketLastOk = 0;
+  bool showMarketClock() const {
+    return page == "market" && marketClockActive && online && !marketFetchFailed &&
+           millis() - marketLastOk < 90000;
+  }
+
+  // 闹钟
   bool usColors = true;
   bool wantSelfTest = false;
   bool alarmActive = false;
@@ -829,73 +845,141 @@ inline void buildLocalCalendar(int y, int m, int today) {
 }
 
 // ---------------- 行情（独立通道） ----------------
-inline bool syncMarket() {
-  static unsigned long lastTry = 0;
-  static unsigned long lastErr = 0;
+struct SyncAllocator {
+  void *allocate(size_t n) {
+    void *p=heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+  }
+  void deallocate(void *p) {free(p);}
+  void *reallocate(void *p,size_t n) {return realloc(p,n);}
+};
 
-  unsigned long now = millis();
+// HTTPClient decodes chunked and fixed-length bodies into the same bounded sink.
+struct MarketBody : Stream {
+  static constexpr size_t limit=16384;
+  char *data;
+  size_t used=0;
+  uint32_t started=millis();
+  explicit MarketBody(char *buffer):data(buffer) {}
+  int available() override {return 0;}
+  int read() override {return -1;}
+  int peek() override {return -1;}
+  void flush() override {}
+  size_t write(uint8_t value) override {return write(&value,1);}
+  size_t write(const uint8_t *bytes,size_t size) override {
+    if(size>limit-used || millis()-started>=6000) return 0;
+    memcpy(data+used,bytes,size);
+    used+=size;
+    return size;
+  }
+};
+
+inline bool marketError() {
+  AppGuard lk;
+  bool changed=!app.marketFetchFailed;
+  app.marketFetchFailed=true;
+  return changed;
+}
+
+inline bool marketNumber(JsonVariantConst value,float &out) {
+  if(!value.is<float>()) return false;
+  out=value.as<float>();
+  return isfinite(out);
+}
+
+inline bool applyMarketBody(char *data,size_t bytes) {
+  static BasicJsonDocument<SyncAllocator> mdoc(16384);
+  mdoc.clear();
+  DeserializationError err=deserializeJson(mdoc,data,bytes,DeserializationOption::NestingLimit(5));
+  bool changed=mdoc["changed"] | false;
+  JsonArrayConst symbols=mdoc["symbols"].as<JsonArrayConst>();
+  if(err || !mdoc["rev"].is<int>() || !mdoc["changed"].is<bool>() || (changed && symbols.isNull())) {
+    LOGF("[market] JSON: %s  body=%u B\n",err ? err.c_str() : "schema",(unsigned)bytes);
+    return marketError();
+  }
+
+  AppGuard lk;
+  int rev=mdoc["rev"].as<int>();
+  if(rev<0 || (!changed && rev!=app.marketRev)) return marketError();
+  bool wasClock=app.showMarketClock();
+  bool recovered=app.marketFetchFailed;
+  app.marketLastOk=millis();
+  app.marketFetchFailed=false;
+  app.marketClockActive=mdoc["clock_active"] | false;
+  if(!changed) return recovered || wasClock!=app.showMarketClock();
+
+  app.marketRev=rev;
+  app.marketRange=String(mdoc["range"] | "1D").substring(0,5);
+  const char *chart=mdoc["chart"] | "line";
+  app.marketChart=!strcmp(chart,"candles") ? AppState::MarketChart::Candles :
+                  !strcmp(chart,"area") ? AppState::MarketChart::Area : AppState::MarketChart::Line;
+  app.marketDetail=mdoc["layout"] == "detail";
+  app.marketCount=0;
+  app.marketCandleCount=0;
+  for(JsonObjectConst o : symbols) {
+    if(app.marketCount>=3) break;
+    if(o.isNull()) continue;
+    MarketSym &m=app.market[app.marketCount];
+    m.id=String(o["id"] | "").substring(0,24);
+    m.ticker=String(o["ticker"] | "").substring(0,24);
+    m.state=String(o["state"] | "").substring(0,12);
+    m.quality=String(o["quality"] | "").substring(0,8);
+    m.exch=String(o["exchange"] | "").substring(0,24);
+    m.price=o["price"] | 0.0f;
+    m.prev=o["prev"] | 0.0f;
+    if(!marketNumber(o["pct"],m.pct)) m.pct=NAN;
+    m.stale=o["stale"] | false;
+    m.n=0;
+    for(JsonVariantConst value : o["series"].as<JsonArrayConst>()) {
+      if(m.n>=120) break;
+      float sample;
+      if(marketNumber(value,sample)) m.series[m.n++]=sample;
+    }
+    if(app.marketCount==0) {
+      for(JsonArrayConst row : o["candles"].as<JsonArrayConst>()) {
+        if(app.marketCandleCount>=30) break;
+        MarketCandle candle;
+        if(row.size()!=5 || !row[0].is<uint32_t>() || !row[0].as<uint32_t>() ||
+           !marketNumber(row[1],candle.open) || !marketNumber(row[2],candle.high) ||
+           !marketNumber(row[3],candle.low) || !marketNumber(row[4],candle.close) ||
+           candle.low>min(candle.open,candle.close) || candle.high<max(candle.open,candle.close)) continue;
+        app.marketCandles[app.marketCandleCount++]=candle;
+      }
+    }
+    ++app.marketCount;
+  }
+  return true;
+}
+
+inline bool syncMarket() {
+  static uint32_t lastTry=0;
+  static bool attempted=false;
+
+  uint32_t now=millis();
   String url;
   {
     AppGuard lk;
-    if (app.page != "market") { lastTry = 0; return false; }
-    if (now - lastTry < MARKET_INTERVAL_MS || now - lastErr < 3000) return false;
-    url = cfg.backend + "/device/market?mac=" + WiFi.macAddress() + "&rev=" + String(app.marketRev);
+    if(app.page!="market") {attempted=false; return false;}
+    if(attempted && now-lastTry<(app.marketFetchFailed ? 3000 : MARKET_INTERVAL_MS)) return false;
+    url=cfg.backend+"/device/market?mac="+WiFi.macAddress()+"&rev="+String(app.marketRev)+"&v=2";
   }
-  lastTry = now;
+  lastTry=now;
+  attempted=true;
+
+  static char *buffer=nullptr;
+  if(!buffer) buffer=static_cast<char *>(SyncAllocator().allocate(MarketBody::limit));
+  if(!buffer) return marketError();
 
   HTTPClient http;
   http.setConnectTimeout(2500);
   http.setTimeout(3000);
-  if (!httpBegin(http, url)) return false;
-  int code = http.GET();
-  if (code != 200) { httpClose(http); lastErr = millis(); return false; }
-  String body = http.getString();
+  if(!httpBegin(http,url)) return marketError();
+  int code=http.GET(), expected=http.getSize();
+  MarketBody body(buffer);
+  int received=code==200 && expected<=(int)MarketBody::limit ? http.writeToStream(&body) : -1;
   httpClose(http);
-
-  static DynamicJsonDocument mdoc(8192);
-  mdoc.clear();
-  DeserializationError err = deserializeJson(mdoc, body);
-  if (err) {
-    LOGF("[market] JSON 失败: %s  body=%u B\n", err.c_str(), (unsigned)body.length());
-    lastErr = millis();
-    return false;
-  }
-
-  AppGuard lk;            // 下面开始改 app.market*，与渲染/长轮询互斥
-  app.marketRev = mdoc["rev"] | app.marketRev;
-  if (!(mdoc["changed"] | false)) return false;
-
-  app.marketRange = String((const char*)(mdoc["range"] | "1D"));
-  app.marketCount = 0;
-  JsonArray arr = mdoc["symbols"];
-  if (!arr.isNull()) {
-    for (JsonObject o : arr) {
-      if (app.marketCount >= 3) break;
-      MarketSym& m = app.market[app.marketCount];
-      m.id = String((const char*)(o["id"] | ""));
-      m.ticker = String((const char*)(o["ticker"] | ""));
-      m.name = String((const char*)(o["name"] | ""));
-      m.state = String((const char*)(o["state"] | ""));
-      m.exch = String((const char*)(o["exchange"] | ""));
-      m.price = o["price"] | 0.0f;
-      m.chg = o["chg"] | 0.0f;
-      m.prev = o["prev"] | 0.0f;
-      m.pct = o["pct"] | 0.0f;
-      m.hi = o["high"] | 0.0f;
-      m.lo = o["low"] | 0.0f;
-      m.stale = o["stale"] | false;
-      m.n = 0;
-      JsonArray ser = o["series"];
-      if (!ser.isNull()) {
-        for (JsonVariant v : ser) {
-          if (m.n >= 120) break;
-          m.series[m.n++] = v.as<float>();
-        }
-      }
-      app.marketCount++;
-    }
-  }
-  return true;
+  if(received<=0 || body.used!=(size_t)received || (expected>=0 && received!=expected)) return marketError();
+  return applyMarketBody(body.data,body.used);
 }
 
 // Keep truncated strings valid UTF-8, including place names.
@@ -908,15 +992,6 @@ template<size_t N> inline void copyAlertField(char (&dest)[N], const char *src) 
   memcpy(dest, src, len);
   dest[len] = 0;
 }
-
-struct SyncAllocator {
-  void *allocate(size_t n) {
-    void *p=heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    return p ? p : malloc(n);
-  }
-  void deallocate(void *p) {free(p);}
-  void *reallocate(void *p,size_t n) {return realloc(p,n);}
-};
 
 struct SyncResult {
   const char *io="none", *json="unread";
@@ -1120,7 +1195,6 @@ inline bool applySyncBody(const char *body, bool &changed, SyncResult &result) {
   }
 
   // 行情
-  app.marketRange = String((const char*)(doc["market_range"] | "1D"));
   JsonObject stg = doc["settings"];
   if (!stg.isNull()) {
     const char* cs = stg["color_scheme"] | "us";
@@ -1377,6 +1451,7 @@ inline void netTask(void *) {
       AppGuard lk;
       g_needRender |= app.online;
       app.online = false;
+      app.marketClockActive=false;
       if (!failedAt) failedAt = millis();
       backoff = backoff ? min(backoff * 2, 3000UL) : 300;
     }

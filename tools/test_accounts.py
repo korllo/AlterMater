@@ -43,7 +43,7 @@ class AccountTests(unittest.TestCase):
         from core import device_access
         registry = Path(store.STATE_FILE).parent / "device-keys"
         for suffix in ("00:01", "00:02", "00:31", "00:32", "00:53", "00:54", "06:01", "06:03", "07:01",
-                       "07:02", "07:04", "08:01", "08:02"):
+                       "07:02", "07:04", "08:01", "08:02", "09:01"):
             device_access.register(registry, "02:00:00:00:" + suffix)
         # The HTTP fixtures use loopback, including the LAN address in /admin/state.
         lan = patch.object(server, "_lan_ip", return_value="127.0.0.1")
@@ -615,6 +615,70 @@ class AccountTests(unittest.TestCase):
         final, _ = self.request("GET", "admin/state?mac=" + mac, buyer)
         self.assertEqual(final["pages"]["display_order"], writes[0][1])
         self.assertEqual(final["pages"]["current"], "clock")
+
+    def test_market_preferences_and_legacy_device_payload(self):
+        from core import store
+        _, buyer = self.account("customer", "market-buyer")
+        _, owner = self.account("owner", "market-admin")
+        _, viewer = self.account("viewer", "market-viewer")
+        mac, second = "02:00:00:00:09:01", "02:00:00:00:08:02"
+        self.db.touch_device(mac, "fixture")
+        pair, _ = self.request("GET", "device/bindcode?mac=" + mac, owner)
+        self.request("POST", "portal/bind", buyer, {"code": pair["bind"]["code"]})
+        query = "?mac=" + mac
+        endpoint = "admin/market/preferences" + query
+        initial, _ = self.request("GET", endpoint, buyer)
+        self.request("GET", endpoint, viewer, status=403)
+        self.request("GET", "admin/market/preferences?mac=" + second, buyer, status=403)
+        with patch("server.market.search_stock", return_value=[{"id": "MSFT"}]) as lookup:
+            self.assertEqual(self.request("GET", "admin/market/search" + query + "&q=Microsoft", buyer)[0]["items"],
+                             [{"id": "MSFT"}])
+            lookup.assert_called_once_with("Microsoft")
+        for body in ({"settings": {"chart": "polar"}}, {"settings": {"clock_on_close": 1}},
+                     {"settings": {"primary_symbol": "NOTINLIST"}}, {"range": []},
+                     {"watchlist": [{"id": "XAUUSD=X"}, {"id": "XAU/USD"}]}):
+            self.request("POST", endpoint, buyer, body, status=400)
+        watches = [{"id": ticker} for ticker in ("MSFT", "AAPL", "BTC-USD", "XAU/USD")]
+        expected = [item["id"] for item in initial["watchlist"]]
+        result, _ = self.request("POST", endpoint, buyer, {"watchlist": watches, "range": "30D",
+                                 "settings": {"chart": "candles", "clock_on_close": True, "primary_symbol": "AAPL"},
+                                 "expected_watchlist": expected})
+        self.assertEqual([item["id"] for item in result["market"]["symbols"]], [item["id"] for item in watches])
+        self.assertFalse(result["clock_active"])
+        self.request("POST", endpoint, buyer, {"watchlist": [], "expected_watchlist": expected}, status=409)
+        persisted = store.load(store._path(mac))
+        self.assertEqual(persisted["market_range"], "30D")
+        self.assertEqual(persisted["market_settings"]["chart"], "candles")
+
+        now = store.now_ts()
+        candles = [[now - (60 - i) * 60, 10, 15, 8, 12] for i in range(60)]
+        snap = {"range": "30D", "updated": now, "symbols": [
+            {"id": "AAPL", "price": 12, "state": "CLOSED", "state_verified": True, "quality": "delayed", "candles": candles},
+            {"id": "MSFT", "price": 13, "state": "OVERNIGHT", "quality": "realtime", "candles": candles}]}
+        with store.LOCK:
+            store.for_device(mac)["market"] = snap
+        # Only the institutionally verified primary market can activate the clock.
+        ep = "device/market" + query
+        old, _ = self.request("GET", ep)
+        latest, _ = self.request("GET", ep + "&v=2")
+        self.assertTrue(latest["clock_active"])
+        self.assertNotIn("clock_active", old)
+        self.assertNotIn("candles", old["symbols"][0])
+        self.assertEqual([row["id"] for row in latest["symbols"]], ["MSFT", "AAPL", "BTC-USD"])
+        self.assertEqual(latest["symbols"][0]["state"], "OVERNIGHT")
+        self.assertEqual(latest["symbols"][0]["quality"], "realtime")
+        self.assertEqual(len(latest["symbols"][0]["candles"]), 30)
+        self.assertNotIn("candles", latest["symbols"][1])
+        self.assertIsNone(latest["symbols"][2]["price"])
+        with store.LOCK:
+            snap["updated"] = now - 91
+        expired, _ = self.request("GET", ep + "&v=2&rev=" + str(latest["rev"]))
+        self.assertFalse(expired["changed"])
+        self.assertFalse(expired["clock_active"])
+        self.request("POST", endpoint, buyer, {"settings": {"layout": "detail"}, "watchlist": watches[2:]})
+        detail, _ = self.request("GET", ep + "&v=2")
+        self.assertEqual([row["id"] for row in detail["symbols"]], ["BTC-USD"])
+        self.assertEqual(self.request("GET", endpoint, buyer)[0]["settings"]["primary_symbol"], "")
 
     def test_old_wait_cannot_reclaim_ownership_after_new_sync(self):
         from unittest.mock import patch

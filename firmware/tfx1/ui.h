@@ -415,7 +415,9 @@ inline void render(bool animate = true) {
 
   static String lastKey;
   static unsigned long lastRenderAt = 0;
-  String key = app.page + "|" + (app.page == "clock" ? app.face : "");
+  bool marketClock=app.showMarketClock();
+  bool clockFace=app.page=="clock" || marketClock;
+  String key = app.page + "|" + (clockFace ? app.face : "");
   bool changed = (key != lastKey) && lastKey.length();
   lastKey = key;
   if (changed) {
@@ -429,7 +431,7 @@ inline void render(bool animate = true) {
   drawTopBar();
 
   String p = app.page;
-  if (p == "clock")          drawClockFace();
+  if (clockFace)             drawClockFace();
   else if (p == "calendar")  pageCalendar();
   else if (p == "weather")   pageWeather();
   else if (p == "market")    pageMarket();
@@ -473,6 +475,6 @@ inline void render(bool animate = true) {
 
   app.renderMs = millis() - _rt0;
   app.lastRenderMs = millis();
-  app.renderPage = app.page;
+  app.renderPage = marketClock ? "clock" : app.page;
   app.renderCount++;
 }
