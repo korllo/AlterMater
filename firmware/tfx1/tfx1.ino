@@ -360,7 +360,7 @@ void loop() {
       if (millis() - cancelPressAt >= TOUCH_LONG_MS) {
         setupPhase = SetupPhase::Cancel;
         setupSince = millis();
-        setupMessage = "已取消，设备将返回原有网络设置。";
+        setupMessage = "Setup canceled. The display will return to its previous network.";
         releaseSeen = false;
       }
     }

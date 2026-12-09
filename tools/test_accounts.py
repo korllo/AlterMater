@@ -42,7 +42,7 @@ class AccountTests(unittest.TestCase):
         store.configure(Path(cls.tmp.name) / "runtime")
         from core import device_access
         registry = Path(store.STATE_FILE).parent / "device-keys"
-        for suffix in ("00:01", "00:02", "00:31", "00:32", "00:53", "06:01", "06:03", "07:01",
+        for suffix in ("00:01", "00:02", "00:31", "00:32", "00:53", "00:54", "06:01", "06:03", "07:01",
                        "07:02", "07:04", "08:01", "08:02"):
             device_access.register(registry, "02:00:00:00:" + suffix)
         # The HTTP fixtures use loopback, including the LAN address in /admin/state.
@@ -219,6 +219,31 @@ class AccountTests(unittest.TestCase):
         self.assertEqual([d["id"] for d in rows], devices[:1])
         self.request("POST", url, buyer, dict(body, placement_note="", expected_note="Office 914"))
         self.assertTrue(all(not d["placement_note"] for d in self.request("GET", "portal/me", buyer)[0]["devices"]))
+
+    def test_display_starts_in_english_and_honors_language_changes(self):
+        from core import store
+
+        _, owner = self.account("owner", "display-language")
+        mac = "02:00:00:00:00:54"
+        self.db.touch_device(mac, "tfx1-0.4.3")
+        store.select_device(mac)
+        state = store.current()
+        self.assertEqual(state["locale"], "en-US")
+        state["weather"].update(city="上海", text="多云", temp=18)
+        state["todos"] = [{"id": 1, "text": "用户填写的待办", "done": False}]
+
+        def poll():
+            return self.request("GET", "device/sync?mac=" + mac + "&fw=tfx1-0.4.3")[0]
+
+        payload = poll()
+        self.assertEqual(payload["i18n"]["locale"], "en-US")
+        self.assertEqual((payload["weather"]["city"], payload["weather"]["text"]), ("Shanghai", "Partly cloudy"))
+        self.assertEqual(state["weather"]["text"], "多云")
+        self.assertEqual(payload["todos"][0]["text"], "用户填写的待办")
+        self.request("POST", "admin/locale?mac=" + mac, owner, {"locale": "zh-CN"})
+        payload = poll()
+        self.assertEqual(payload["i18n"]["locale"], "zh-CN")
+        self.assertEqual((payload["weather"]["city"], payload["weather"]["text"]), ("上海", "多云"))
 
     def test_alert_regions_for_bound_devices(self):
         from core import alerts, store

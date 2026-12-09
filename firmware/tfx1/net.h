@@ -201,7 +201,7 @@ struct AppState {
   bool voiceMode = true;
   int chimeVol = 60;
   String chimePreset = "westminster";   // 报时音色，见 audio.h
-  bool localeEn = false;
+  bool localeEn = true;
   String timeFormat = "24h";
   String face = "flip";
   long tzOffset = 28800;
@@ -519,42 +519,42 @@ inline String htmlValue(String value) {
   return value;
 }
 
-static const char SETUP_HEAD[] PROGMEM = R"HTML(<!doctype html><html lang="zh-CN"><head>
+static const char SETUP_HEAD[] PROGMEM = R"HTML(<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TF-X1 · Wi-Fi 配网</title><style>
+<title>TF-X1 · Wi-Fi Setup</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#17272c;font:16px/1.55 system-ui,sans-serif}main{max-width:30rem;margin:auto;padding:32px 20px}
 h1{font-size:26px;margin:0 0 4px}p{margin:8px 0 18px}label{display:block;margin-top:16px;font-weight:600}input,select,button{width:100%;font:inherit;padding:11px;border:1px solid #839598;border-radius:8px;background:white;color:inherit}button{margin-top:16px;background:#105950;color:white;border:0;font-weight:600}button.quiet{background:white;color:#105950;border:1px solid #839598}
 small{color:#425457}p[role=status]{padding:12px;background:#fff;border-left:3px solid #14776b}
-</style></head><body><main><h1>连接家庭 Wi-Fi</h1>)HTML";
+</style></head><body><main><h1>Connect to Wi-Fi</h1>)HTML";
 
 inline void sendSetupPage() {
   String page = FPSTR(SETUP_HEAD);
   if (setupPhase == SetupPhase::Testing || setupPhase == SetupPhase::Joined || setupPhase == SetupPhase::Cancel) {
     page += "<p role=status>" + htmlValue(setupMessage) + "</p>";
-    if (setupPhase == SetupPhase::Testing) page += "<script>setTimeout(()=>location.replace('/'),1800)</script><noscript><a href='/'>刷新连接状态</a></noscript>";
+    if (setupPhase == SetupPhase::Testing) page += "<script>setTimeout(()=>location.replace('/'),1800)</script><noscript><a href='/'>Refresh connection status</a></noscript>";
   } else {
-    page += "<p>选择 2.4 GHz 网络。手机提示热点无互联网时，请保持连接。</p>";
+    page += "<p>Choose a 2.4 GHz network. If your phone says the hotspot has no internet access, stay connected.</p>";
     if (setupMessage.length()) page += "<p role=status>" + htmlValue(setupMessage) + "</p>";
-    page += R"HTML(<form method="post" action="/save"><label for="network">可用网络</label>
-<select id="network" name="network"><option value="">手动输入或隐藏网络</option></select>
-<small id="scan">正在扫描附近的 Wi-Fi…</small>
-<label for="ssid">手动输入网络名称</label><input id="ssid" name="ssid" maxlength="32" autocapitalize="off" spellcheck="false">
-<label for="pass">Wi-Fi 密码</label><input id="pass" name="pass" type="password" maxlength="64" autocomplete="new-password">
-<small>开放网络请留空。只有连接成功后才会保存。</small>)HTML";
-    page += "<input type=hidden name=token value=\"" + setupToken + "\"><button>测试并保存</button></form>";
+    page += R"HTML(<form method="post" action="/save"><label for="network">Available networks</label>
+<select id="network" name="network"><option value="">Enter a network manually</option></select>
+<small id="scan">Scanning for nearby networks…</small>
+<label for="ssid">Network name (for manual setup)</label><input id="ssid" name="ssid" maxlength="32" autocapitalize="off" spellcheck="false">
+<label for="pass">Wi-Fi password</label><input id="pass" name="pass" type="password" maxlength="64" autocomplete="new-password">
+<small>Leave the password blank for an open network. Settings are saved after the display connects.</small>)HTML";
+    page += "<input type=hidden name=token value=\"" + setupToken + "\"><button>Test and Save</button></form>";
     page += R"HTML(<script>
 const pick=document.querySelector('#network'), manual=document.querySelector('#ssid'), note=document.querySelector('#scan');
 pick.onchange=()=>{ manual.disabled=!!pick.value; if(pick.value) manual.value=''; };
 async function networks(){try{let r=await fetch('/networks',{cache:'no-store'}), d=await r.json();
 if(d.busy){setTimeout(networks,900);return}
 for(const n of d.names)pick.add(new Option(n,n));
-note.textContent=d.names.length?'找不到时可手动输入。':'未发现网络，可手动输入名称。';
-}catch(e){note.textContent='扫描未完成，可手动输入名称。'}}networks();
+note.textContent=d.names.length?'If your network is missing, enter its name manually.':'No networks found. Enter your network name manually.';
+}catch(e){note.textContent='Scan unavailable. Enter your network name manually.'}}networks();
 </script>)HTML";
   }
   if (setupPhase != SetupPhase::Joined && setupPhase != SetupPhase::Cancel)
     page += "<form method=post action=/cancel><input type=hidden name=token value=\"" + setupToken +
-            "\"><button class=quiet>取消并返回设备</button></form>";
+            "\"><button class=quiet>Cancel Setup</button></form>";
   page += "</main></body></html>";
   portal.send(200, "text/html; charset=utf-8", page);
 }
@@ -650,7 +650,7 @@ inline void startPortal(bool retrySavedWiFi = false) {
             (setupPass.length() && setupPass.length() < 8)) {
           setupPass = "";
           setupPhase = SetupPhase::Failed;
-          setupMessage = "网络名称须为 1–32 字节。加密网络密码须为 8–63 个字符或 64 位十六进制密钥。";
+          setupMessage = "Use a network name of 1–32 bytes and a password of 8–63 characters or a 64-digit hexadecimal key.";
         } else {
           esp_wifi_scan_stop();
           WiFi.scanDelete();
@@ -659,7 +659,7 @@ inline void startPortal(bool retrySavedWiFi = false) {
           g_retrySavedWiFi = false;
           setupSince = millis();
           setupPhase = SetupPhase::Testing;
-          setupMessage = "正在验证 Wi-Fi 并等待路由器分配地址，最多约 25 秒。如果热点短暂断开，请重新连接后刷新。";
+          setupMessage = "Checking Wi-Fi and waiting for an IP address. This can take up to 25 seconds. If the hotspot disconnects, reconnect and refresh this page.";
         }
       }
       portal.sendHeader("Location", "/");
@@ -670,7 +670,7 @@ inline void startPortal(bool retrySavedWiFi = false) {
       if (setupPhase != SetupPhase::Joined) {
         setupPhase = SetupPhase::Cancel;
         setupSince = millis();
-        setupMessage = "已取消，设备将返回原有网络设置。";
+        setupMessage = "Setup canceled. The display will return to its previous network.";
       }
       sendSetupPage();
     });
@@ -772,12 +772,12 @@ inline void servePortalLoop() {
       setupPass = "";
       setupSince = millis();
       setupPhase = saved ? SetupPhase::Joined : SetupPhase::Failed;
-      setupMessage = saved ? "Wi-Fi 连接成功，设置已保存。设备会在 10 秒内重启，手机可返回家庭网络。" :
-                             "已连接 Wi-Fi，但设备保存失败，原设置仍保留。请重试。";
+      setupMessage = saved ? "Connected. Wi-Fi settings saved. The display will restart within 10 seconds. You can reconnect your phone to your usual network." :
+                             "Connected, but the display could not save the network. The previous settings are still saved. Please try again.";
       if (!saved) beginSavedNetwork();
     } else if (millis() - setupSince >= 25000) {
-      setupMessage = WiFi.status() == WL_NO_SSID_AVAIL ? "找不到这个网络。请检查 2.4 GHz 网络名称后重试。" :
-          "未能连接或取得地址。请核对密码、路由器的 2.4 GHz 设置和 DHCP，再试一次。原设置已保留。";
+      setupMessage = WiFi.status() == WL_NO_SSID_AVAIL ? "Network not found. Check the 2.4 GHz network name and try again." :
+          "Could not connect or obtain an IP address. Check the password, 2.4 GHz settings, and DHCP, then try again. The previous settings are still saved.";
       setupPhase = SetupPhase::Failed;
       setupPass = "";
       WiFi.disconnect(false, false);
@@ -1038,7 +1038,7 @@ inline bool applySyncBody(const char *body, bool &changed, SyncResult &result) {
     I18N["months"] = i18n["months"];
     I18N["labels"] = i18n["labels"];
     i18nReady = true;
-    const char* loc = i18n["locale"] | "zh-CN";
+    const char* loc = i18n["locale"] | "en-US";
     app.localeEn = (strcmp(loc, "en-US") == 0);
   }
 

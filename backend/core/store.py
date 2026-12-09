@@ -60,7 +60,7 @@ def _notify():
 
 DEFAULT_STATE = {
     "rev": 1,
-    "locale": "zh-CN",
+    "locale": "en-US",
     "time_format": "24h",
     "face": "flip",
     "location": {

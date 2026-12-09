@@ -606,7 +606,9 @@ class Handler(BaseHTTPRequestHandler):
             "changed": bool(payload.get("changed")), "page": dev_page,
             "server_page": store.current()["pages"]["current"], "diag": diag,
         })
-        return copy.deepcopy(payload)
+        payload = copy.deepcopy(payload)
+        i18n.english_device_data(payload)
+        return payload
 
     def _device_sync(self, qs):
         """一次完整同步。调用方需持有 LOCK。"""

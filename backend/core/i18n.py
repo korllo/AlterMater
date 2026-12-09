@@ -5,7 +5,51 @@
 所以切换语言不需要重新编译固件。
 """
 
+import re
+
 LOCALES = ("zh-CN", "en-US")
+
+_HAN = re.compile(r"[\u3400-\u9fff]")
+_CITY_EN = {
+    "上海": "Shanghai", "北京": "Beijing", "天津": "Tianjin", "重庆": "Chongqing",
+    "广州": "Guangzhou", "深圳": "Shenzhen", "杭州": "Hangzhou", "南京": "Nanjing",
+    "西安": "Xi'an", "武汉": "Wuhan", "成都": "Chengdu", "苏州": "Suzhou",
+    "长沙": "Changsha", "郑州": "Zhengzhou", "青岛": "Qingdao", "济南": "Jinan",
+    "宁波": "Ningbo", "厦门": "Xiamen", "福州": "Fuzhou", "香港": "Hong Kong",
+    "澳门": "Macao", "台北": "Taipei", "纽约": "New York", "洛杉矶": "Los Angeles",
+    "旧金山": "San Francisco", "芝加哥": "Chicago", "西雅图": "Seattle",
+    "休斯敦": "Houston", "休斯顿": "Houston", "波士顿": "Boston",
+    "伦敦": "London", "东京": "Tokyo", "首尔": "Seoul", "新加坡": "Singapore",
+}
+_WEATHER_EN = tuple((re.compile(pattern), text) for pattern, text in (
+    ("雷", "Thunderstorms"), ("冰雹", "Hail"), ("冻雨", "Freezing rain"),
+    ("雨夹雪", "Rain and snow"), ("雪", "Snow"), ("暴雨|大雨", "Heavy rain"),
+    ("阵雨", "Rain showers"), ("小雨|毛毛雨", "Light rain"), ("雨", "Rain"),
+    ("雾", "Fog"), ("霾", "Haze"), ("沙|尘", "Dust"), ("多云|间晴", "Partly cloudy"),
+    ("阴", "Overcast"), ("晴", "Clear"), ("风", "Windy"),
+))
+_TIMER_EN = {"专注": "Focus", "倒计时": "Timer"}
+
+
+def english_device_data(payload):
+    """Translate provider and built-in strings on the wire, without changing stored state."""
+    if payload.get("locale") != "en-US":
+        return
+    weather = payload.get("weather")
+    if weather:
+        city = weather.get("city") or ""
+        text = weather.get("text") or ""
+        if _HAN.search(city):
+            city = _CITY_EN.get(city.strip().removesuffix("特别行政区").removesuffix("市"), "")
+        if _HAN.search(text):
+            text = next((label for pattern, label in _WEATHER_EN if pattern.search(text)), "")
+        payload["weather"] = dict(weather, city=city, text=text)
+    for timer in payload.get("timers", []):
+        if timer.get("label") in _TIMER_EN:
+            timer["label"] = _TIMER_EN[timer["label"]]
+    item = payload.get("next_reminder")
+    if item and item.get("kind") == "timer" and item.get("label") in _TIMER_EN:
+        payload["next_reminder"] = dict(item, label=_TIMER_EN[item["label"]])
 
 T = {
     "zh-CN": {
