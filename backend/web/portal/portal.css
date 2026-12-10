@@ -49,6 +49,7 @@
 .layout-options { display: flex; gap: 0 12px; flex-wrap: wrap; }
 .layout-options label { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; font-size: 13px; cursor: pointer; }
 .layout-options input { width: 16px; height: 16px; margin: 0; accent-color: var(--blue); }
+.layout-option-hint { margin: 0 0 4px 21px; }
 .layout-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 #layoutStatus { color: var(--ink-2); font-size: 13px; }
 #layoutCapability { margin: 10px 0 0; }

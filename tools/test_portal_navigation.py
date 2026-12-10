@@ -67,6 +67,7 @@ window.fetch=async(input,opts={})=>{
  }
  else if(p==='/api/v1/admin/face')st.face=body.face;
  else if(p==='/api/v1/admin/pages')st.pages.display_order=body.display_order;
+ else if(p==='/api/v1/admin/page')st.pages.current=st.device.page=body.page;
  else if(p==='/api/v1/admin/alarm'&&body.action==='add')st.alarms.push({id:11,...body});
  else if(p==='/api/v1/admin/alarm')st.alarms=[];
  else if(p==='/api/v1/portal/profile')Object.assign(account,body);
@@ -219,6 +220,23 @@ CASES = {
       await wait(()=>q('[data-link-info]').textContent==='No desktop relay paired.','relay disconnected');
       check(q('[data-link-secret]').hidden,'old pairing token is removed from the screen');
       check(calls.filter(c=>c.p.endsWith('/agent-link')).every(c=>c.mac===B),'relay always targets selected device');
+    """),
+    'agent_display_page': ('portal/index.html', '?mac=02:00:00:00:00:02#display', """
+      const checkbox=()=>q('input[data-page="agent"]');
+      await wait(checkbox,'Agent Status Lights checkbox');
+      check(!checkbox().checked&&checkbox().closest('label').textContent.includes('Agent Status Lights'),
+        'named opt-in display page');
+      check(q('#agentPageHint').textContent.includes('Needs you'),'full-screen page description');
+      checkbox().click();
+      for(let n=0;n<3;n++)q('#pageOrder [data-page="agent"][data-layout-action="up"]').click();
+      check(q('#pageOrder li:first-child').textContent.includes('Agent Status Lights'),'Agent can be Home');
+      q('#savePages').click();
+      await wait(()=>q('#pg [data-p="agent"]'),'saved display switch');
+      const save=calls.find(c=>c.p.endsWith('/pages'));
+      check(save.mac===B&&save.body.display_order.join(',')==='agent,clock,weather,todo','saved order and device');
+      q('#pg [data-p="agent"]').click();
+      await wait(()=>q('#pg [data-p="agent"]').getAttribute('aria-pressed')==='true','Agent page selected');
+      check(calls.find(c=>c.p.endsWith('/page')).body.page==='agent','firmware page identifier retained');
     """),
     'desktop_pairing': ('portal/index.html', '#agent-lights?request=fixture', """
       await wait(()=>q('[data-desktop-approve]')&&!q('[data-desktop-approve]').hidden,'browser approval');

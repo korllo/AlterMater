@@ -24,6 +24,12 @@ automatic display status. The display can stay on wall power.
 for the account replaces the current one. Discovery needs the local network to
 allow UDP between devices. Guest networks may isolate clients.
 
+To add a full-screen status page, open **Display & Clock Faces**, select
+**Agent Status Lights** under **Choose Pages**, and click **Save Display Pages**.
+Use **Move up** and **Move down** to change the order. Move it to the top to
+make it Home, or use **Switch Pages → Agent Status Lights** to show
+it immediately. From the display, tap to cycle through your saved pages.
+
 To build a standalone copy, run
 `python tools/build_agent_lights_bat.py PATH/TFX1-Agent-Lights.bat`.
 The standalone file contains the relay code.

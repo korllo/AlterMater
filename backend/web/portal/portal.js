@@ -39,7 +39,8 @@
     };
   }
 
-  const pageName = (key) => state.webLabels?.web?.["page_" + key] || key;
+  const AGENT_PAGE_NAME = "Agent Status Lights";
+  const pageName = (key) => key === "agent" ? AGENT_PAGE_NAME : state.webLabels?.web?.["page_" + key] || key;
   const faceName = (id) => state.webLabels?.faces?.find((face) => face.id === id)?.name || id;
   const translationRequests = new Map();
 
@@ -57,7 +58,8 @@
   const PAGE_GROUPS = [
     ["Everyday", ["clock", "weather", "calendar"]],
     ["Productivity", ["todo", "timer"]],
-    ["Advanced", ["agent", "market"]],
+    ["Agent", ["agent"]],
+    ["Advanced", ["market"]],
   ];
   const savedPages = (d) => window.Preview.displayOrder(d?.pages);
   function visiblePage(d) {
@@ -352,7 +354,8 @@
           <button class="btn btn-quiet btn-sm" data-desktop-disconnect type="button" hidden>Disconnect computer</button>
         </div>
         <p role="status" data-desktop-status>Checking relay…</p>
-        <p class="fine">First time? Download and run the Windows relay once, then confirm pairing here.</p>
+        <p class="fine">First time? Download and run the Windows relay once, then confirm pairing here.
+          <a href="#display">Add the status page to your display</a>.</p>
         <div class="agent-lights-row">
           <span class="agent-light" data-desktop-light data-agent-state="idle"><span class="agent-light-dot" aria-hidden="true"></span><span>Offline</span></span>
           <span class="agent-light" data-agent-state="working"><span class="agent-light-dot" aria-hidden="true"></span><span>Working</span></span>
@@ -555,8 +558,11 @@
     </li>`).join("");
     $("#pageCatalog").innerHTML = PAGE_GROUPS.map(([name, pages]) => `<fieldset><legend>${name}</legend>
       <div class="layout-options">${pages.map(id => `<label><input type="checkbox" data-layout-action="toggle" data-page="${id}"
+        ${id === "agent" ? 'aria-describedby="agentPageHint"' : ""}
         ${order.includes(id) ? "checked" : ""} ${savingLayout || (order.length === 1 && id === order[0]) ? "disabled" : ""}>
-        ${esc(pageName(id))}</label>`).join("")}</div></fieldset>`).join("");
+        ${esc(pageName(id))}</label>`).join("")}</div>
+        ${pages.includes("agent") ? '<p class="fine layout-option-hint" id="agentPageHint">A full screen for Working, Needs you, and Turn complete.</p>' : ""}
+        </fieldset>`).join("");
     $("#savePages").disabled = !dirty || savingLayout;
     $("#savePages").textContent = savingLayout ? "Saving…" : "Save Display Pages";
     $("#reloadPages").hidden = !layoutDraft;
