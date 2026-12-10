@@ -1,0 +1,24 @@
+Regression-first verification against candidate parent 7e144e2583f5bab1c316f5acedbf7f58e04378d7
+Only the seven new test methods were added; implementation was not yet changed.
+
+Command: python -m unittest discover -s tests -p 'test_device_runtime_hardening.py' -v
+Exit: 1
+Ran 25 tests in 0.124s
+
+FAILED (errors=24)
+
+Observed enum/provision/market failures: TypeError: unhashable type: 'list' or 'dict'.
+The 24 errors include subtest failures, not 24 distinct new test methods.
+
+Command: python -m unittest discover -s tests -p 'test_device_http.py' -v
+Exit: 1
+Ran 36 tests in 1.303s
+
+FAILED (failures=15, errors=6)
+
+Observed HTTP defects: malformed ignored mac / exponent overflow accepted with HTTP 200;
+unsafe-file admission and active wait raised RemoteDisconnected; five admission paths
+fell through server.handle_error. Failure/error counts include subtests.
+
+After fixes, all 89 tests passed on f5092fd455cb08b50b93bb5e6368f7d27247acce.
+Complete successful output: device-http-tests.txt.

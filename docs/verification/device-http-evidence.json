@@ -1,58 +1,108 @@
 {
-  "recorded_at": "2026-12-08T15:04:00+08:00",
-  "main_baseline": "e570a83792167396786c9c7413b7fe1fbb7b4290",
-  "tested_code_commit": "069bbb234d6ad94c964e352303a673af52985f04",
-  "tested_code_tree": "73a72f1456e459b4ba2088997b7aa9ce0dc63bcd",
-  "test_first_commit": "bec537593d72f5a3ebbefcc4ee39cee5bcd004ca",
-  "scope": "Independent synthetic SQLite runtime and loopback HTTP/TLS candidate; production Portal/PostgreSQL/firmware integration NOT_RUN",
+  "recorded_at_utc": "2026-12-10T14:29:08.310038+00:00",
+  "recorded_at_user_timezone": "2026-12-10T06:29:08.310038-08:00",
+  "tested_code_commit": "f5092fd455cb08b50b93bb5e6368f7d27247acce",
+  "tested_code_tree": "c4e02f265ade838644dc04078b1d7ac0b48af0d6",
+  "candidate_parent": "7e144e2583f5bab1c316f5acedbf7f58e04378d7",
+  "original_branch_base": "e570a83792167396786c9c7413b7fe1fbb7b4290",
+  "reviewed_main": "25f48c72ca59ceafa52815ec37a0487c1b613c9f",
+  "scope": "Isolated candidate regression; separate selected main synthetic tests; no integration",
   "environment": {
-    "runner_image": "ubuntu-26.04",
-    "runner_image_version": "20261129.15.1",
     "python": "3.12.16",
-    "openssl_cli_required_for_tls_tests": true,
-    "tls_tests_skipped": 0,
-    "sqlite_version": "not recorded by CI"
+    "sqlite": "3.53.1",
+    "openssl": "OpenSSL 3.5.9 29 Sep 2026",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "execution": "local scratch environment, not GitHub Actions"
   },
-  "github_actions": {
-    "run_id": 48011781025,
-    "run_url": "https://github.com/korllo/AlterMater/actions/runs/48011781025",
-    "backend_job_id": 147291185836,
-    "shell_job_id": 147291185404,
-    "conclusion": "success",
-    "unittest_command": "python -m unittest discover -s tests -v",
-    "tests": 82,
+  "candidate_tests": {
+    "command": "python -m unittest discover -s tests -v",
+    "tests": 89,
     "failures": 0,
     "errors": 0,
     "skipped": 0,
-    "duration_seconds": 2.93,
-    "syntax_check": "success",
-    "candidate_unittest": "success",
-    "import_boot_smoke": "success",
-    "bash_syntax": "success",
-    "systemd_lint": "success"
+    "exit_code": 0,
+    "duration_seconds": 1.917,
+    "counts": {
+      "tests/test_device_http.py": 36,
+      "tests/test_device_http_tls.py": 9,
+      "tests/test_device_runtime.py": 19,
+      "tests/test_device_runtime_hardening.py": 25
+    },
+    "output": "device-http-tests.txt"
   },
-  "counts": {
-    "tests/test_device_runtime.py": 19,
-    "tests/test_device_http.py": 32,
-    "tests/test_device_http_tls.py": 9,
-    "tests/test_device_runtime_hardening.py": 22
+  "main_selected_tests": {
+    "commit": "25f48c72ca59ceafa52815ec37a0487c1b613c9f",
+    "command": "python docs/verification/run-main-subset.py /path/to/separate/main/checkout",
+    "modules": [
+      "tools.test_account_lifecycle",
+      "tools.test_accounts",
+      "tools.test_device_runtime"
+    ],
+    "tests": 33,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "exit_code": 0,
+    "duration_seconds": 1.166,
+    "storage": "temporary SQLite and synthetic device state",
+    "network": "loopback-only socket audit hook",
+    "blocked_network_attempts": 0,
+    "tracked_checkout_clean": true,
+    "output": "device-main-tests.txt"
+  },
+  "regression_first": {
+    "new_test_methods": 7,
+    "baseline": "7e144e2583f5bab1c316f5acedbf7f58e04378d7",
+    "baseline_tests_passed": 82,
+    "runtime_red": {
+      "tests": 25,
+      "failures": 0,
+      "errors_including_subtests": 24,
+      "exit_code": 1
+    },
+    "http_red": {
+      "tests": 36,
+      "failures_including_subtests": 15,
+      "errors_including_subtests": 6,
+      "exit_code": 1
+    },
+    "summary": "device-http-red-summary.txt"
+  },
+  "additional_checks": {
+    "compileall_backend_tests_runner_exit": 0,
+    "git_diff_check_exit": 0,
+    "published_code_tree_equals_local_staged_tree": true,
+    "production_shared_firmware_ci_changes_this_round": []
+  },
+  "github_actions": {
+    "head": "f5092fd455cb08b50b93bb5e6368f7d27247acce",
+    "pull_request_runs_observed": 0,
+    "status": "NOT_RUN",
+    "mergeable": false,
+    "mergeable_state": "dirty",
+    "conflict_paths": [
+      ".github/workflows/ci.yml"
+    ],
+    "note": "No fresh run observed on tested code head. Shared CI conflict remains for A0; old 82-test CI is historical."
   },
   "tested_blobs": {
-    "backend/core/device_runtime.py": "54bd167d65d4b3b0628b1b6305e87186dae4816e",
-    "tests/test_device_runtime.py": "9e35b3f9d15e456568310977397ade2ddad5ea4b",
-    "tests/test_device_http.py": "2779991cd9c76d6b5fae0bc2980f27f3afc4de3f",
+    "backend/core/device_runtime.py": "fa9c4b39288c4d341a68cc0fc7776494438ebfc3",
+    "backend/device_http_candidate.py": "3e65f03f36fc05de6b6b9882eac8d93fb41b5e28",
+    "backend/core/i18n.py": "05b558eedb703837b7c0201fcac748de1d48bbc4",
+    "tests/test_device_http.py": "f90e702fca067ee09b8ce0aedc27e2a38f7d43cf",
     "tests/test_device_http_tls.py": "c9f6cbdfeaf9d9ef0e30fe83cdde6ecc28d8c138",
-    "tests/test_device_runtime_hardening.py": "3920b978badad7a6e86960cd7d60472d4dcae1f9",
-    ".github/workflows/ci.yml": "113f09f4e44c99d77cf6dadd493066a79449c9d4"
+    "tests/test_device_runtime.py": "9e35b3f9d15e456568310977397ade2ddad5ea4b",
+    "tests/test_device_runtime_hardening.py": "a540d85092b23e30ccb53af7655db9bdf5a450b6",
+    "docs/verification/run-main-subset.py": "b047b2889c78d3166d1fb76c56847884ce8e3406"
   },
+  "workflow_blob_unchanged_since_candidate_parent": "113f09f4e44c99d77cf6dadd493066a79449c9d4",
   "not_run": [
-    "production Portal session/device binding or revocation integration",
-    "native PostgreSQL transactions, schema, migration, LISTEN/NOTIFY and backup/restore",
-    "production database or customer data",
-    "firmware compilation and ArduinoJson parsing on the pinned build",
-    "ESP32 CA loading, trusted time bootstrap, hostname/redirect verification",
-    "OTA signature verification",
-    "physical hardware",
-    "deployment or production migration"
+    "candidate integration with main Portal/device authority/store/ack1",
+    "full latest-main tools suite or combined merge-result tests",
+    "native PostgreSQL multi-connection transactions and verified remote PG TLS",
+    "production schema migration, database or customer data",
+    "firmware build/ArduinoJson validation on target",
+    "ESP32 TLS/time/hostname/redirect/OTA hardware acceptance",
+    "deployment, hardware access or flashing"
   ]
 }

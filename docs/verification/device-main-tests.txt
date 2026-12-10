@@ -1,0 +1,41 @@
+{"main_sha": "25f48c72ca59ceafa52815ec37a0487c1b613c9f", "modules": ["tools.test_account_lifecycle", "tools.test_accounts", "tools.test_device_runtime"], "storage": "temporary synthetic SQLite/state", "network": "loopback-only audit hook"}
+test_first_owner_is_local_and_atomic (tools.test_account_lifecycle.AccountLifecycleTests.test_first_owner_is_local_and_atomic) ... ok
+test_password_change_session_revocation_and_old_login_check (tools.test_account_lifecycle.AccountLifecycleTests.test_password_change_session_revocation_and_old_login_check) ... ok
+test_profile_keeps_login_identity_and_feedback_is_scoped (tools.test_account_lifecycle.AccountLifecycleTests.test_profile_keeps_login_identity_and_feedback_is_scoped) ... ok
+test_repeat_registration_and_binding_choose_exactly_one_owner (tools.test_account_lifecycle.AccountLifecycleTests.test_repeat_registration_and_binding_choose_exactly_one_owner) ... ok
+test_session_digest_migration_is_atomic_and_existing_cookies_work (tools.test_account_lifecycle.AccountLifecycleTests.test_session_digest_migration_is_atomic_and_existing_cookies_work) ... ok
+test_smtp_failure_allows_fresh_request_without_claiming_delivery (tools.test_account_lifecycle.AccountLifecycleTests.test_smtp_failure_allows_fresh_request_without_claiming_delivery) ... ok
+test_validation_and_code_consumption_are_serialized (tools.test_account_lifecycle.AccountLifecycleTests.test_validation_and_code_consumption_are_serialized) ... ok
+test_alert_regions_for_bound_devices (tools.test_accounts.AccountTests.test_alert_regions_for_bound_devices) ... ok
+test_binding_and_target_selection (tools.test_accounts.AccountTests.test_binding_and_target_selection) ... ok
+test_customer_root_and_separate_admin_and_developer_routes (tools.test_accounts.AccountTests.test_customer_root_and_separate_admin_and_developer_routes) ... ok
+test_demo_with_pg_configured (tools.test_accounts.AccountTests.test_demo_with_pg_configured) ... ok
+test_desktop_pairing_nearby_delivery_and_new_display_binding (tools.test_accounts.AccountTests.test_desktop_pairing_nearby_delivery_and_new_display_binding) ... ok
+test_device_name_and_revocable_hook_relay_reach_only_paired_display (tools.test_accounts.AccountTests.test_device_name_and_revocable_hook_relay_reach_only_paired_display) ... ok
+test_device_placement_follows_device_and_owner (tools.test_accounts.AccountTests.test_device_placement_follows_device_and_owner) ... ok
+test_display_pairing_code_requires_device_key_and_expires (tools.test_accounts.AccountTests.test_display_pairing_code_requires_device_key_and_expires) ... [device] authentication refused; header count: 0
+ok
+test_display_starts_in_english_and_honors_language_changes (tools.test_accounts.AccountTests.test_display_starts_in_english_and_honors_language_changes) ... ok
+test_english_preview_and_device_result (tools.test_accounts.AccountTests.test_english_preview_and_device_result) ... ok
+test_firmware_release_and_receipts_for_bound_devices (tools.test_accounts.AccountTests.test_firmware_release_and_receipts_for_bound_devices) ... ok
+test_first_buyer_from_email_to_bound_device (tools.test_accounts.AccountTests.test_first_buyer_from_email_to_bound_device) ... ok
+test_market_preferences_and_legacy_device_payload (tools.test_accounts.AccountTests.test_market_preferences_and_legacy_device_payload) ... ok
+test_old_wait_cannot_reclaim_ownership_after_new_sync (tools.test_accounts.AccountTests.test_old_wait_cannot_reclaim_ownership_after_new_sync) ... ok
+test_page_layout_management_and_device_compatibility (tools.test_accounts.AccountTests.test_page_layout_management_and_device_compatibility) ... ok
+test_reminder_settings_capacity_and_capability_protocol (tools.test_accounts.AccountTests.test_reminder_settings_capacity_and_capability_protocol) ... ok
+test_roles (tools.test_accounts.AccountTests.test_roles) ... ok
+test_sessions_and_account_fields (tools.test_accounts.AccountTests.test_sessions_and_account_fields) ... ok
+test_setup_pairing_code_survives_reconnect_and_cannot_claim_paired_display (tools.test_accounts.AccountTests.test_setup_pairing_code_survives_reconnect_and_cannot_claim_paired_display) ... ok
+test_two_page_editors_race_with_the_same_expected_order (tools.test_accounts.AccountTests.test_two_page_editors_race_with_the_same_expected_order) ... ok
+test_display_order_migration_and_new_devices (tools.test_device_runtime.DeviceRuntimeTests.test_display_order_migration_and_new_devices) ... ok
+test_legacy_delivery_and_upgrade (tools.test_device_runtime.DeviceRuntimeTests.test_legacy_delivery_and_upgrade) ... ok
+test_queue_retries_and_ack_survive_restart (tools.test_device_runtime.DeviceRuntimeTests.test_queue_retries_and_ack_survive_restart) ... ok
+test_separate_state_and_expired_timer (tools.test_device_runtime.DeviceRuntimeTests.test_separate_state_and_expired_timer) ... ok
+test_timer_and_unsupported_or_expired_audio_commands (tools.test_device_runtime.DeviceRuntimeTests.test_timer_and_unsupported_or_expired_audio_commands) ... ok
+test_unselected_queued_page_never_overrides_clock_or_reminders (tools.test_device_runtime.DeviceRuntimeTests.test_unselected_queued_page_never_overrides_clock_or_reminders) ... ok
+
+----------------------------------------------------------------------
+Ran 33 tests in 1.166s
+
+OK
+{"tests": 33, "failures": 0, "errors": 0, "skipped": 0, "blocked_network_attempts": 0, "tracked_checkout_clean": true}
