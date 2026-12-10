@@ -658,6 +658,7 @@ class AccountTests(unittest.TestCase):
         self.request("POST", report, body={"mac": mac, "state": "done"}, status=401, extra_headers=headers)
 
     def test_desktop_pairing_nearby_delivery_and_new_display_binding(self):
+        _, owner = self.account("owner", "desktop-legacy-owner")
         _, buyer = self.account("customer", "desktop-buyer")
         _, other = self.account("customer", "desktop-other")
         first, second, new, foreign = (f"02:00:00:00:11:{i:02d}" for i in range(1, 5))
@@ -683,6 +684,11 @@ class AccountTests(unittest.TestCase):
                      extra_headers={"Authorization": "Bearer " + "x" * 43})
         self.assertTrue(self.request("POST", exchange, body={"request": request}, extra_headers=headers)[0]["paired"])
         self.assertEqual(self.request("GET", endpoint + "?request=" + request, buyer)[0]["request_state"], "paired")
+        self.request("POST", f"admin/agent?mac={first}", owner, {"state": "thinking", "slot": ""})
+        self.request("POST", report, body={"state": "idle", "nearby": [first], "has_recent_events": False},
+                     extra_headers=headers)
+        self.assertEqual(self.request("GET", f"device/sync?mac={first}&fw=tfx1-0.4.11")[0]["agent"]["state"], "idle")
+        self.assertIs(self.request("GET", endpoint, buyer)[0]["has_recent_events"], False)
         self.request("POST", report, body={"state": "waiting", "nearby": [first, second, new, foreign]}, extra_headers=headers)
         status = self.request("GET", endpoint, buyer)[0]
         self.assertEqual(status["state"], "waiting")

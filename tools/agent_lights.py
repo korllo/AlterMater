@@ -98,12 +98,16 @@ def record(source, payload, now=None):
         db.execute("DELETE FROM sessions WHERE id NOT IN (SELECT id FROM sessions ORDER BY updated DESC LIMIT 128)")
 
 
-def aggregate(now=None):
+def recent_status(now=None):
     now = time.time() if now is None else now
     with closing(database()) as db:
         rows = db.execute("SELECT state,updated FROM sessions WHERE updated>=?", (now - 8 * 3600,)).fetchall()
     active = {state for state, updated in rows if state != "done" or updated >= now - 90}
-    return next((state for state in ("waiting", "working", "done") if state in active), "idle")
+    return next((state for state in ("waiting", "working", "done") if state in active), "idle"), bool(rows)
+
+
+def aggregate(now=None):
+    return recent_status(now)[0]
 
 
 def atomic_write(path, data):
@@ -163,9 +167,12 @@ def post(config, path, data):
         return json.loads(raw) if raw else None
 
 
-def send(config, state, nearby=()):
+def send(config, state, nearby=(), recent_events=None):
     if config.get("mode") == "desktop":
-        return post(config, "desktop/status", {"nearby": list(nearby), "state": state})
+        body = {"nearby": list(nearby), "state": state}
+        if recent_events is not None:
+            body["has_recent_events"] = recent_events
+        return post(config, "desktop/status", body)
     return post(config, "status", {"mac": config["mac"], "state": state})
 
 
@@ -187,21 +194,31 @@ def nearby_displays():
             try:
                 conn.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
                 conn.bind((address, 0))
-                conn.sendto(probe, ("255.255.255.255", 42175))
                 sockets.append(conn)
             except OSError:
                 conn.close()
-        deadline = time.monotonic() + .7
-        while sockets and time.monotonic() < deadline and len(found) < 32:
-            ready, _, _ = select.select(sockets, [], [], max(0, deadline - time.monotonic()))
-            for conn in ready:
+        for _ in range(2):
+            active = []
+            for conn in sockets:
                 try:
-                    payload, _ = conn.recvfrom(128)
+                    conn.sendto(probe, ("255.255.255.255", 42175))
+                    active.append(conn)
                 except OSError:
                     continue
-                mac = payload[len(signature):]
-                if payload.startswith(signature) and re.fullmatch(rb"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
-                    found.add(mac.decode("ascii"))
+            deadline = time.monotonic() + .4
+            while active and time.monotonic() < deadline and len(found) < 32:
+                try:
+                    ready, _, _ = select.select(active, [], [], max(0, deadline - time.monotonic()))
+                except OSError:
+                    break
+                for conn in ready:
+                    try:
+                        payload, _ = conn.recvfrom(128)
+                    except OSError:
+                        continue
+                    mac = payload[len(signature):]
+                    if payload.startswith(signature) and re.fullmatch(rb"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
+                        found.add(mac.decode("ascii"))
         return tuple(sorted(found)[:32])
     finally:
         for conn in sockets:
@@ -218,11 +235,11 @@ def run():
     try:
         while True:
             now = time.monotonic()
-            status = aggregate()
+            status, recent_events = recent_status()
             if config.get("mode") == "desktop" and now >= next_discovery:
                 nearby = nearby_displays()
                 next_discovery = time.monotonic() + 9
-            event = (status, nearby)
+            event = (status, nearby, recent_events)
             if now >= next_send or event != previous:
                 try:
                     send(config, *event)
@@ -368,7 +385,8 @@ def windows_setup(repair, uri=None):
         if uri is None:
             register_windows_launcher()
         print("\nRelay running. Keep this window open. Press Ctrl+C to stop.")
-        print("Restart Claude Code or Codex if it was running when you installed the hooks.")
+        print("Codex: open Settings > Hooks and review and trust the TF-X1 hooks before a new turn.")
+        print("Restart Claude Code if it was running when you installed the hooks.")
         try:
             run()
         except PairingRejected:

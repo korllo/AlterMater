@@ -327,6 +327,9 @@
         : info.linked ? "Desktop relay offline. Open it on your Windows computer." : "No computer paired yet.";
       $("[data-desktop-disconnect]", root).hidden = !info.linked;
       agentLight($("[data-desktop-light]", root), info.state, info.online ? "Idle" : "Offline");
+      const agentHelp = $("[data-desktop-hook-help]", root);
+      agentHelp.hidden = !info.linked || info.has_recent_events === true;
+      $("[data-desktop-no-events]", agentHelp).hidden = !info.online || info.has_recent_events !== false;
       const displays = $("[data-desktop-displays]", root);
       const devices = [...(info.displays || []), ...(info.unbound || []).map(row => ({ ...row, unbound: true }))];
       const signature = JSON.stringify(devices);
@@ -358,6 +361,10 @@
         </div>
         <p class="fine agent-relay-help">First time? Download and run the Windows relay once, then confirm pairing here.
           <a href="#display">Add the status page to your display</a>.</p>
+        <p class="fine agent-relay-help" data-desktop-hook-help hidden>
+          <span data-desktop-no-events hidden>No recent status events from your Agents. </span>
+          In Codex, open <strong>Settings → Hooks</strong> and review and trust the TF-X1 hooks before starting a new turn.
+        </p>
         <div class="agent-lights-row">
           <div class="agent-current"><strong>Current status</strong>
             <span class="agent-light" data-desktop-light data-agent-state="idle"><span class="agent-light-dot" aria-hidden="true"></span><span>Offline</span></span>

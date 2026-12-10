@@ -91,7 +91,9 @@ def report(header, body):
     if not proof:
         return fail("The desktop relay is disconnected.", 401)
     status, nearby = body.get("state"), body.get("nearby")
+    recent_events = body.get("has_recent_events")
     if (not isinstance(status, str) or status not in agent_hooks.STATES
+            or (recent_events is not None and type(recent_events) is not bool)
             or not isinstance(nearby, list) or len(nearby) > MAX_DEVICES
             or any(not isinstance(mac, str) or not MAC.fullmatch(mac) for mac in nearby)):
         return fail("Invalid desktop status.", 400)
@@ -106,7 +108,7 @@ def report(header, body):
         owned = {row["mac"] for row in app_db.control_devices(account)}
         visible = set(nearby) & set(store.device_ids())
         agent_hooks.publish_desktop(account, visible & owned, status)
-        _presence[account] = (time.monotonic(), visible, status)
+        _presence[account] = (time.monotonic(), visible, status, recent_events)
         return {"ok": True}, 200
 
 
@@ -142,7 +144,7 @@ def portal(account, request=None, body=None):
         for ident in [key for key, value in _presence.items() if value[0] <= fresh]:
             del _presence[ident]
         presence = _presence.get(account) if linked else None
-        visible, status = presence[1:] if presence else (set(), "idle")
+        visible, status, recent_events = presence[1:] if presence else (set(), "idle", None)
         owned = app_db.control_devices(account)
         if visible:
             marks = ",".join("?" for _ in visible)
@@ -153,4 +155,5 @@ def portal(account, request=None, body=None):
         displays = [{"name": row["name"], "mac": row["mac"], "nearby": row["mac"] in visible}
                     for row in owned]
         return {"ok": True, "linked": linked, "online": bool(presence), "state": status,
+                "has_recent_events": recent_events,
                 "displays": displays, "unbound": unclaimed}, 200

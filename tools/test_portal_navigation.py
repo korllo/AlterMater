@@ -77,7 +77,7 @@ window.fetch=async(input,opts={})=>{
    token:body?.action==='create'?'temporary-pairing-token':undefined};
  else if(p==='/api/v1/portal/desktop-agent'){
    if(body?.action==='approve')approved=true;
-   data={ok:true,request_state:approved?'paired':'pending',linked:approved,online:approved,state:'waiting',
+   data={ok:true,request_state:approved?'paired':'pending',linked:approved,online:approved,state:'waiting',has_recent_events:false,
          displays:[{...devices[1],nearby:true}],unbound:[{mac:nearby}]};
  }
  else if(p==='/api/v1/portal/bind'&&scenario==='bindsuccess')data={ok:true,device:devices[1]};
@@ -244,6 +244,7 @@ CASES = {
       q('[data-desktop-approve]').click();
       await wait(()=>q('[data-bind-nearby]'),'nearby devices after approval');
       check(q('[data-desktop-light]').dataset.agentState==='waiting','live waiting light');
+      check(!q('[data-desktop-no-events]').hidden&&q('[data-desktop-hook-help]').textContent.includes('Settings'),'first event guidance');
       q('[data-bind-nearby]').click();
       check(q('#subtitle').textContent.includes(nearby),'new screen preselected');
       q('#bindCode').value='AB1234';q('#bindForm').requestSubmit();

@@ -12,9 +12,11 @@ automatic display status. The display can stay on wall power.
    Windows needs Python 3.9+ available through `py` or `python`.
 2. The relay opens the portal for approval. Select **Pair this computer**. The
    relay saves the pairing and installs the Claude Code and Codex hooks.
-3. Reopen your Agent app if it was running. Review and trust the TF-X1 hooks if
-   prompted. Keep the relay window open. In the future, **Open Windows relay**
-   in the portal launches the installed relay with its saved pairing.
+3. In Codex, open **Settings → Hooks** in the desktop app or enter `/hooks` in
+   the CLI. Review and trust the commands ending in `tfx1-hook codex`, then
+   start a new turn. If Claude Code was already running, reopen it. Keep the
+   relay window open. **Open Windows relay** in the portal launches the installed
+   relay with its saved pairing.
 4. Connect the displays and your PC to the same Wi-Fi. **Displays** lists nearby
    screens. Your account's nearby displays receive the light automatically.
    Select **Bind display** beside a new screen and confirm its ownership with
@@ -58,7 +60,8 @@ The standalone file contains the relay code.
    The installer preserves existing hooks and backs up changed settings.
 
 The collector keeps recent session state locally. The relay sends discovered
-display MAC addresses and one state. The credential stays in the current
+display MAC addresses, the current state, and whether it has seen recent events.
+The credential stays in the current
 user's `.tfx1-agent/pairing.json`. Prompts,
 responses, tool inputs and project paths stay on the computer.
 

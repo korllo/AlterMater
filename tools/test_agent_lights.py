@@ -22,8 +22,9 @@ class AgentLightsTest(unittest.TestCase):
                               "prompt": "private prompt", **fields}, now)
 
     def test_waiting_wins_and_stop_only_finishes_a_working_turn(self):
+        self.assertEqual(relay.recent_status(1000), ("idle", False))
         self.event("claude", "UserPromptSubmit")
-        self.assertEqual(relay.aggregate(1000), "working")
+        self.assertEqual(relay.recent_status(1000), ("working", True))
         self.event("claude", "PreToolUse", tool_name="AskUserQuestion")
         self.event("claude", "PostToolUse", tool_name="Read")
         self.event("claude", "Stop")

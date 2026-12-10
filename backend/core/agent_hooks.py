@@ -18,9 +18,9 @@ def _digest(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
-def _publish(state, status):
+def _publish(state, status, *, replace_legacy=False):
     agent = state["agent"]
-    if status == "idle" and agent.get("slot") != "Hook":
+    if status == "idle" and agent.get("slot") != "Hook" and not replace_legacy:
         return
     projected = {"state": STATES[status], "title": "" if status == "idle" else "Local Agent",
                  "detail": "", "slot": "" if status == "idle" else "Hook", "elapsed_sec": 0}
@@ -48,7 +48,7 @@ def publish_desktop(account, devices, status):
     for mac in devices:
         store.select_device(mac)
         _leases[mac] = (time.monotonic() + LEASE, account)
-        _publish(store.current(), status)
+        _publish(store.current(), status, replace_legacy=True)
 
 
 def link(account, mac, body=None):
