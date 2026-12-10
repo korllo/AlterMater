@@ -155,7 +155,8 @@ def post(config, path, data):
     handlers = [NoRedirect()]
     if server.startswith("http:"):
         handlers.append(ProxyHandler({}))
-    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + config["token"]}
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + config["token"],
+               "User-Agent": "AlterMater-TFX1-Relay/1.0"}
     request = Request(server + "/api/v1/agent/" + path, headers=headers, data=json.dumps(data).encode())
     with build_opener(*handlers).open(request, timeout=6) as response:
         raw = response.read(65536)
