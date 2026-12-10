@@ -2,32 +2,39 @@
 
 **Status: design and review only.** This document records the proposed integration contract requested by A0. It does not add production Portal routes, production database tables, firmware changes, shared HTTP headers or deployment configuration. The independent candidate remains isolated.
 
-Source review references the existing production baseline main commit e570a83792167396786c9c7413b7fe1fbb7b4290 and the candidate source reviewed for this round. The implementation scope is limited to backend/core/device_runtime.py, its tests, candidate documentation and the test workflow.
+The latest source review pins main at [25f48c72ca59ceafa52815ec37a0487c1b613c9f](https://github.com/korllo/AlterMater/commit/25f48c72ca59ceafa52815ec37a0487c1b613c9f) (TF-X1 v0.4.13), 64 commits beyond the earlier review baseline `e570a83792167396786c9c7413b7fe1fbb7b4290`. That earlier review remains historical evidence, not a current-main vulnerability list. Source review does not prove a deployed version or hardware acceptance.
 
-## 1. Existing Portal authentication and ownership findings
+The follow-up edits only the isolated candidate, its tests and candidate documentation. The PR's existing `.github/workflows/ci.yml` change conflicts with main's new tool-regression step. A read-only `git merge-tree` reproduced that one textual conflict. Shared CI resolution and any integration remain with A0; this follow-up does not edit the workflow, merge branches or change production files.
 
-Relevant current files:
-- [api_auth.py](../backend/api_auth.py): current session lookup and /api/v1/portal/bind.
-- [api_portal.py](../backend/api_portal.py): buyer Portal read/write handlers.
-- [app_db.py](../backend/app_db.py): account/session/device binding and feedback data.
-- [server.py](../backend/server.py): production route authentication boundary.
+## 1. Portal authentication and ownership: latest-main review
+
+Pinned main sources (the candidate branch still carries the old production files):
+
+- [api_auth.py](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/backend/api_auth.py): session resolution and pairing rate limits.
+- [api_portal.py](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/backend/api_portal.py): authenticated Portal handlers and DEMO guard.
+- [app_db.py](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/backend/app_db.py): sessions, transactions, ownership and conditional binding.
+- [server.py](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/backend/server.py): production routing and device authentication.
 
 ### Current flow
 
 api_auth.current(headers) obtains the session token from the request and calls app_db.account_by_token(). In production, server.py resolves the current account before passing it to api_portal handlers. The /api/v1/portal/bind path calls the existing bind_by_code() helper.
 
-The existing Portal is not yet a safe device-authority adapter:
+The previous findings have changed:
 
-1. account_by_token() looks up sessions by token but does not filter current=1 or reject a suspended account. portal_session_revoke() only sets current=0, and create_session() also marks previous sessions current=0; because account_by_token() does not check that flag, an old or “revoked” session token can still resolve. This is a source-level finding, not a change made in this PR.
-2. api_portal._acc() accepts an account ID from query/body when no authenticated account object is supplied. That fallback is for demo identity switching and must never be used by a production device-management adapter.
-3. portal_feedback_create() accepts a device_id supplied by the caller without itself verifying that the device belongs to the account. Any future Portal action referencing a device must enforce ownership in the same transaction.
-4. bind_by_code() currently performs a lookup followed by a separate update. Its short code is generated with random.choice(), has no expiry field, and the select/update is not a single conditional transaction. It is a pairing convenience, not a device credential or a safe concurrent enrollment primitive.
+| Earlier finding at e570a837 | Implementation now present at 25f48c72 | Remaining integration gate |
+|---|---|---|
+| Session revocation/current flag not enforced | `account_by_token()` hashes tokens and requires `current=1`, a non-suspended account and age under 30 days; session revoke clears the token | Reauthorize owner/device changes within the chosen transaction boundary; native concurrent acceptance is still separate |
+| Query/body account fallback on unauthenticated Portal calls | Non-DEMO handlers and the server reject missing authentication; account switching is DEMO-gated | Do not reuse DEMO identity in a device authority |
+| Feedback device ownership not checked | `portal_feedback_create()` checks device/account ownership in `transaction()` and uses `FOR UPDATE` on PostgreSQL | Audit the complete integrated route set, not just feedback |
+| Non-atomic pairing with predictable random source/no expiry | `secrets.choice()`, conditional claim/update with row-count check and audit; short codes have a 600-second deadline; API rate limits exist | The legacy six-character `bind_deadline=0` path still exists; do not claim every code expires or invent a new enrollment contract |
+
+These are source changes made on main by other work, not fixes delivered by this PR. The current candidate does not call these handlers or use their database. Existing owner/session improvements do not automatically unify the separate hardware registry, per-device state files and command queue into one revocation transaction.
 
 ### Proposed PortalDeviceAuthority boundary
 
-Do not call the current demo fallback. A future adapter should accept an authenticated account object produced by the session layer and expose trusted in-process operations only:
+This proposal must be reconciled with the existing main implementation before approval. Do not introduce a second enrollment authority. A future adapter should accept an authenticated account object produced by the session layer and expose trusted in-process operations only:
 
-- resolve_actor(headers): call the corrected session authority; require an active account; reject missing, expired, revoked or suspended sessions.
+- resolve_actor(headers): reuse the current session authority; require an active account; reject missing, expired, revoked or suspended sessions.
 - get_owned_device(account_id, device_id): query by the immutable device database ID and account_id, require an active device; never infer ownership from MAC, serial text, request body owner_id or a device-reported field.
 - bind_device(account_id, one_time_proof): verify a high-entropy, short-lived, single-use proof, then conditionally claim the unbound device in one transaction. Use a cryptographically secure random source, store only a digest, enforce expiry and attempt rate limits, and make the final UPDATE conditional on the proof still being valid and account_id still being unbound.
 - issue_device_credential(device_id): generate a per-device 256-bit random credential, store only its digest, increment a credential version and return the plaintext once through an approved secure pairing channel. Do not log it, reuse the web session token, or expose it in query strings.
@@ -36,19 +43,31 @@ Do not call the current demo fallback. A future adapter should accept an authent
 - unbind_device(account_id, device_id): revoke first, then clear ownership under the same agreed lock order; reassignment is a separate explicit operation.
 - authorize_staff(actor, target_account, device): support/staff access must have an explicit role and target-account scope; it must not become a blanket bypass.
 
-Before this adapter can be integrated, the existing session lookup must enforce session revocation and account status. The Portal device ownership check must also cover feedback, configuration, command enqueue, telemetry, firmware/OTA and every read/write endpoint. The current Portal code is not modified by this candidate PR.
+Before this adapter can be integrated, verify session and device ownership checks across configuration, commands, telemetry, firmware/OTA and every integrated read/write endpoint. The already-corrected Portal entry points must be preserved. This candidate PR does not modify Portal code.
 
 ### Device request authentication
 
 The candidate currently uses a test-only Authorization: Bearer credential and X-Device-ID selector. In production, the selector is only a lookup hint; the random credential must authenticate the exact device row. The account_id must be loaded from the authoritative device row and checked against an active account. A MAC address is metadata, never a credential. Missing, malformed, revoked and unknown credentials should have a uniform denial response.
 
-Unmodified TF-X1 firmware has no credential header and must be rejected by a shared authenticated service. Do not add an unauthenticated compatibility bypass. Firmware credential provisioning and a coordinated protocol version are prerequisites.
+That contract differs from current main. [device_access.py](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/backend/core/device_access.py) authenticates canonical MAC plus `X-TFX-Device-Key` (a 32-byte secret encoded as 64 lowercase hex characters) against a `.sha256` registry. It also supports explicitly enrolled `.legacy` entries when no key is supplied; this is not universal anonymous access. Factory registration and firmware NVS provisioning reject replacement by a different key, which does not provide an owner-authorized rotate/revoke lifecycle by itself.
+
+The candidate uses a 43-character base64url Bearer token, numeric device ID and a SQLite credential digest. A0 must decide the identity mapping, authoritative credential store and migration/rotation rules. This PR neither accepts main's header nor weakens its strict candidate authentication. Old uncredentialed firmware and current factory-provisioned firmware must be evaluated separately.
+
+### Latest firmware and state compatibility boundary
+
+[Current `net.h`](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/firmware/tfx1/net.h) sends additional sync fields including `page_layout`, `cap=ack1`, `speech`, `voice16`, `reminders`, `pairing`, `offline_pairing`, `focus_*`, `speech_*` and `ack`. The candidate's allowlist rejects these. Authentication changes alone cannot make v0.4.13 work with this harness.
+
+[Current `store.py`](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/backend/core/store.py) uses `ContextVar`, per-MAC state and separate JSON files; new devices start from defaults. It is no longer the old global-only model. Its payload now includes additional page order, device name, reminders/quiet hours, chime settings, market preferences and ACK/OTA fields. Missing weather values can be null and the default locale is English. Those snapshots are not accepted by the candidate's older strict schema.
+
+The current firmware HTTP body limit is 32768 bytes; sync and market JSON document allocations are 49152 and 16384 bytes respectively. The candidate's 4096-byte response budget is its own constraint, not a current firmware memory or parser validation. Its fixtures remain pinned to the old request/payload shape. Choose one runtime authority before migration; do not maintain both main `store` and candidate `DeviceRuntime` as independent sources of truth.
 
 ## 2. PostgreSQL schema and transaction design
 
 ### Why the current wrapper cannot be reused as-is
 
-app_db.db() caches one process-global connection. app_db.ex() commits after each statement. pgwrap serializes individual execute/commit/rollback calls with a process-wide lock, but it does not own a complete multi-statement transaction. This is insufficient for atomic authenticate → read state → dequeue command and revoke → invalidate credential → cancel pending delivery operations.
+Main now has `app_db.transaction()`: `_DB_LOCK` covers explicit begin, commit/rollback and PG autocommit restoration. [pgwrap.py](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/backend/pgwrap.py) only retries disconnected SELECTs in autocommit mode; it propagates transaction errors. The earlier claim that no complete transaction helper exists is obsolete.
+
+`app_db.db()` still caches one process-global `_LOCAL` connection, rather than a per-operation connection pool. Hardware credentials and per-device state/commands are in separate filesystem stores. A correct SQL transaction helper does not establish atomic authenticate → state read → command delivery across those stores. The following is an unapproved integration design, not a replacement wrapper or migration.
 
 ### Proposed logical schema (not a migration)
 
@@ -100,15 +119,21 @@ The LISTEN registration must be committed before the state re-check to close the
 
 SQLite BEGIN IMMEDIATE tests are not evidence of PostgreSQL row-lock correctness or production scalability.
 
+In particular, main `_select_hardware()` checks the registry before the wait handler sleeps, and the wait path later snapshots without a second `_select_hardware()` call. Source review identifies a reauthorization gate; this round does not execute or claim a reproduced production revocation race. Candidate wait tests do not validate main's behavior.
+
+PG configuration supports TCP and Unix sockets, but does not pass an explicit `ssl_context`. A local socket and a remote TLS connection require different acceptance checks. Driver defaults are not evidence of verified remote CA/hostname behavior. Native PostgreSQL and remote PG TLS remain NOT_RUN.
+
 ## 3. Command delivery and ACK compatibility proposal
 
-### Current legacy behavior
+### Candidate legacy behavior and existing main ACK support
 
-The current v2 firmware reads cmd as a list of strings. The backend removes the selected command batch when the sync response transaction commits. The firmware has no command ID or delivery/execution receipt. This is at-most-once dequeue, not confirmed delivery, execution or exactly-once processing. A response lost after commit can lose a command.
+The candidate and its old-baseline fixtures use `cmd` as a string list and remove the selected batch on transaction commit. This is at-most-once dequeue, not confirmed delivery, execution or exactly-once processing. A response lost after commit can lose a command.
+
+Current main already assigns UUID command IDs, negotiates `cap=ack1`, sends `cmd_id`, retains the head until a matching `ack`, and persists the firmware's `cmdAck` for deduplication. The old statement that main has no ACK is obsolete. Legacy clients still use a no-ACK path. Existing ACK handling is not by itself a staged execution receipt, nor proof of exactly-once physical effects across power failure.
 
 ### Future versioned envelope (design only)
 
-Keep the old cmd string array unchanged for legacy firmware. A separately negotiated future protocol version could return a command envelope such as:
+The following earlier proposal is retained for comparison only. A0 must first decide whether to extend existing `ack1`; do not introduce a competing version solely from this draft. Keep the old cmd string array unchanged for legacy firmware. A separately negotiated future protocol could return an envelope such as:
 
     {
       "protocol": 3,
@@ -130,19 +155,21 @@ No command ID, ACK route, lease or wire change is implemented in this PR.
 
 ### Current firmware source findings
 
-The reviewed firmware/tfx1/net.h defaults TLS_VERIFY to 0. httpBeginEx() calls setInsecure() for both the short-request and long-poll WiFiClientSecure instances when verification is disabled. otaRun() separately calls setInsecure() on its short client. No setCACert() call was found in the reviewed path. The backend URL can also use plaintext HTTP. configTime() is called on Wi-Fi connection, but the code does not wait for a trusted/plausible clock before beginning TLS requests.
+The old `TLS_VERIFY=0` / `setInsecure()` / missing-CA findings describe the earlier baseline, not current main. Current `net.h` installs the IDF CA bundle on four clients before tasks start, uses `DeviceTLSClient` and an independent SNTP-derived certificate clock, and checks certificate-chain validity dates after the SDK's CA/hostname verification. Missing usable time prevents a connection. Device headers are allowed only for the fixed HTTPS origin and five device routes; HTTPClient redirects are disabled. See [device_credential.h](https://github.com/korllo/AlterMater/blob/25f48c72ca59ceafa52815ec37a0487c1b613c9f/firmware/tfx1/device_credential.h).
 
-Changing only TLS_VERIFY to 1 is insufficient without loading a trust anchor and establishing a usable clock.
+Current OTA code also has manifest, target-version, SHA-256 and rollback-related handling. These must not be presented as features absent from main, or confused with an independently verified digital signature or secure boot. No existing release or bench-test claim is adopted as a result of this candidate test run.
 
-### Proposed future firmware change
+### Remaining firmware acceptance requirements
 
-1. Keep the separate short and long TLS clients. Load the approved CA trust bundle into both using the API supported by the pinned ESP32 Arduino core 2.0.12. Apply the same verification policy to the OTA downloader.
-2. Require TLS_VERIFY=1 in the release build and remove setInsecure() fallback paths. If CA loading, certificate validation or clock validation fails, fail closed and do not send a device credential.
+Review and preserve the existing implementation first. These are acceptance requirements and unresolved lifecycle decisions, not an instruction to duplicate the TLS subsystem:
+
+1. Verify the existing CA bundle, separate clients and OTA path against the pinned ESP32 Arduino build (the project references core 2.0.12). Do not infer target behavior from host OpenSSL tests.
+2. Preserve fail-closed CA, hostname and certificate-date checks; never add an insecure fallback or send credentials on verification failure.
 3. Preserve hostname/SAN verification for the URL host. Disable automatic redirects or follow only an explicitly allowlisted same-origin HTTPS redirect. Reject HTTPS→HTTP downgrade and cross-authority redirects; never forward credentials to another host.
-4. Bootstrap time before the first credential-bearing TLS request. Wait for SNTP to produce a plausible date later than the firmware build-time floor; persist a last-known-good epoch in NVS and do not move it backwards. SNTP is a clock bootstrap, not a server-authentication root. The pinned CA and hostname verification remain mandatory. If trustworthy time cannot be established, fail closed rather than bypassing certificate validity checks.
+4. Verify the implemented independent SNTP certificate clock. A build-time floor, persistent last-known-good epoch and cross-restart rollback policy still require review; their implementation was not established here. SNTP is a clock bootstrap, not a server-authentication root. CA and hostname verification remain mandatory.
 5. Use an overlapping CA rotation plan so old and new trust anchors coexist during firmware transition. Define expiry, renewal and recovery before shipping.
-6. Treat HTTPS transport and firmware authenticity separately. OTA must verify the signed image/hash and anti-rollback policy in addition to TLS, and preserve the known-good application partition on failure.
-7. Provision per-device credentials only after TLS is verified. Store them in the device's protected storage, support owner-authorized rotation/revocation, and never log them.
+6. Treat HTTPS transport and firmware authenticity separately. Verify existing manifest/hash/version/rollback behavior, then explicitly decide signed-image, secure-boot and anti-rollback requirements. Hash matching alone is not a digital signature.
+7. Distinguish authorized local factory NVS provisioning from network enrollment and credential-bearing requests. Network transfer requires verified TLS; factory provisioning has a separate local authorization boundary. Review protected storage, owner-authorized rotation/revocation and logging without replacing the existing factory flow.
 
 ### ESP32 acceptance matrix (NOT RUN)
 
@@ -162,10 +189,11 @@ Host TLS tests in this PR exercise Python/OpenSSL only. They do not verify the E
 ## 5. Integration sequence and A0 gates
 
 1. **A0 interface freeze:** approve device identity, enrollment proof, credential rotation/revocation, version negotiation, owner/staff scopes, payload schema and command ACK versioning.
-2. **Portal prerequisite:** fix session-current/revocation enforcement and account-status checks; add transactional device ownership checks to every Portal operation. This must be a separately reviewed production Portal PR.
+2. **Runtime and Portal prerequisite:** reconcile current per-MAC state/registry/ACK with the candidate before choosing an adapter. Preserve the existing session/ownership fixes and verify transaction-scoped authorization across the integrated route set. Production changes require their own coordinated PR.
 3. **PostgreSQL prerequisite:** approve schema and connection-pool policy; implement owner→device lock order, transaction boundaries, audit and LISTEN wake-up design; execute native multi-connection tests and backup/restore.
-4. **Firmware prerequisite:** separately implement secure credential provisioning, CA verification, trusted-time bootstrap, redirect policy and signed OTA; compile the pinned firmware and run certificate-negative tests on the target ESP32.
+4. **Firmware prerequisite:** reconcile the current provisioned key and `ack1` contract, validate the existing TLS/time/redirect implementation and decide remaining rotation/OTA authenticity requirements. Compile the pinned firmware and run certificate-negative tests on the target ESP32 under separate authorization.
 5. **Staging acceptance:** only after all gates pass, use a separate single-device staging environment with synthetic data and an explicit rollout/rollback approval. Production migration and deployment are separate decisions.
+6. **PR conflict prerequisite:** A0 must coordinate `.github/workflows/ci.yml`, preserving both main's `tools` regressions and candidate `tests` validation. A green run from the earlier base is not current merged-result evidence.
 
 ## 6. Explicit non-goals in this PR
 

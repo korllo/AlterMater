@@ -257,6 +257,55 @@ class RuntimeHardeningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runtime.update_state(1, 101, {"agent": {"title": {"x": {"y": {"z": []}}}}})
 
+    def test_enum_container_types_are_rejected_without_changing_any_device(self):
+        runtime = DeviceRuntime(self.path)
+        for owner, device in ((1, 101), (1, 102), (2, 202)):
+            runtime.provision(owner, device)
+            runtime.enqueue(owner, device, "PAGE:clock")
+        before = {device: runtime.read_owner(owner, device)
+                  for owner, device in ((1, 101), (1, 102), (2, 202))}
+        for invalid in ([], {}, ["clock"], {"value": "clock"}):
+            patches = [
+                {"locale": invalid}, {"time_format": invalid}, {"face": invalid},
+                {"market_range": invalid}, {"location": {"source": invalid}},
+                {"agent": {"state": invalid}}, {"pages": {"current": invalid}},
+                {"pages": {"rotation": [invalid]}},
+                {"settings": {"color_scheme": invalid}}, {"weather": {"unit": invalid}},
+                {"alert": {"event": "Test", "severity": invalid, "headline": "Synthetic",
+                           "ends": "", "count": 1}},
+            ]
+            for patch in patches:
+                with self.subTest(patch=patch), self.assertRaises(ValueError):
+                    runtime.update_state(1, 101, patch)
+                for owner, device in ((1, 101), (1, 102), (2, 202)):
+                    self.assertEqual(runtime.read_owner(owner, device), before[device])
+
+    def test_market_enum_container_types_are_rejected_without_revision_changes(self):
+        runtime = DeviceRuntime(self.path)
+        runtime.provision(1, 101)
+        runtime.enqueue(1, 101, "PAGE:market")
+        before = runtime.read_owner(1, 101)
+        for invalid in ([], {}, ["1D"], {"value": "1D"}):
+            patches = [{"range": invalid}] + [
+                {"symbols": [{"id": "AAA", key: invalid}]}
+                for key in ("kind", "state", "range")
+            ]
+            for patch in patches:
+                with self.subTest(patch=patch), self.assertRaises(ValueError):
+                    runtime.update_market(1, 101, patch)
+                self.assertEqual(runtime.read_owner(1, 101), before)
+
+    def test_invalid_provisioning_locale_does_not_enroll_a_device(self):
+        runtime = DeviceRuntime(self.path)
+        runtime.provision(1, 101)
+        before = runtime.read_owner(1, 101)
+        for invalid in ([], {}, None, True, 1):
+            with self.subTest(locale=invalid), self.assertRaises(ValueError):
+                runtime.provision(2, 202, locale=invalid)
+        token = runtime.provision(2, 202, locale="en-US")
+        self.assertEqual(runtime.sync(202, token)["locale"], "en-US")
+        self.assertEqual(runtime.read_owner(1, 101), before)
+
     def test_market_schema_and_size_limits_are_enforced(self):
         runtime = DeviceRuntime(self.path)
         runtime.provision(1, 101)

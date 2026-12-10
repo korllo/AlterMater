@@ -44,6 +44,13 @@ def _invalid_constant(value):
     raise ValueError("non-finite JSON number")
 
 
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite JSON number")
+    return number
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "IsolatedDeviceCandidate"
@@ -127,9 +134,11 @@ class _Handler(BaseHTTPRequestHandler):
         if len(raw) != length:
             raise _HTTPError(400, "invalid request")
         body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
-                          parse_constant=_invalid_constant)
+                          parse_constant=_invalid_constant, parse_float=_finite_float)
         if not isinstance(body, dict):
             raise _HTTPError(400, "JSON object required")
+        if "mac" in body and (not isinstance(body["mac"], str) or len(body["mac"]) > 64):
+            raise _HTTPError(400, "invalid metadata")
         return body
 
     @staticmethod
@@ -221,7 +230,10 @@ class _Handler(BaseHTTPRequestHandler):
                 payload, status = {"ok": False, "error": error.message}, error.status
             except (ValueError, RecursionError):
                 payload, status = {"ok": False, "error": "invalid request"}, 400
-            except sqlite3.Error:
+            except (sqlite3.Error, PermissionError):
+                # Storage fail-closed errors may contain local paths. Keep them
+                # out of both the wire response and the server traceback log.
+                # AccessDenied is handled above as the uniform credential 401.
                 payload, status = {"ok": False, "error": "storage unavailable"}, 503
             except TimeoutError:
                 payload, status = {"ok": False, "error": "request timeout"}, 408

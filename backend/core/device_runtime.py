@@ -270,6 +270,14 @@ class DeviceRuntime:
             raise ValueError("invalid %s" % label)
 
     @staticmethod
+    def _enum(value, choices, label):
+        # A JSON array/object is valid JSON but cannot be looked up in a set.
+        # Validate the scalar type before membership to keep schema failures
+        # within the documented ValueError boundary.
+        if not isinstance(value, str) or value not in choices:
+            raise ValueError("invalid %s" % label)
+
+    @staticmethod
     def _integer(value, low, high, label):
         if type(value) is not int or not low <= value <= high:
             raise ValueError("invalid %s" % label)
@@ -283,19 +291,16 @@ class DeviceRuntime:
     def _validate_state(cls, state):
         cls._guard_json(state)
         cls._object(state, STATE_FIELDS, STATE_FIELDS, "device state")
-        if state["locale"] not in i18n.LOCALES:
-            raise ValueError("unsupported locale")
-        if state["time_format"] not in ("12h", "24h") or state["face"] not in FACE_IDS:
-            raise ValueError("invalid presentation settings")
-        if state["market_range"] not in RANGE_IDS:
-            raise ValueError("invalid market range")
+        cls._enum(state["locale"], i18n.LOCALES, "locale")
+        cls._enum(state["time_format"], ("12h", "24h"), "time format")
+        cls._enum(state["face"], FACE_IDS, "face")
+        cls._enum(state["market_range"], RANGE_IDS, "market range")
 
         loc = state["location"]
         loc_keys = {"source", "city", "region", "country", "cc", "tz_id", "tz_abbr",
                     "utc_offset", "lat", "lon", "city_code", "ip", "provider", "updated"}
         cls._object(loc, loc_keys, loc_keys, "location")
-        if loc["source"] not in ("manual", "ip"):
-            raise ValueError("invalid location source")
+        cls._enum(loc["source"], ("manual", "ip"), "location source")
         for key, limit in (("city", 64), ("region", 64), ("country", 64), ("cc", 4),
                            ("tz_id", 64), ("tz_abbr", 12), ("city_code", 16),
                            ("ip", 64), ("provider", 32)):
@@ -308,8 +313,8 @@ class DeviceRuntime:
         agent = state["agent"]
         cls._object(agent, {"state", "title", "detail", "slot", "elapsed_sec"},
                     {"state", "title", "detail", "slot", "elapsed_sec"}, "agent")
-        if agent["state"] not in {"idle", "thinking", "writing", "running", "done", "error", "confirm", "off"}:
-            raise ValueError("invalid agent state")
+        cls._enum(agent["state"], {"idle", "thinking", "writing", "running", "done", "error", "confirm", "off"},
+                  "agent state")
         for key, limit in (("title", 120), ("detail", 240), ("slot", 64)):
             cls._text(agent[key], limit, "agent."+key)
         cls._integer(agent["elapsed_sec"], 0, 86400, "agent elapsed_sec")
@@ -317,10 +322,13 @@ class DeviceRuntime:
         pages = state["pages"]
         cls._object(pages, {"current", "rotation", "auto_rotate", "interval_sec"},
                     {"current", "rotation", "auto_rotate", "interval_sec"}, "pages")
-        if pages["current"] not in PAGE_IDS or type(pages["auto_rotate"]) is not bool:
+        cls._enum(pages["current"], PAGE_IDS, "current page")
+        if type(pages["auto_rotate"]) is not bool:
             raise ValueError("invalid page selection")
-        if not isinstance(pages["rotation"], list) or len(pages["rotation"]) > 7 or any(x not in PAGE_IDS for x in pages["rotation"]):
+        if not isinstance(pages["rotation"], list) or len(pages["rotation"]) > 7:
             raise ValueError("invalid page rotation")
+        for page in pages["rotation"]:
+            cls._enum(page, PAGE_IDS, "rotation page")
         cls._integer(pages["interval_sec"], 5, 3600, "page rotation interval")
 
         settings = state["settings"]
@@ -328,8 +336,9 @@ class DeviceRuntime:
                     {"brightness", "volume", "night_mode", "idle_timeout_sec", "color_scheme"}, "settings")
         cls._integer(settings["brightness"], 0, 100, "brightness")
         cls._integer(settings["volume"], 0, 100, "volume")
-        if type(settings["night_mode"]) is not bool or settings["color_scheme"] not in ("us", "cn"):
+        if type(settings["night_mode"]) is not bool:
             raise ValueError("invalid settings flags")
+        cls._enum(settings["color_scheme"], ("us", "cn"), "color scheme")
         cls._integer(settings["idle_timeout_sec"], 0, 86400, "idle timeout")
 
         weather = state["weather"]
@@ -343,8 +352,7 @@ class DeviceRuntime:
             cls._integer(weather[key], -90, 130, "weather."+key)
         cls._integer(weather["humidity"], 0, 100, "humidity")
         cls._integer(weather["aqi"], 0, 1000, "AQI")
-        if weather["unit"] not in ("C", "F"):
-            raise ValueError("invalid weather unit")
+        cls._enum(weather["unit"], ("C", "F"), "weather unit")
         cls._integer(weather["updated"], 0, 2**63 - 1, "weather updated")
 
         todos = state["todos"]
@@ -407,8 +415,8 @@ class DeviceRuntime:
             cls._object(alert, {"event", "severity", "headline", "ends", "count"},
                         {"event", "severity", "headline", "ends", "count"}, "alert")
             cls._text(alert["event"], 28, "alert event")
-            if alert["severity"] not in ("Extreme", "Severe", "Moderate", "Minor", "Unknown"):
-                raise ValueError("invalid alert severity")
+            cls._enum(alert["severity"], ("Extreme", "Severe", "Moderate", "Minor", "Unknown"),
+                      "alert severity")
             cls._text(alert["headline"], 90, "alert headline")
             cls._text(alert["ends"], 19, "alert end")
             cls._integer(alert["count"], 0, 12, "alert count")
@@ -454,8 +462,7 @@ class DeviceRuntime:
     def _validate_market(cls, market):
         cls._guard_json(market)
         cls._object(market, MARKET_FIELDS, MARKET_FIELDS, "market")
-        if market["range"] not in RANGE_IDS:
-            raise ValueError("invalid market range")
+        cls._enum(market["range"], RANGE_IDS, "market range")
         cls._integer(market["updated"], 0, 2**63 - 1, "market updated")
         cls._integer(market["ok"], 0, 5, "market ok count")
         cls._integer(market["failed"], 0, 5, "market failed count")
@@ -467,10 +474,10 @@ class DeviceRuntime:
                                ("exchange", 48), ("currency", 8), ("tz", 64), ("state", 12),
                                ("source", 24), ("range", 4)):
                 cls._text(item[key], limit, "market symbol."+key, empty=(key not in ("id", "name")))
-            if item["kind"] not in ("equity", "etf", "index", "cryptocurrency", "currency", "mutualfund"):
-                raise ValueError("invalid market symbol kind")
-            if item["state"] not in ("PRE", "REGULAR", "POST", "CLOSED", "24H") or item["range"] not in RANGE_IDS:
-                raise ValueError("invalid market session or range")
+            cls._enum(item["kind"], ("equity", "etf", "index", "cryptocurrency", "currency", "mutualfund"),
+                      "market symbol kind")
+            cls._enum(item["state"], ("PRE", "REGULAR", "POST", "CLOSED", "24H"), "market session")
+            cls._enum(item["range"], RANGE_IDS, "market symbol range")
             cls._integer(item["tz_offset"], -50400, 50400, "market timezone offset")
             for key in ("price", "prev", "chg", "pct", "high", "low", "volume"):
                 cls._number(item[key], -1e15, 1e15, "market "+key)

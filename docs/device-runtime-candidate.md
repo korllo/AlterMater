@@ -2,6 +2,8 @@
 
 **Status: isolated candidate only.** This runtime and its loopback HTTP harness are not connected to production server.py, app_db.py, the owner Portal, PostgreSQL, firmware or deployed devices. The HTTP authentication headers remain a proposed test contract, not an approved shared interface.
 
+**Current-main review:** main has advanced to `25f48c72ca59ceafa52815ec37a0487c1b613c9f` (TF-X1 v0.4.13). The legacy fixtures below target the earlier `e570a83792167396786c9c7413b7fe1fbb7b4290` request/payload shape. They are not evidence of v0.4.13 compatibility. Main now has device-key authentication, per-MAC state, command ACKs and additional payload fields. See the [integration review](device-runtime-integration.md) before proposing any connection.
+
 ## 1. SQLite storage security
 
 The candidate requires POSIX ownership checks and O_NOFOLLOW. It fails closed on platforms that cannot provide those checks.
@@ -52,6 +54,8 @@ Each enrolled device gets its own row and complete initial state. State and mark
 
 Unknown fields, malformed nested objects, oversized strings/arrays, NaN, Infinity, invalid ranges and boolean-as-integer values are rejected before commit. Nested object patches merge into the device's current object; arrays replace the corresponding array. This avoids a brightness-only patch deleting the other settings.
 
+Enum fields require strings before membership checks. Arrays/objects in locale, face, page selection/rotation, agent state or market range raise `ValueError`, without changing revisions, state or pending commands. Invalid provisioning does not enroll a partial device.
+
 The runtime validates the complete resulting state, not only the incoming patch. It also validates the encoded legacy sync envelope so an accepted state remains representable within the response budget. A state or first command that cannot fit is not dequeued.
 
 ## 3. Complete legacy firmware initialization
@@ -77,12 +81,14 @@ The separate market channel starts with range 1D, updated 0, ok 0, failed 0 and 
 
 ## 4. Independent HTTP harness
 
-The separate server in backend/device_http_candidate.py remains IPv4-loopback-only and offers sync, wait, market, event and heartbeat. Every request requires exactly one Authorization Bearer credential and one X-Device-ID. MAC/fw/rendering diagnostics are inert legacy metadata and never select a device. No enrollment, Portal, owner-management or public listener is exposed.
+The separate server in backend/device_http_candidate.py remains IPv4-loopback-only and offers sync, wait, market, event and heartbeat. Every request requires exactly one Authorization Bearer credential and one X-Device-ID. MAC/fw/rendering diagnostics are inert legacy metadata and never select a device. Optional POST `mac` metadata must be a string of at most 64 characters; it is never an identity selector. JSON exponent overflow (such as `1e309`) is rejected as well as literal NaN/Infinity. No enrollment, Portal, owner-management or public listener is exposed.
+
+An unsafe storage permission detected during admission or a wait returns a fixed `503` / `storage unavailable` response. Paths and exception details are not included in the response or emitted through the request handler's traceback. Device `AccessDenied` remains `401`; it is not converted to a storage failure. A failed wait releases its slot. The server never repairs file modes; an operator must restore the private permissions before subsequent requests can succeed.
 
 Long polling holds no database lock while sleeping. Every wake/timeout reauthenticates in a fresh transaction. Revocation committed first prevents a later operation with the old token. Commands remain legacy at-most-once dequeue: a lost response after commit can lose a command from the device's perspective; no delivery or execution receipt exists.
 
 ## 5. Verification and boundaries
 
-The current offline suite is executed by GitHub Actions, not by the production service. See [verification report](verification/device-http-candidate.md), [full test output](verification/device-http-tests.txt), and [machine evidence](verification/device-http-evidence.json).
+The earlier 82-test suite ran in GitHub Actions. The follow-up suite has 89 tests run locally; current PR-versus-main CI execution is blocked by a workflow merge conflict and must not be inferred from the old green run. See [verification report](verification/device-http-candidate.md), [full test output](verification/device-http-tests.txt), and [machine evidence](verification/device-http-evidence.json).
 
 Not implemented or tested here: native PostgreSQL, production Portal binding/revocation, production routes, external data workers, firmware compilation/ArduinoJson parser, ESP32 CA/time/redirect/OTA behavior, hardware and deployment. The candidate must remain unconnected until A0 freezes the shared identity, protocol and schema contracts.

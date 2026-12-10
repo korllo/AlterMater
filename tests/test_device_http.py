@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -441,6 +442,79 @@ class DeviceHTTPTests(unittest.TestCase):
                                     headers=[("Content-Type", "text/plain")])
         self.assertEqual(status, 415)
         self.assertEqual(self.runtime.read_owner(1, 101)["telemetry"], {})
+
+    def test_overflowing_json_numbers_are_rejected_even_in_ignored_metadata(self):
+        before = self.runtime.read_owner(1, 101)
+        for number in ("1e309", "-1e309"):
+            for route, raw in (
+                ("heartbeat", '{"rssi":-40,"mac":%s}' % number),
+                ("event", '{"type":"page_change","page":"timer","mac":%s}' % number),
+            ):
+                with self.subTest(route=route, number=number):
+                    status, _, _ = self.request("/api/v1/device/" + route, method="POST",
+                                                raw_body=raw.encode("ascii"),
+                                                headers=[("Content-Type", "application/json")])
+                    self.assertEqual(status, 400)
+                    self.assertEqual(self.runtime.read_owner(1, 101), before)
+
+    def test_legacy_mac_metadata_is_bounded_text_and_never_selects_identity(self):
+        before = self.runtime.read_owner(1, 101)
+        for invalid in (None, 123, [], {}, "x" * 65):
+            for route, body in (
+                ("heartbeat", {"rssi": -40, "mac": invalid}),
+                ("event", {"type": "page_change", "page": "timer", "mac": invalid}),
+            ):
+                with self.subTest(route=route, mac=invalid):
+                    self.assertEqual(self.post(route, body)[0], 400)
+                    self.assertEqual(self.runtime.read_owner(1, 101), before)
+        other = self.runtime.read_owner(2, 202)
+        self.assertEqual(self.post("heartbeat", {"rssi": -40, "mac": "synthetic-device-B"})[0], 200)
+        self.assertEqual(self.runtime.read_owner(2, 202), other)
+
+    def test_unsafe_storage_returns_redacted_503_and_preserves_queues(self):
+        for owner, device in ((1, 101), (2, 202)):
+            self.runtime.enqueue(owner, device, "PAGE:clock")
+        before = {device: self.runtime.read_owner(owner, device)
+                  for owner, device in ((1, 101), (2, 202))}
+        with mock.patch.object(self.server, "handle_error") as unexpected:
+            self.path.chmod(0o640)
+            try:
+                for route, body in (("sync", None), ("market", None), ("wait", None),
+                                    ("heartbeat", {"rssi": -40}),
+                                    ("event", {"type": "page_change", "page": "timer"})):
+                    with self.subTest(route=route):
+                        status, headers, payload = (self.get(route) if body is None
+                                                    else self.post(route, body))
+                        self.assertEqual(status, 503)
+                        self.assertEqual(payload, {"ok": False, "error": "storage unavailable"})
+                        self.assertEqual(headers["Cache-Control"], "no-store")
+                        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+            finally:
+                self.path.chmod(0o600)
+            unexpected.assert_not_called()
+        self.assertEqual(self.server.active_waits, 0)
+        for owner, device in ((1, 101), (2, 202)):
+            self.assertEqual(self.runtime.read_owner(owner, device), before[device])
+            self.assertEqual(self.get(device=device)[2]["cmd"], ["PAGE:clock"])
+
+    def test_storage_permission_loss_ends_wait_and_releases_its_slot(self):
+        self.runtime.enqueue(2, 202, "PAGE:timer")
+        before = {device: self.runtime.read_owner(owner, device)
+                  for owner, device in ((1, 101), (2, 202))}
+        with mock.patch.object(self.server, "handle_error") as unexpected:
+            future = self.start_wait()
+            self.wait_until_active()
+            self.path.chmod(0o640)
+            try:
+                status, _, payload = future.result(timeout=2)
+                self.assertEqual(status, 503)
+                self.assertEqual(payload, {"ok": False, "error": "storage unavailable"})
+            finally:
+                self.path.chmod(0o600)
+            unexpected.assert_not_called()
+        self.wait_until_active(0)
+        for owner, device in ((1, 101), (2, 202)):
+            self.assertEqual(self.runtime.read_owner(owner, device), before[device])
 
     def test_ambiguous_framing_is_rejected(self):
         before = self.runtime.read_owner(1, 101)
