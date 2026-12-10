@@ -1,8 +1,8 @@
 AlterMater TF-X1 USB 整包刷机 · Windows x64
 
 1. 把 ZIP 完整解压。使用能传数据的 USB-C 线把一台 TF-X1 接到电脑，关闭串口助手与旧版上位机。
-2. 双击 Flash-TF-X1.bat，核对窗口显示的 COM 口和 MAC，输入 FLASH 后按回车。
-3. 等待自动备份、写入、校验和重启。成功后小屏会启动 TF-X1，首次使用会进入 Wi-Fi 配网。
+2. 双击 Flash-TF-X1.bat，核对窗口显示的 COM 口和 MAC，输入 FLASH 后按回车，大小写均可。
+3. 等待自动备份、写入、校验和重启。整包备份和写入可能共需数分钟。首次配网使用小屏上的 8 位数字热点密码。设备完成出厂登记并联网后，未绑定的小屏会显示 4 位大写字母配对码。
 
 本包适用于本项目的 ESP32-S3 TF-X1，8 MB Flash、8 MB PSRAM、240×240 屏。
 整包通过芯片 ROM 写入，适用于空白 Flash 或已装其他固件的此款硬件。其他板型、已锁定 ROM 下载、开启了 Secure Boot 或 Flash Encryption 的设备需要对应的厂商镜像。
@@ -16,8 +16,8 @@ AlterMater TF-X1 USB 整包刷机 · Windows x64
 AlterMater TF-X1 full USB install · Windows x64
 
 1. Extract the entire ZIP. Connect one TF-X1 with a USB-C data cable and close any serial monitor.
-2. Open Flash-TF-X1.bat, check the port and MAC, then type FLASH and press Enter.
-3. Wait for the backup, write, verification, and restart. The display opens Wi-Fi setup if it has no saved network.
+2. Open Flash-TF-X1.bat, check the port and MAC, then type FLASH in any case and press Enter.
+3. Wait for the backup, write, verification, and restart. The full backup and write can take several minutes. Use the eight-digit hotspot password during Wi-Fi setup. A factory-enrolled, unpaired display shows its four-letter pairing code once it is online.
 
 This package targets the AlterMater TF-X1 board with ESP32-S3, 8 MB flash, 8 MB PSRAM, and the 240×240 panel. It can install from blank flash or replace other firmware on that board. Use the manufacturer's supported image on boards with locked download mode or flash security enabled.
 If no COM port appears, try a data cable and enter ROM download mode. On boards with BOOT and EN/RESET buttons, hold BOOT, tap EN/RESET, then release BOOT. Ask the seller for the board's download pads if your enclosure has no BOOT button.

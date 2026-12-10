@@ -394,6 +394,10 @@ void loop() {
 
     static device_policy::HourlyClock hourly;
     time_t utc = time(nullptr);
+    if (app.pairingCode.length() && utc >= app.pairingExpires) {
+      app.pairingCode = "";
+      g_needRender = true;
+    }
     if (hourly.due(utc, app.tzOffset, app.chimeOn)) {
       int64_t hour = (utc + app.tzOffset) / 3600;
       if (!local_reminders::allowed() || queueAudio(app.voiceMode ? AudioKind::Hour : AudioKind::Tone,

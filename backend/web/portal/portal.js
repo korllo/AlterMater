@@ -170,12 +170,12 @@
     $("#title").textContent = "Pair your display";
     $("#subtitle").textContent = nearbyMac
       ? "Nearby display " + nearbyMac + " · Confirm ownership with its pairing code."
-      : "Enter the 6-character pairing code that came with your device.";
+      : "Connect your display to Wi-Fi, then enter the four letters shown on its screen.";
     $("#view").innerHTML = `
       <form id="bindForm" class="card bind-card">
         <label class="field"><span class="field-label">Pairing code</span>
-          <input type="text" id="bindCode" class="bind-code" placeholder="e.g., K7QP2M" maxlength="6"
-                 autocomplete="off" autocapitalize="characters" spellcheck="false" pattern="[A-Za-z0-9]{6}" required>
+          <input type="text" id="bindCode" class="bind-code" placeholder="e.g., KQPM" maxlength="6"
+                 autocomplete="off" autocapitalize="characters" spellcheck="false" pattern="(?:[A-Za-z]{4}|[A-Za-z0-9]{6})" required>
         </label>
         <label class="field" style="margin-top:10px"><span class="field-label">Device name (optional)</span>
           <input type="text" id="bindName" placeholder="e.g., Front desk display">
@@ -185,7 +185,7 @@
           ${me.devices?.length ? '<button type="button" class="btn btn-quiet" id="bindBack">Back to Device Overview</button>' : ""}
         </div>
         <p id="bindStatus" class="bind-status" role="status"></p>
-        <details class="setup-help"><summary>Can’t find your pairing code?</summary><p>Send the MAC address on your device label to the seller for a pairing code.</p></details>
+        <details class="setup-help"><summary>Can’t find your pairing code?</summary><p>Make sure the display has joined Wi-Fi. If your display shipped with a six-character code, you can still enter it here.</p></details>
         ${wifiGuide()}
       </form>`;
 

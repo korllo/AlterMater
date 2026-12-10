@@ -413,6 +413,29 @@ inline void render(bool animate = true) {
     }
   }
 
+  if (!app.alarmActive && app.pairingCode.length()) {
+    spr.fillSprite(C_BG);
+    datum(MC_DATUM);
+    spr.setTextColor(TFT_WHITE, C_BG);
+    DT("Pair your display", 120, 42);
+    constexpr uint16_t pairingCard = 0x2128;
+    spr.fillRoundRect(20, 72, 200, 84, 16, pairingCard);
+    DT("Enter the code in My Devices", 120, 177);
+    DT("altermater.aitouchdeck.com", 120, 204);
+    spr.pushSprite(0, 0);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(TFT_WHITE, pairingCard);
+    tft.setTextSize(2);
+    tft.drawString(app.pairingCode, 120, 114, 4);
+    tft.setTextSize(1);
+    tft.setTextDatum(TL_DATUM);
+    app.lastRenderMs = millis();
+    app.renderMs = app.lastRenderMs - _rt0;
+    app.renderPage = "pairing";
+    ++app.renderCount;
+    return;
+  }
+
   static String lastKey;
   static unsigned long lastRenderAt = 0;
   bool marketClock=app.showMarketClock();

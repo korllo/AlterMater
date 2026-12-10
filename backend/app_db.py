@@ -10,6 +10,7 @@ import json
 from contextlib import contextmanager
 import os
 import random
+import re
 import secrets
 import sqlite3
 import threading
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS devices (
   ip TEXT, rssi INTEGER DEFAULT 0,
   bound_at INTEGER, last_seen INTEGER,
   bind_code TEXT DEFAULT '',
+  bind_deadline INTEGER NOT NULL DEFAULT 0,
   placement_note TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -164,6 +166,8 @@ def _migrate(conn):
         add.append("ALTER TABLE accounts ADD COLUMN role TEXT DEFAULT 'customer'")
     if "bind_code" not in cols("devices"):
         add.append("ALTER TABLE devices ADD COLUMN bind_code TEXT DEFAULT ''")
+    if "bind_deadline" not in cols("devices"):
+        conn.execute("ALTER TABLE devices ADD COLUMN bind_deadline INTEGER NOT NULL DEFAULT 0")
     if "placement_note" not in cols("devices"):
         conn.execute("ALTER TABLE devices ADD COLUMN placement_note TEXT NOT NULL DEFAULT ''")
     if "token" not in cols("sessions"):
@@ -700,10 +704,10 @@ def portal_session_revoke(session_id, account_id):
 
 
 # ------------------------------------------------------------------ 认证与绑定
-def _new_bind_code(conn):
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+def _new_bind_code(conn, short=False):
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if short else "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     while True:
-        code = "".join(secrets.choice(alphabet) for _ in range(6))
+        code = "".join(secrets.choice(alphabet) for _ in range(4 if short else 6))
         if not conn.execute("SELECT id FROM devices WHERE bind_code=? LIMIT 1", (code,)).fetchone():
             return code
 
@@ -794,16 +798,35 @@ def revoke_token(token):
     ex("DELETE FROM sessions WHERE token=?", (_token_hash(token),))
 
 
-def ensure_bind_code(mac):
+def ensure_bind_code(mac, *, short=False):
+    select = "SELECT id,bind_code,bind_deadline,account_id FROM devices WHERE mac=?"
+    if short:
+        row = one(select, (mac,))
+        if not row:
+            return None
+        if row["account_id"]:
+            return {"bound": True, "code": ""}
+        if row["bind_deadline"] > now():
+            return {"bound": False, "code": row["bind_code"], "expires": row["bind_deadline"]}
     with transaction() as conn:
         if IS_PG:
             conn.execute("LOCK TABLE devices IN SHARE ROW EXCLUSIVE MODE")
-        row = conn.execute("SELECT id,bind_code,account_id FROM devices WHERE mac=?", (mac,)).fetchone()
+        row = conn.execute(select, (mac,)).fetchone()
         if not row:
             return None
         if row["account_id"]:
             return {"bound": True, "code": ""}
         code = row["bind_code"]
+        deadline = row["bind_deadline"]
+        if short or deadline:
+            if deadline > now():
+                return {"bound": False, "code": code, "expires": deadline}
+            if not short:
+                return {"bound": False, "code": "", "expires": 0}
+            deadline = now() + 600
+            code = _new_bind_code(conn, short=True)
+            conn.execute("UPDATE devices SET bind_code=?,bind_deadline=? WHERE id=?", (code, deadline, row["id"]))
+            return {"bound": False, "code": code, "expires": deadline}
         if not code or conn.execute("SELECT id FROM devices WHERE bind_code=? AND id<>? LIMIT 1", (code, row["id"])).fetchone():
             code = _new_bind_code(conn)
             conn.execute("UPDATE devices SET bind_code=? WHERE id=?", (code, row["id"]))
@@ -812,19 +835,21 @@ def ensure_bind_code(mac):
 
 def bind_by_code(code, account_id, name=None, expected_mac=None):
     code = (code or "").strip().upper()
-    if len(code) != 6:
-        return None, "Enter the six-character pairing code."
+    if not re.fullmatch(r"(?:[A-Z]{4}|[A-Z0-9]{6})", code):
+        return None, "Enter the four letters shown on the display."
     with transaction() as conn:
-        rows = conn.execute("SELECT id,mac FROM devices WHERE bind_code=? AND COALESCE(account_id,0)=0 LIMIT 2",
-                            (code,)).fetchall()
+        rows = conn.execute("SELECT id,mac FROM devices WHERE bind_code=? AND COALESCE(account_id,0)=0 "
+                            "AND (bind_deadline>? OR (bind_deadline=0 AND LENGTH(bind_code)=6)) LIMIT 2",
+                            (code, now())).fetchall()
         if len(rows) != 1:
             return None, "This pairing code is invalid or has already been used."
         d = rows[0]
         if expected_mac and d["mac"].upper() != expected_mac:
             return None, "This code belongs to a different display."
-        updated = conn.execute("UPDATE devices SET account_id=?, name=?, bind_code='', bound_at=? WHERE id=? "
-                               "AND bind_code=? AND COALESCE(account_id,0)=0",
-                               (account_id, name or "My display", now(), d["id"], code))
+        updated = conn.execute("UPDATE devices SET account_id=?, name=?, bind_code='', bind_deadline=0, bound_at=? WHERE id=? "
+                               "AND bind_code=? AND COALESCE(account_id,0)=0 "
+                               "AND (bind_deadline>? OR (bind_deadline=0 AND LENGTH(bind_code)=6))",
+                               (account_id, name or "My display", now(), d["id"], code, now()))
         if not updated.rowcount:
             return None, "This pairing code is invalid or has already been used."
         conn.execute("INSERT INTO audit(actor,action,target,detail,ts,ip) VALUES(?,?,?,?,?,?)",

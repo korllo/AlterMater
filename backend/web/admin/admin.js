@@ -409,7 +409,7 @@
     $$("[data-pair]").forEach((b) => b.addEventListener("click", async () => {
       try {
         const result = await api("/api/v1/device/bindcode?mac=" + encodeURIComponent(b.dataset.pair));
-        b.textContent = result.bind.bound ? "Paired" : result.bind.code;
+        b.textContent = result.bind.bound ? "Paired" : (result.bind.code || "Waiting for display");
       } catch (err) { toast(err.message, true); }
     }));
     $("#devPager").appendChild(pager(d, (delta) => {

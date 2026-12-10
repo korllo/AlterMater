@@ -89,15 +89,15 @@ try {
     $reset = 'usb-reset'
     if ($Port) { $reset = 'default-reset' }
     $deviceArgs = @('--chip','esp32s3','--port',$selected,'--connect-attempts','3')
-    $securityArgs = $deviceArgs + @('--before',$reset,'--after','no-reset','--no-stub','get-security-info')
-    $readArgs = $deviceArgs + @('--before','no-reset','--after','no-reset')
-    $resetArgs = $deviceArgs + @('--before','no-reset','--after','hard-reset')
     try {
-        $security = Invoke-Flasher $securityArgs -Capture
+        $security = Invoke-Flasher ($deviceArgs + @('--before',$reset,'--after','no-reset','--no-stub','get-security-info')) -Capture
     } catch {
         Write-Host 'Trying the current ROM download session...'
-        $security = Invoke-Flasher ($readArgs + @('--no-stub','get-security-info')) -Capture
+        $reset = 'no-reset'
+        $security = Invoke-Flasher ($deviceArgs + @('--before',$reset,'--after','no-reset','--no-stub','get-security-info')) -Capture
     }
+    $readArgs = $deviceArgs + @('--before',$reset,'--after','no-reset')
+    $resetArgs = $deviceArgs + @('--before',$reset,'--after','hard-reset')
     $releaseRom = $true
     if ($security -notmatch '(?m)^Secure Boot:\s+Disabled\s*$' -or
         $security -notmatch '(?m)^Flash Encryption:\s+Disabled\s*$' -or
@@ -120,7 +120,7 @@ try {
     Write-Host 'The installer backs up the old flash, then replaces the bootloader, partition table and firmware.'
     if ($Clean) { Write-Host 'Clean mode erases Wi-Fi settings and the device credential.' }
     else { Write-Host 'Settings and the credential are kept when this is a recognized TF-X1 installation.' }
-    if ((Read-Host 'Type FLASH to replace the connected TF-X1 firmware') -cne 'FLASH') {
+    if ((Read-Host 'Type FLASH (any case) to replace the connected TF-X1 firmware').Trim() -ne 'FLASH') {
         Write-Host 'Canceled before writing flash.'
         exit 0
     }

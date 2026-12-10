@@ -181,6 +181,8 @@ struct AppState {
   String page = "agent";
   String agent = "idle";
   String title, detail, deviceName;
+  String pairingCode;
+  time_t pairingExpires = 0;
   bool agentHook = false;
   int brightness = 60, volume = 50;
   String city = "";
@@ -607,7 +609,12 @@ inline void startPortal(bool retrySavedWiFi = false) {
   }
   WiFi.setAutoReconnect(false);
   g_apSsid = String(DEVICE_NAME) + "-" + String((uint32_t)(ESP.getEfuseMac() & 0xFFFF), HEX);
-  g_apPassword = setupRandom(12);
+  char digits[9];
+  constexpr uint32_t decimalRange = 100000000;
+  uint32_t randomValue;
+  do { randomValue = esp_random(); } while (randomValue >= UINT32_MAX - UINT32_MAX % decimalRange);
+  snprintf(digits, sizeof(digits), "%08lu", (unsigned long)(randomValue % decimalRange));
+  g_apPassword = digits;
   if (!WiFi.softAP(g_apSsid.c_str(), g_apPassword.c_str())) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
@@ -1101,6 +1108,19 @@ inline bool applySyncBody(const char *body, bool &changed, SyncResult &result) {
   }
   app.tzOffset = doc["local"]["utc_offset"] | app.tzOffset;
 
+  String pairingCode = doc["pairing_code"] | "";
+  bool validPairing = pairingCode.length() == 4;
+  for (unsigned i = 0; validPairing && i < 4; ++i) {
+    validPairing = pairingCode[i] >= 'A' && pairingCode[i] <= 'Z';
+  }
+  time_t pairingExpires = doc["pairing_expires"] | 0L;
+  if (!validPairing || pairingExpires <= time(nullptr)) pairingCode = "";
+  if (app.pairingCode != pairingCode) {
+    app.pairingCode = pairingCode;
+    g_needRender = true;
+  }
+  app.pairingExpires = pairingCode.length() ? pairingExpires : 0;
+
   changed = doc["changed"].as<bool>();
   if (!changed) return true;
   device_policy::clockFields(doc.as<JsonObjectConst>(), app.face, app.timeFormat);
@@ -1373,7 +1393,7 @@ inline bool kaGet(const String &url,char *out,SyncResult &result,uint32_t firstB
 inline String syncUrl(const char *endpoint) {
   AppGuard lk;
   return cfg.backend + endpoint + "?mac=" + WiFi.macAddress() +
-         weather_playback::report() + "&page_layout=1&cap=ack1&speech=1&voice16=1&reminders=1&focus_state=" + local_reminders::stateName() +
+         weather_playback::report() + "&page_layout=1&cap=ack1&speech=1&voice16=1&reminders=1&pairing=1&focus_state=" + local_reminders::stateName() +
          "&focus_remain=" + String(local_reminders::focus.left(millis())) +
          "&focus_due=" + String((long)local_reminders::focus.saved.due) + "&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
          "&speech_sha=" + app.speechSha + "&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +

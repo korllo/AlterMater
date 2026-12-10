@@ -237,6 +237,12 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
                 (expected_mac is not None and
                  (not isinstance(expected_mac, str) or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", expected_mac)))):
             return {"ok": False, "error": "Check the display and pairing code."}, 400
+        short = bool(re.fullmatch(r"[A-Za-z]{4}", body["code"].strip()))
+        if short:
+            for key, limit, window in (("bind:short:ip:" + ip, 20, 600), ("bind:short:site", 60, 60)):
+                allowed, wait = RL.hit(key, limit, window, window)
+                if not allowed:
+                    return {"ok": False, "error": "Too many pairing attempts. Please try again later.", "retry_after": wait}, 429
         dev, err = D.bind_by_code(body["code"], a["id"], body.get("name"), expected_mac)
         if err:
             return {"ok": False, "error": err}, 400

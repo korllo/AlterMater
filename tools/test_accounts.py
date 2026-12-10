@@ -191,6 +191,40 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(state["chime"]["volume"], volume)
             self.assertNotIn("cmd", state)
 
+    def test_display_pairing_code_requires_device_key_and_expires(self):
+        from core import device_access, store
+
+        mac = "02:00:00:00:12:01"
+        key = "12" * 32
+        registry = Path(store.STATE_FILE).parent / "device-keys"
+        device_access.register(registry, mac, device_access.digest(key))
+        headers = {"X-TFX-Device-Key": key}
+        sync = f"device/sync?mac={mac}&fw=tfx1-0.4.12&pairing=1"
+        _, owner = self.account("owner", "pairing-012-owner")
+        _, buyer = self.account("customer", "pairing-012-buyer")
+
+        refused, _ = self.request("GET", sync, status=401)
+        self.assertNotIn("pairing_code", refused)
+        first, _ = self.request("GET", sync, extra_headers=headers)
+        code = first["pairing_code"]
+        self.assertRegex(code, r"^[A-Z]{4}$")
+        self.assertGreater(first["pairing_expires"], self.db.now())
+        merchant, _ = self.request("GET", "device/bindcode?mac=" + mac, owner)
+        self.assertEqual(merchant["bind"]["code"], code)
+        unchanged, _ = self.request("GET", sync + "&rev=" + str(first["rev"]), extra_headers=headers)
+        self.assertEqual(unchanged["pairing_code"], code)
+
+        self.db.ex("UPDATE devices SET bind_deadline=? WHERE mac=?", (self.db.now() - 1, mac))
+        self.request("POST", "portal/bind", buyer, {"code": code}, status=400)
+        renewed, _ = self.request("GET", sync, extra_headers=headers)
+        self.assertNotEqual(renewed["pairing_code"], code)
+        entered = {"code": renewed["pairing_code"].lower()}
+        bound, _ = self.request("POST", "portal/bind", buyer, entered)
+        self.assertEqual(bound["device"]["mac"], mac)
+        self.request("POST", "portal/bind", buyer, entered, status=400)
+        paired, _ = self.request("GET", sync, extra_headers=headers)
+        self.assertEqual(paired["pairing_code"], "")
+
     def test_device_placement_follows_device_and_owner(self):
         aid, buyer = self.account("customer", "placement-buyer")
         _, stranger = self.account("customer", "placement-other")
