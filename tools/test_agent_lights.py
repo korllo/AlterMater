@@ -5,7 +5,6 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
 
 import agent_lights as relay
 
@@ -65,25 +64,26 @@ class AgentLightsTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows launcher")
     def test_windows_setup_uses_saved_pairing_and_retries_revoked_pairing(self):
-        config = {"server": relay.PORTAL, "mac": "02:00:00:00:00:01", "token": "a" * 43}
+        config = {"server": relay.PORTAL, "mode": "desktop", "token": "a" * 43}
         relay.save_pairing(config)
+        request = "q" * 43
         with patch.object(relay, "run", side_effect=[relay.PairingRejected(), None]) as run, \
-                patch.object(relay, "send") as send, \
-                patch("builtins.input", return_value=config["mac"]), \
-                patch.object(relay.getpass, "getpass", return_value="b" * 43):
+                patch.object(relay, "register_windows_launcher"), \
+                patch.object(relay.webbrowser, "open", return_value=True) as browser, \
+                patch.object(relay, "post", side_effect=[{"request": request, "expires_in": 300},
+                                                        {"paired": True}]) as post:
             relay.windows_setup(False)
         self.assertEqual(run.call_count, 2)
-        updated = dict(config, token="b" * 43)
-        send.assert_called_once_with(updated, "idle")
-        self.assertEqual(json.loads((relay.HOME / "pairing.json").read_bytes()), updated)
+        updated = json.loads((relay.HOME / "pairing.json").read_bytes())
+        self.assertNotEqual(updated["token"], config["token"])
+        browser.assert_called_once_with(f"{relay.PORTAL}/#agent-lights?request={request}")
+        post.assert_called_with(updated, "desktop/exchange", {"request": request})
         for name in ("claude", "codex"):
             self.assertTrue(relay.hook_file(name).is_file())
 
-    def test_pairing_does_not_save_rejected_token(self):
-        denied = HTTPError(relay.PORTAL, 403, "Forbidden", None, None)
-        with patch.object(relay, "send", side_effect=denied), \
-                patch("builtins.input", return_value="02:00:00:00:00:01"), \
-                patch.object(relay.getpass, "getpass", return_value="a" * 43):
-            with self.assertRaises(relay.PairingRejected):
+    def test_pairing_does_not_save_an_unapproved_request(self):
+        with patch.object(relay, "post", return_value={"request": "q" * 43, "expires_in": 0}), \
+                patch.object(relay.webbrowser, "open", return_value=True):
+            with self.assertRaisesRegex(ValueError, "timed out"):
                 relay.pair_with_portal()
         self.assertFalse((relay.HOME / "pairing.json").exists())

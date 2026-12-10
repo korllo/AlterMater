@@ -13,6 +13,16 @@
 .stage canvas { width: 100%; height: 100%; display: block; }
 .stage-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
 .stage-meta .pg { font-size: 14px; font-weight: 600; }
+.agent-light { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.agent-light-dot { width: 9px; height: 9px; border-radius: 50%; background: #808998; }
+.agent-light[data-agent-state="working"] .agent-light-dot { background: #8055d9; }
+.agent-light[data-agent-state="waiting"] .agent-light-dot { background: #bc6900; }
+.agent-light[data-agent-state="done"] .agent-light-dot { background: #22834d; }
+#overviewAgentLight { margin: 6px 0 0 10px; white-space: nowrap; }
+.agent-lights-row { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 16px 0; }
+.agent-display-list { list-style: none; margin: 10px 0; padding: 0; }
+.agent-display-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.agent-display-list small { display: block; margin-top: 2px; color: var(--ink-3); font-family: monospace; }
 .stage-meta .st { font-size: 11.5px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; }
 
 .quick { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

@@ -43,7 +43,7 @@ class AccountTests(unittest.TestCase):
         from core import device_access
         registry = Path(store.STATE_FILE).parent / "device-keys"
         for suffix in ("00:01", "00:02", "00:31", "00:32", "00:53", "00:54", "06:01", "06:03", "07:01",
-                       "07:02", "07:04", "08:01", "08:02", "09:01", "10:01"):
+                       "07:02", "07:04", "08:01", "08:02", "09:01", "10:01", "11:01", "11:02", "11:03", "11:04"):
             device_access.register(registry, "02:00:00:00:" + suffix)
         # The HTTP fixtures use loopback, including the LAN address in /admin/state.
         lan = patch.object(server, "_lan_ip", return_value="127.0.0.1")
@@ -656,6 +656,49 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(expired["agent"]["state"], "idle")
         self.request("POST", link, buyer, {"action": "revoke"})
         self.request("POST", report, body={"mac": mac, "state": "done"}, status=401, extra_headers=headers)
+
+    def test_desktop_pairing_nearby_delivery_and_new_display_binding(self):
+        _, buyer = self.account("customer", "desktop-buyer")
+        _, other = self.account("customer", "desktop-other")
+        first, second, new, foreign = (f"02:00:00:00:11:{i:02d}" for i in range(1, 5))
+        for mac in (first, second, new, foreign):
+            self.request("GET", f"device/sync?mac={mac}&fw=tfx1-0.4.11")
+        def bind(mac, account):
+            code = self.db.ensure_bind_code(mac)["code"]
+            self.request("POST", "portal/bind", account, {"mac": mac, "code": code})
+        bind(first, buyer)
+        bind(second, buyer)
+        bind(foreign, other)
+        headers = {"Authorization": "Bearer " + "r" * 43}
+        endpoint = "portal/desktop-agent"
+        request = self.request("POST", "agent/desktop/start", body={}, status=201, extra_headers=headers)[0]["request"]
+        exchange = "agent/desktop/exchange"
+        report = "agent/desktop/status"
+        approval = {"action": "approve", "request": request}
+        self.request("POST", endpoint, body=approval, status=401)
+        self.assertFalse(self.request("POST", exchange, body={"request": request}, extra_headers=headers)[0]["paired"])
+        self.request("POST", endpoint, buyer, approval)
+        self.request("POST", endpoint, other, approval, status=404)
+        self.request("POST", exchange, body={"request": request}, status=404,
+                     extra_headers={"Authorization": "Bearer " + "x" * 43})
+        self.assertTrue(self.request("POST", exchange, body={"request": request}, extra_headers=headers)[0]["paired"])
+        self.assertEqual(self.request("GET", endpoint + "?request=" + request, buyer)[0]["request_state"], "paired")
+        self.request("POST", report, body={"state": "waiting", "nearby": [first, second, new, foreign]}, extra_headers=headers)
+        status = self.request("GET", endpoint, buyer)[0]
+        self.assertEqual(status["state"], "waiting")
+        self.assertEqual(status["unbound"], [{"mac": new}])
+        self.assertTrue(all(row["nearby"] for row in status["displays"]))
+        for mac, expected in ((first, "confirm"), (second, "confirm"), (foreign, "idle"), (new, "idle")):
+            self.assertEqual(self.request("GET", f"device/sync?mac={mac}&fw=tfx1-0.4.11")[0]["agent"]["state"], expected)
+        code = self.db.ensure_bind_code(new)["code"]
+        self.request("POST", "portal/bind", buyer, {"mac": foreign, "code": code}, status=400)
+        self.request("POST", "portal/bind", buyer, {"mac": new, "code": code})
+        self.request("POST", report, body={"state": "done", "nearby": [first, new]}, extra_headers=headers)
+        self.assertEqual(self.request("GET", f"device/sync?mac={second}&fw=tfx1-0.4.11")[0]["agent"]["state"], "idle")
+        self.assertEqual(self.request("GET", f"device/sync?mac={new}&fw=tfx1-0.4.11")[0]["agent"]["state"], "done")
+        self.request("POST", endpoint, buyer, {"action": "disconnect"})
+        self.request("POST", report, body={"state": "done", "nearby": [first]}, status=401, extra_headers=headers)
+        self.assertEqual(self.request("GET", f"device/sync?mac={first}&fw=tfx1-0.4.11")[0]["agent"]["state"], "idle")
 
     def test_market_preferences_and_legacy_device_payload(self):
         from core import store

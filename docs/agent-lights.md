@@ -1,34 +1,38 @@
 # TF-X1 Agent status lights
 
-The desktop relay listens to Claude Code and Codex hooks. It uses the device
-you choose in the customer portal and sends the aggregate status over HTTPS.
-Use firmware 0.4.10 or later for the corner light and device name on the Status
-page. The display can stay on wall power and use its usual Wi-Fi connection.
+The desktop relay listens to Claude Code and Codex hooks and sends the aggregate
+status over HTTPS. Use firmware 0.4.11 or later for nearby discovery and
+automatic display status. The display can stay on wall power.
 
 ## Windows quick start
 
-1. Sign in to the [customer portal](https://altermater.spotairpod.com/) and open
-   **Device Overview**. Select your display, copy its MAC address, and create a
-   pairing token under **Agent Status Lights**.
-2. Double-click **TFX1-Agent-Lights.bat**. Use the launcher in the repository
-   folder or a standalone copy. Enter the MAC and paste the token at the hidden
-   prompt, then press Enter. The launcher verifies the pairing, installs the
-   Claude Code and Codex hooks, and starts the relay. Windows needs Python 3.9+
-   available through `py` or `python`.
+1. On your Windows PC, sign in to the
+   [customer portal](https://altermater.spotairpod.com/#agent-lights) and select
+   **Agent Status Lights → Download Windows relay**. Open the download.
+   Windows needs Python 3.9+ available through `py` or `python`.
+2. The relay opens the portal for approval. Select **Pair this computer**. The
+   relay saves the pairing and installs the Claude Code and Codex hooks.
 3. Reopen your Agent app if it was running. Review and trust the TF-X1 hooks if
-   prompted. Keep the relay window open while using the lights. On later runs,
-   double-click again to use the saved pairing. To change displays, close the
-   relay and run `TFX1-Agent-Lights.bat /pair`.
+   prompted. Keep the relay window open. In the future, **Open Windows relay**
+   in the portal launches the installed relay with its saved pairing.
+4. Connect the displays and your PC to the same Wi-Fi. **Displays** lists nearby
+   screens. Your account's nearby displays receive the light automatically.
+   Select **Bind display** beside a new screen and confirm its ownership with
+   the pairing code that came with it.
+
+**Disconnect computer** revokes the desktop pairing. Pairing another computer
+for the account replaces the current one. Discovery needs the local network to
+allow UDP between devices. Guest networks may isolate clients.
 
 To build a standalone copy, run
 `python tools/build_agent_lights_bat.py PATH/TFX1-Agent-Lights.bat`.
 The standalone file contains the relay code.
 
-## Manual setup
+## Manual setup for older firmware or other operating systems
 
 1. Sign in to the customer portal, select your display and open **Agent Status
-   Lights**. Create a pairing token and copy it. **Disconnect relay** revokes
-   that token. Creating a replacement also revokes the previous token.
+   Lights**. Under **Manual pairing for an older relay**, create and copy a
+   pairing token. **Disconnect relay** revokes that token.
 2. With Python 3.9 or newer, run the commands below from the repository.
    Replace the example MAC with the one in **Device Overview** and paste the
    pairing token at the prompt. For an isolated local server, use
@@ -47,9 +51,9 @@ The standalone file contains the relay code.
    `python tools/agent_lights.py uninstall claude` or use `codex` in its place.
    The installer preserves existing hooks and backs up changed settings.
 
-The collector keeps recent session state locally. The relay sends the device
-MAC and one state and uses the device-specific pairing token for authentication.
-The token stays in the current user's `.tfx1-agent/pairing.json`. Prompts,
+The collector keeps recent session state locally. The relay sends discovered
+display MAC addresses and one state. The credential stays in the current
+user's `.tfx1-agent/pairing.json`. Prompts,
 responses, tool inputs and project paths stay on the computer.
 
 ## What the light means

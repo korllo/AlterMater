@@ -91,6 +91,10 @@ CREATE INDEX IF NOT EXISTS idx_codes_email ON email_codes(email, purpose);
 CREATE INDEX IF NOT EXISTS idx_dev_acc ON devices(account_id);
 CREATE INDEX IF NOT EXISTS idx_usage_day ON usage_daily(day);
 CREATE INDEX IF NOT EXISTS idx_fb_status ON feedback(status);
+CREATE TABLE IF NOT EXISTS agent_desktop_relays (
+  account_id INTEGER PRIMARY KEY,
+  digest TEXT UNIQUE NOT NULL
+);
 """
 
 PLANS = {
@@ -806,7 +810,7 @@ def ensure_bind_code(mac):
         return {"bound": False, "code": code}
 
 
-def bind_by_code(code, account_id, name=None):
+def bind_by_code(code, account_id, name=None, expected_mac=None):
     code = (code or "").strip().upper()
     if len(code) != 6:
         return None, "Enter the six-character pairing code."
@@ -816,6 +820,8 @@ def bind_by_code(code, account_id, name=None):
         if len(rows) != 1:
             return None, "This pairing code is invalid or has already been used."
         d = rows[0]
+        if expected_mac and d["mac"].upper() != expected_mac:
+            return None, "This code belongs to a different display."
         updated = conn.execute("UPDATE devices SET account_id=?, name=?, bind_code='', bound_at=? WHERE id=? "
                                "AND bind_code=? AND COALESCE(account_id,0)=0",
                                (account_id, name or "My display", now(), d["id"], code))

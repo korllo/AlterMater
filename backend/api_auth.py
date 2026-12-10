@@ -4,6 +4,8 @@
 返回三元组 (payload, status, cookies)，server 负责把 Set-Cookie 写回。
 """
 
+import re
+
 import app_db as D
 import auth
 import mailer
@@ -229,7 +231,13 @@ def handle_post(path, body, headers, *, client_ip="", bootstrap_local=False, sec
         ok, wait = RL.hit("bind:account:%d" % a["id"], 10, 600, 600)
         if not ok:
             return {"ok": False, "error": "Too many pairing attempts. Please try again later.", "retry_after": wait}, 429
-        dev, err = D.bind_by_code(body.get("code"), a["id"], body.get("name"))
+        expected_mac = body.get("mac")
+        if (not isinstance(body.get("code"), str) or
+                (body.get("name") is not None and not isinstance(body["name"], str)) or
+                (expected_mac is not None and
+                 (not isinstance(expected_mac, str) or not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", expected_mac)))):
+            return {"ok": False, "error": "Check the display and pairing code."}, 400
+        dev, err = D.bind_by_code(body["code"], a["id"], body.get("name"), expected_mac)
         if err:
             return {"ok": False, "error": err}, 400
         RL.reset("bind:account:%d" % a["id"])

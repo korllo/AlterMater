@@ -28,6 +28,7 @@ import re
 import hashlib
 from datetime import datetime
 from core import agent_hooks, alerts, device_access, firmware_update, geo, i18n, market, market_view, page_layout, reminders, store, voice, weather
+from core import desktop_relay
 
 PORT = 8080
 STARTED = time.time()
@@ -1033,6 +1034,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/agent/status":
             keys = self.headers.get_all("Authorization", [])
             self._json(*agent_hooks.report(keys[0] if len(keys) == 1 else None, body))
+            return
+
+        if path in ("/api/v1/agent/desktop/start", "/api/v1/agent/desktop/exchange", "/api/v1/agent/desktop/status"):
+            if app_db.DEMO:
+                self._json({"ok": False, "error": "Pairing is unavailable in demo mode."}, 403)
+                return
+            keys = self.headers.get_all("Authorization", [])
+            key = keys[0] if len(keys) == 1 else None
+            if path.endswith("/status"):
+                result = desktop_relay.report(key, body)
+            else:
+                handler = desktop_relay.start if path.endswith("/start") else desktop_relay.exchange
+                result = handler(key, body, self._client_ip())
+            self._json(*result)
             return
 
         if path in ("/api/v1/device/event", "/api/v1/device/heartbeat"):

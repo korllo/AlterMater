@@ -32,9 +32,23 @@ def _publish(state, status):
 def expire():
     state = store.current()
     mac = state["device"]["mac"]
-    if _leases.get(mac, 0) <= time.monotonic():
+    deadline, account = _leases.get(mac, (0, None))
+    if deadline <= time.monotonic() or (account is not None and not app_db.control_devices(account, mac)):
         _leases.pop(mac, None)
         _publish(state, "idle")
+
+
+def publish_desktop(account, devices, status):
+    """Called with the store lock. Drop the signal when a display leaves the LAN."""
+    stale = [mac for mac, (_, owner) in _leases.items() if owner == account and mac not in devices]
+    for mac in stale:
+        store.select_device(mac)
+        _leases.pop(mac, None)
+        _publish(store.current(), "idle")
+    for mac in devices:
+        store.select_device(mac)
+        _leases[mac] = (time.monotonic() + LEASE, account)
+        _publish(store.current(), status)
 
 
 def link(account, mac, body=None):
@@ -83,6 +97,6 @@ def report(header, body):
         if not ok:
             return {"ok": False, "error": "Status updates are arriving too quickly.", "retry_after": wait}, 429
         store.select_device(mac)
-        _leases[mac] = time.monotonic() + LEASE
+        _leases[mac] = (time.monotonic() + LEASE, None)
         _publish(state, body["state"])
         return {"ok": True}, 200

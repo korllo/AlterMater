@@ -14,6 +14,8 @@ FIXTURE = """
 const A='02:00:00:00:00:01', B='02:00:00:00:00:02';
 const devices=[{id:21,mac:A,name:'Desk A',fw:'tfx1-0.4.1'},{id:22,mac:B,name:'Desk B · North-east distribution facility front desk',fw:'tfx1-0.4.2'}];
 const calls=[], names=['flip','analog','rings','minimal','modular','pixel'];
+const nearby='02:00:00:00:00:42';
+let approved=false;
 let hold, resume, gate = path => new Promise(r=>{resume=r});
 const account={id:9,name:'Buyer',company:'Studio',email:'buyer@example.invalid',devices};
 const st={locale:'zh-CN',device:{...devices[1],page:'clock',page_layout:true,reminders:true},device_online:true,
@@ -72,6 +74,11 @@ window.fetch=async(input,opts={})=>{
  else if(p==='/api/v1/portal/devices/name')data={ok:true,name:body.name.trim()};
  else if(p==='/api/v1/portal/agent-link')data={ok:true,linked:body?.action==='create',
    token:body?.action==='create'?'temporary-pairing-token':undefined};
+ else if(p==='/api/v1/portal/desktop-agent'){
+   if(body?.action==='approve')approved=true;
+   data={ok:true,request_state:approved?'paired':'pending',linked:approved,online:approved,state:'waiting',
+         displays:[{...devices[1],nearby:true}],unbound:[{mac:nearby}]};
+ }
  else if(p==='/api/v1/portal/bind'&&scenario==='bindsuccess')data={ok:true,device:devices[1]};
  else if(p==='/api/v1/portal/bind'){status=400;data={ok:false,error:'This pairing code is invalid or has already been used.'};}
  else if(p==='/api/v1/mch/device-options')data={items:devices};
@@ -202,6 +209,8 @@ CASES = {
       await wait(()=>q('#deviceOverviewName')?.textContent==='Studio <B>','saved name');
       check(qa('#targetDevice option')[1].textContent.includes('Studio <B>'),'selected device option renamed');
       check(calls.find(c=>c.p.endsWith('/devices/name')).body.device_id===22,'rename selected device only');
+      q('#overviewAgentLight').click();
+      await wait(()=>q('#agentLink'),'dedicated agent page');
       q('#agentLink').open=true;
       await wait(()=>!q('[data-link-create]').disabled,'relay status');
       q('[data-link-create]').click();
@@ -210,6 +219,18 @@ CASES = {
       await wait(()=>q('[data-link-info]').textContent==='No desktop relay paired.','relay disconnected');
       check(q('[data-link-secret]').hidden,'old pairing token is removed from the screen');
       check(calls.filter(c=>c.p.endsWith('/agent-link')).every(c=>c.mac===B),'relay always targets selected device');
+    """),
+    'desktop_pairing': ('portal/index.html', '#agent-lights?request=fixture', """
+      await wait(()=>q('[data-desktop-approve]')&&!q('[data-desktop-approve]').hidden,'browser approval');
+      check(q('[data-view="agent-lights"]').getAttribute('aria-current')==='page','visible menu entry');
+      q('[data-desktop-approve]').click();
+      await wait(()=>q('[data-bind-nearby]'),'nearby devices after approval');
+      check(q('[data-desktop-light]').dataset.agentState==='waiting','live waiting light');
+      q('[data-bind-nearby]').click();
+      check(q('#subtitle').textContent.includes(nearby),'new screen preselected');
+      q('#bindCode').value='AB1234';q('#bindForm').requestSubmit();
+      await wait(()=>calls.some(c=>c.p.endsWith('/bind')),'binding request');
+      check(calls.find(c=>c.p.endsWith('/bind')).body.mac===nearby,'binding tied to discovered screen');
     """),
     'placement': ('portal/index.html', '?mac=02:00:00:00:00:02#device', """
       await wait(()=>q('.placement-editor'),'position control');

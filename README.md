@@ -47,8 +47,9 @@ Open <http://127.0.0.1:8080/>. Three consoles live side by side:
 
 ## Agent status lights
 
-On Windows, open [TFX1-Agent-Lights.bat](TFX1-Agent-Lights.bat) from the repository
-folder to pair Claude Code and Codex with your display. See the
+Open **Agent Status Lights** in the customer portal. Download the Windows relay
+or open [TFX1-Agent-Lights.bat](TFX1-Agent-Lights.bat) from the repository folder.
+The portal pairs the relay and lists displays on the same Wi-Fi. See the
 [Agent status lights guide](docs/agent-lights.md) for setup and other platforms.
 
 ## Production (Ubuntu server)

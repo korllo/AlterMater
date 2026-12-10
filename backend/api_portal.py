@@ -5,7 +5,7 @@
 """
 
 import app_db as D
-from core import agent_hooks, store
+from core import agent_hooks, desktop_relay, store
 
 
 def _acc(qs=None, body=None):
@@ -28,6 +28,8 @@ def handle_get(path, qs, acct=None):
 
     if p == "/api/v1/portal/agent-link" and acct:
         return agent_hooks.link(acct["id"], (qs.get("mac") or [""])[0])
+    if p == "/api/v1/portal/desktop-agent" and acct:
+        return desktop_relay.portal(acct["id"], (qs.get("request") or [""])[0])
 
     if p == "/api/v1/portal/accounts":
         if not D.DEMO:
@@ -58,6 +60,8 @@ def handle_post(path, body, acct=None, qs=None):
             return result, code
     if p == "/api/v1/portal/agent-link" and acct:
         return agent_hooks.link(aid, ((qs or {}).get("mac") or [""])[0], body)
+    if p == "/api/v1/portal/desktop-agent" and acct:
+        return desktop_relay.portal(aid, body.get("request"), body)
 
     if p == "/api/v1/portal/profile":
         if any(k in body and not isinstance(body[k], str) for k in ("email", "name", "company")):

@@ -12,6 +12,7 @@ TFT_eSPI tft = TFT_eSPI();
 
 #include "config.h"
 #include "net.h"
+#include "lan_discovery.h"
 #include "ui.h"
 #include "audio.h"
 
@@ -344,6 +345,7 @@ void setup() {
 void loop() {
   g_beat++;
   if(g_updating) delay(5);
+  lan_discovery::tick(!g_portalActive && !g_updating);
   { AppGuard lk; local_reminders::tick(); savePageLayout(); }
   servePortalLoop();
 

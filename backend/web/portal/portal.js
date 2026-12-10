@@ -5,6 +5,7 @@
   const TITLES = {
     device: ["Device Overview", "See what’s on your display right now."],
     display: ["Display & Clock Faces", "Choose which pages appear, set the clock face, and adjust brightness."],
+    "agent-lights": ["Agent Status Lights", "Connect Claude Code or Codex to displays on the same Wi-Fi."],
     content: ["Content", "Manage to-dos, alarms, and timers."],
     markets: ["Markets", "Track prices and choose what your display shows."],
     prefs: ["Preferences", "Set the display language, time format, time zone, and market colors."],
@@ -163,9 +164,11 @@
     </details>`;
   }
 
-  function renderBind(me) {
+  function renderBind(me, nearbyMac = "") {
     $("#title").textContent = "Pair your display";
-    $("#subtitle").textContent = "Enter the 6-character pairing code that came with your device.";
+    $("#subtitle").textContent = nearbyMac
+      ? "Nearby display " + nearbyMac + " · Confirm ownership with its pairing code."
+      : "Enter the 6-character pairing code that came with your device.";
     $("#view").innerHTML = `
       <form id="bindForm" class="card bind-card">
         <label class="field"><span class="field-label">Pairing code</span>
@@ -193,7 +196,7 @@
       submit.disabled = true;
       try {
         const result = await api("/api/v1/portal/bind", {
-          method: "POST", body: { code, name: $("#bindName").value.trim() },
+          method: "POST", body: { code, name: $("#bindName").value.trim(), ...(nearbyMac ? { mac: nearbyMac } : {}) },
         });
         toast("Device paired.");
         const url = new URL(location.href);
@@ -279,6 +282,121 @@
     $("input", secret).addEventListener("focus", (e) => e.target.select());
   }
 
+  const DESKTOP_AGENT = "/api/v1/portal/desktop-agent";
+  const AGENT_LABELS = { working: "Working", waiting: "Needs you", done: "Turn complete", idle: "Idle" };
+  const AGENT_DEVICE_STATES = { thinking: "working", confirm: "waiting", done: "done" };
+
+  function agentLight(target, status, fallback = "Idle") {
+    const value = Object.hasOwn(AGENT_LABELS, status) ? status : "idle";
+    target.dataset.agentState = value;
+    $("span:last-child", target).textContent = value === "idle" ? fallback : AGENT_LABELS[value];
+  }
+
+  function overviewAgentLight() {
+    const light = $("#overviewAgentLight");
+    if (!light) return;
+    const value = state.dev?.device_online && state.dev?.agent?.slot === "Hook"
+      ? AGENT_DEVICE_STATES[state.dev.agent.state] : "idle";
+    agentLight(light, value, "Agent idle");
+  }
+
+  function agentRequest() {
+    return new URLSearchParams(location.hash.split("?")[1] || "").get("request") || "";
+  }
+
+  async function refreshAgentLights(root = $("#desktopAgentPage")) {
+    if (!root?.isConnected || root.dataset.busy) return;
+    root.dataset.busy = "true";
+    const request = agentRequest();
+    try {
+      let info = await api(DESKTOP_AGENT + (request ? "?request=" + encodeURIComponent(request) : ""));
+      if (!root.isConnected) return;
+      const status = $("[data-desktop-status]", root);
+      if (request) {
+        $("[data-desktop-approve]", root).hidden = info.request_state !== "pending";
+        status.textContent = info.request_state === "pending" ? "Confirm pairing for the computer you just opened."
+          : info.request_state === "approved" ? "Approved. Waiting for the Windows relay to connect…" : "Computer paired.";
+        if (info.request_state !== "paired") return;
+        history.replaceState(null, "", "#agent-lights");
+        info = await api(DESKTOP_AGENT);
+        if (!root.isConnected) return;
+      }
+      status.textContent = info.online ? "Desktop relay connected."
+        : info.linked ? "Desktop relay offline. Open it on your Windows computer." : "No computer paired yet.";
+      $("[data-desktop-disconnect]", root).hidden = !info.linked;
+      agentLight($("[data-desktop-light]", root), info.state, info.online ? "Idle" : "Offline");
+      const displays = $("[data-desktop-displays]", root);
+      const devices = [...(info.displays || []), ...(info.unbound || []).map(row => ({ ...row, unbound: true }))];
+      const signature = JSON.stringify(devices);
+      if (signature !== displays.dataset.signature) {
+        displays.dataset.signature = signature;
+        displays.innerHTML = devices.map(device => `
+          <li><div><strong>${esc(device.name || "Nearby TF-X1")}</strong><small>${esc(device.mac)}</small></div>
+          ${device.unbound ? `<button type="button" class="btn btn-quiet btn-sm" data-bind-nearby="${esc(device.mac)}">Bind display</button>`
+            : `<span class="badge ${device.nearby ? "ok" : "muted"}">${device.nearby ? "On this Wi-Fi" : "Not discovered"}</span>`}</li>`).join("");
+      }
+      $("[data-desktop-empty]", root).hidden = devices.length > 0;
+    } catch (error) {
+      if (root.isConnected) $("[data-desktop-status]", root).textContent = error.message;
+    } finally { delete root.dataset.busy; }
+  }
+
+  function renderAgentLights() {
+    $("#view").innerHTML = `
+      <section id="desktopAgentPage" class="card">
+        <div class="card-head"><div><h2>Windows relay</h2><p>Keep the relay open while your Agents are running.</p></div></div>
+        <div class="actions-row">
+          <a class="btn btn-primary btn-sm" href="tfx1-agent://connect">Open Windows relay</a>
+          <a class="btn btn-quiet btn-sm" href="/downloads/TFX1-Agent-Lights.bat" download>Download Windows relay</a>
+          <button class="btn btn-primary btn-sm" data-desktop-approve type="button" hidden>Pair this computer</button>
+          <button class="btn btn-quiet btn-sm" data-desktop-disconnect type="button" hidden>Disconnect computer</button>
+        </div>
+        <p role="status" data-desktop-status>Checking relay…</p>
+        <p class="fine">First time? Download and run the Windows relay once, then confirm pairing here.</p>
+        <div class="agent-lights-row">
+          <span class="agent-light" data-desktop-light data-agent-state="idle"><span class="agent-light-dot" aria-hidden="true"></span><span>Offline</span></span>
+          <span class="agent-light" data-agent-state="working"><span class="agent-light-dot" aria-hidden="true"></span><span>Working</span></span>
+          <span class="agent-light" data-agent-state="waiting"><span class="agent-light-dot" aria-hidden="true"></span><span>Needs you</span></span>
+          <span class="agent-light" data-agent-state="done"><span class="agent-light-dot" aria-hidden="true"></span><span>Turn complete</span></span>
+        </div>
+        <h3>Displays</h3>
+        <p class="fine">Keep your computer and displays on the same Wi-Fi. Nearby discovery requires firmware 0.4.11 or later.</p>
+        <ul class="agent-display-list" data-desktop-displays></ul>
+        <p class="fine" data-desktop-empty>No displays found yet.</p>
+      </section>
+      ${state.mac ? `<details class="card" id="agentLink"><summary>Manual pairing for an older relay</summary>
+        <div class="actions-row">
+          <button class="btn btn-quiet btn-sm" type="button" data-link-create disabled>Create pairing token</button>
+          <button class="btn btn-quiet btn-sm" type="button" data-link-revoke disabled>Disconnect relay</button>
+        </div>
+        <label class="field" data-link-secret hidden><span class="field-label">Desktop relay token</span>
+          <input type="text" readonly autocomplete="off" spellcheck="false">
+        </label>
+        <p class="fine" role="status" data-link-info></p>
+      </details>` : ""}`;
+    const root = $("#desktopAgentPage");
+    if (state.mac) bindAgentLink($("#agentLink"), state.mac);
+    async function action(button, body) {
+      button.disabled = true;
+      try {
+        await api(DESKTOP_AGENT, { method: "POST", body });
+        await refreshAgentLights(root);
+      } catch (error) { showError(error); }
+      finally { button.disabled = false; }
+    }
+    $("[data-desktop-approve]", root).addEventListener("click", (event) => {
+      action(event.currentTarget, { action: "approve", request: agentRequest() });
+    });
+    $("[data-desktop-disconnect]", root).addEventListener("click", (event) => {
+      action(event.currentTarget, { action: "disconnect" });
+    });
+    $("[data-desktop-displays]", root).addEventListener("click", (event) => {
+      const button = event.target.closest("[data-bind-nearby]");
+      if (button) renderBind(state.me, button.dataset.bindNearby);
+    });
+    refreshAgentLights(root);
+  }
+
   function renderDevice() {
     if (state.view !== "device") return;
     const me = state.me || {};
@@ -302,6 +420,7 @@
           </div>
           <div class="quick" id="quick" role="group" aria-label="Quick page switching"></div>
           <a class="btn btn-quiet btn-sm" href="#display">Manage display pages</a>
+          <a class="agent-light" id="overviewAgentLight" href="#agent-lights" data-agent-state="idle"><span class="agent-light-dot" aria-hidden="true"></span><span>Agent idle</span></a>
         </div>
 
         <div>
@@ -339,21 +458,6 @@
             <div id="deviceFirmware"></div>
           </section>
 
-          <section class="card">
-            <details id="agentLink"><summary>Agent Status Lights</summary>
-              <p class="fine">Pair the desktop relay to show Claude Code and Codex activity on this display.</p>
-              <div class="actions-row">
-                <button class="btn btn-quiet btn-sm" type="button" data-link-create disabled>Create pairing token</button>
-                <button class="btn btn-quiet btn-sm" type="button" data-link-revoke disabled>Disconnect relay</button>
-              </div>
-              <label class="field" data-link-secret hidden><span class="field-label">Desktop relay token</span>
-                <input type="text" readonly autocomplete="off" spellcheck="false">
-              </label>
-              <p class="fine" role="status" data-link-info></p>
-              <a href="https://github.com/korllo/AlterMater/blob/main/docs/agent-lights.md" target="_blank" rel="noopener">Desktop relay setup</a>
-            </details>
-          </section>
-
           <div class="card">
             <div class="card-head"><div><h2>Today</h2><p>To-dos, timer, and next alarm</p></div></div>
             <div class="kv" id="todayKv"></div>
@@ -375,7 +479,7 @@
       if (option) option.textContent = deviceOptionLabel(bound);
     });
     bindDeviceName($("#deviceNameEditor"), bound);
-    bindAgentLink($("#agentLink"), bound.mac);
+    overviewAgentLight();
     paintOverviewConnection(!!d.device_online);
     window.FirmwarePanel.mount($("#deviceFirmware"), { mac: state.mac, name: bound.name, current: dev.fw || bound.fw });
     drawPreview();
@@ -1388,7 +1492,7 @@
 
   const DEVICE_VIEWS = ["device", "display", "content", "markets", "prefs", "chime"];
   const RENDER = {
-    device: renderDevice, display: renderDisplay, content: renderContent, markets: renderMarkets,
+    device: renderDevice, "agent-lights": renderAgentLights, display: renderDisplay, content: renderContent, markets: renderMarkets,
     prefs: renderPrefs, chime: renderChime, profile: renderProfile, security: renderSecurity,
     plan: renderPlan, feedback: renderFeedback, help: renderHelp,
   };
@@ -1404,7 +1508,7 @@
     const version = ++routeVersion;
     closeMarkets?.();
     closeMarkets = null;
-    const v = (location.hash || "#device").slice(1);
+    const v = (location.hash || "#device").slice(1).split("?")[0];
     state.view = TITLES[v] ? v : "device";
     $$(".nav-item").forEach((b) => {
       b.classList.toggle("on", b.dataset.view === state.view);
@@ -1516,6 +1620,7 @@
     }, 100);
     setInterval(async () => {
       try {
+        if (state.view === "agent-lights") { await refreshAgentLights(); return; }
         await loadDevice();
         if (state.view === "chime") { updateAlertSummary(); updateMeeting(); }
         if (state.view === "display" && $("#pageLayoutEditor") && state.dev) {
@@ -1525,6 +1630,7 @@
         }
         if (state.dev && state.view === "device") {
           drawPreview();
+          overviewAgentLight();
           const version = $("#overviewFirmware");
           if (version && state.dev.device?.fw) version.textContent = state.dev.device.fw.replace(/^tfx1-/, "v");
           const next = $("#nextReminder");

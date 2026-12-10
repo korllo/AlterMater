@@ -8,12 +8,16 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
+import select
 import shlex
 import shutil
+import socket
 import sqlite3
 import sys
 import tempfile
 import time
+import webbrowser
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -146,16 +150,61 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def send(config, state):
+def post(config, path, data):
     server = origin(config["server"])
     handlers = [NoRedirect()]
     if server.startswith("http:"):
         handlers.append(ProxyHandler({}))
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + config["token"]}
-    request = Request(server + "/api/v1/agent/status", headers=headers,
-                      data=json.dumps({"mac": config["mac"], "state": state}).encode())
-    with build_opener(*handlers).open(request, timeout=4):
-        pass
+    request = Request(server + "/api/v1/agent/" + path, headers=headers, data=json.dumps(data).encode())
+    with build_opener(*handlers).open(request, timeout=6) as response:
+        raw = response.read(65536)
+        return json.loads(raw) if raw else None
+
+
+def send(config, state, nearby=()):
+    if config.get("mode") == "desktop":
+        return post(config, "desktop/status", {"nearby": list(nearby), "state": state})
+    return post(config, "status", {"mac": config["mac"], "state": state})
+
+
+def nearby_displays():
+    nonce = secrets.token_hex(16).encode("ascii")
+    probe = b"TFX1-DISCOVER " + nonce
+    signature = b"TFX1-HERE " + nonce + b" "
+    sockets = []
+    found = set()
+    try:
+        try:
+            interfaces = {addr[4][0] for addr in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+        except OSError:
+            interfaces = set()
+        for address in sorted(interfaces or {"0.0.0.0"}):
+            if address.startswith("127."):
+                continue
+            conn = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                conn.bind((address, 0))
+                conn.sendto(probe, ("255.255.255.255", 42175))
+                sockets.append(conn)
+            except OSError:
+                conn.close()
+        deadline = time.monotonic() + .7
+        while sockets and time.monotonic() < deadline and len(found) < 32:
+            ready, _, _ = select.select(sockets, [], [], max(0, deadline - time.monotonic()))
+            for conn in ready:
+                try:
+                    payload, _ = conn.recvfrom(128)
+                except OSError:
+                    continue
+                mac = payload[len(signature):]
+                if payload.startswith(signature) and re.fullmatch(rb"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
+                    found.add(mac.decode("ascii"))
+        return tuple(sorted(found)[:32])
+    finally:
+        for conn in sockets:
+            conn.close()
 
 
 class PairingRejected(ValueError):
@@ -164,15 +213,19 @@ class PairingRejected(ValueError):
 
 def run():
     config = json.loads((HOME / "pairing.json").read_bytes())
-    previous, next_send = None, 0.0
+    previous, next_send, next_discovery, nearby = None, 0.0, 0.0, ()
     try:
         while True:
             now = time.monotonic()
             status = aggregate()
-            if now >= next_send or status != previous:
+            if config.get("mode") == "desktop" and now >= next_discovery:
+                nearby = nearby_displays()
+                next_discovery = time.monotonic() + 9
+            event = (status, nearby)
+            if now >= next_send or event != previous:
                 try:
-                    send(config, status)
-                    previous, next_send = status, time.monotonic() + 12
+                    send(config, *event)
+                    previous, next_send = event, time.monotonic() + 12
                 except HTTPError as error:
                     if error.code in (401, 403):
                         raise PairingRejected("Pairing expired or was revoked. Create a new token.") from None
@@ -253,22 +306,51 @@ def install(agent, remove=False):
 
 
 def pair_with_portal():
-    print(f"Open {PORTAL}/ and select your display in Device Overview.")
-    print("Copy the display's MAC and create a token under Agent Status Lights.")
-    config = pairing(input("Display MAC: ").strip(), PORTAL)
-    try:
-        send(config, "idle")
-    except HTTPError as error:
-        if error.code in (401, 403):
-            raise PairingRejected("Pairing was rejected. Check the MAC and create a new token.") from None
-        raise
-    save_pairing(config)
-    print("Display paired.")
+    config = {"server": PORTAL, "mode": "desktop", "token": secrets.token_urlsafe(32)}
+    pairing_request = post(config, "desktop/start", {})
+    request = pairing_request["request"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", request):
+        raise ValueError("The server returned an invalid pairing request.")
+    url = f"{PORTAL}/#agent-lights?request={request}"
+    print("Finish pairing in the browser. Select Pair this computer.")
+    if not webbrowser.open(url):
+        print(url)
+    deadline = time.monotonic() + min(300, pairing_request["expires_in"])
+    while time.monotonic() < deadline:
+        try:
+            result = post(config, "desktop/exchange", {"request": request})
+        except HTTPError as error:
+            if error.code not in (429, 502, 503, 504):
+                raise ValueError("Pairing expired. Reopen the relay and try again.") from error
+        except OSError:
+            pass
+        else:
+            if result.get("paired") is True:
+                save_pairing(config)
+                print("Computer paired.")
+                return
+        time.sleep(2)
+    raise ValueError("Pairing timed out. Reopen the relay and try again.")
 
 
-def windows_setup(repair):
+def register_windows_launcher():
+    import winreg
+
+    helper = HOME / "agent_lights.py"
+    key = r"Software\Classes\tfx1-agent"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as root:
+        winreg.SetValueEx(root, "", 0, winreg.REG_SZ, "URL:TF-X1 Agent Status Lights")
+        winreg.SetValueEx(root, "URL Protocol", 0, winreg.REG_SZ, "")
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + r"\shell\open\command") as command:
+        value = f'"{sys.executable}" -I "{helper}" windows-setup --uri "%1"'
+        winreg.SetValueEx(command, "", 0, winreg.REG_SZ, value)
+
+
+def windows_setup(repair, uri=None):
     if os.name != "nt":
         raise ValueError("This launcher requires Windows. Use the configure, install, and run commands.")
+    if uri is not None and uri not in ("tfx1-agent://connect", "tfx1-agent://connect/"):
+        raise ValueError("Unrecognized TF-X1 launcher link.")
     import msvcrt
 
     HOME.mkdir(parents=True, exist_ok=True)
@@ -277,16 +359,19 @@ def windows_setup(repair):
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             raise ValueError("The desktop relay is already open. Use its existing window.") from None
-        if repair or not (HOME / "pairing.json").is_file():
+        saved = HOME / "pairing.json"
+        if repair or not saved.is_file() or json.loads(saved.read_bytes()).get("mode") != "desktop":
             pair_with_portal()
         for agent in EVENTS:
             install(agent)
+        if uri is None:
+            register_windows_launcher()
         print("\nRelay running. Keep this window open. Press Ctrl+C to stop.")
         print("Restart Claude Code or Codex if it was running when you installed the hooks.")
         try:
             run()
         except PairingRejected:
-            print("\nThe saved pairing needs a new token.")
+            print("\nDesktop relay disconnected. Open the launcher to pair again.")
             pair_with_portal()
             print("Relay running. Press Ctrl+C to stop.")
             run()
@@ -305,6 +390,7 @@ def main():
     commands.add_parser("status")
     windows = commands.add_parser("windows-setup")
     windows.add_argument("--repair", action="store_true")
+    windows.add_argument("--uri")
     args = parser.parse_args()
     if args.action == "tfx1-hook":
         try:
@@ -324,7 +410,7 @@ def main():
         elif args.action == "run":
             run()
         elif args.action == "windows-setup":
-            windows_setup(args.repair)
+            windows_setup(args.repair, args.uri)
         else:
             print(aggregate())
     except (KeyboardInterrupt, EOFError):
