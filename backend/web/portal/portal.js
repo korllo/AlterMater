@@ -172,11 +172,11 @@
     $("#title").textContent = "Pair your display";
     $("#subtitle").textContent = nearbyMac
       ? "Nearby display " + nearbyMac + " · Confirm ownership with its pairing code."
-      : "Connect your display to Wi-Fi, then enter the four letters shown on its screen.";
+      : "Connect your display to Wi-Fi, then enter the pairing code shown on its screen.";
     $("#view").innerHTML = `
       <form id="bindForm" class="card bind-card">
         <label class="field"><span class="field-label">Pairing code</span>
-          <input type="text" id="bindCode" class="bind-code" placeholder="e.g., KQPM" maxlength="6"
+          <input type="text" id="bindCode" class="bind-code" placeholder="e.g., KQ7M9P" maxlength="6"
                  autocomplete="off" autocapitalize="characters" spellcheck="false" pattern="(?:[A-Za-z]{4}|[A-Za-z0-9]{6})" required>
         </label>
         <label class="field" style="margin-top:10px"><span class="field-label">Device name (optional)</span>
@@ -189,7 +189,7 @@
             : '<a class="btn btn-quiet" href="#device">Back to overview</a>'}
         </div>
         <p id="bindStatus" class="bind-status" role="status"></p>
-        <details class="setup-help"><summary>Can’t find your pairing code?</summary><p>Make sure the display has joined Wi-Fi. If your display shipped with a six-character code, you can still enter it here.</p></details>
+        <details class="setup-help"><summary>Can’t find your pairing code?</summary><p>Hold the bottom touch area for about three seconds to see the pairing code in Wi-Fi setup. Connect the display to Wi-Fi before pairing. Codes supplied with older displays still work.</p></details>
         ${wifiGuide()}
         <a class="nearby-link" href="#agent-lights?discover=1">Find a display on Wi-Fi with Windows</a>
       </form>`;

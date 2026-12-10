@@ -692,10 +692,13 @@ class Handler(BaseHTTPRequestHandler):
         })
         payload = copy.deepcopy(payload)
         i18n.english_device_data(payload)
-        if g("pairing") == "1" and self.headers.get("X-TFX-Device-Key") and not app_db.DEMO:
-            pairing = app_db.ensure_bind_code(device_key, short=True) or {}
+        credential = self.headers.get("X-TFX-Device-Key")
+        if g("pairing") == "1" and credential and not app_db.DEMO:
+            setup_code = device_access.setup_pairing_code(credential) if g("offline_pairing") == "1" else None
+            pairing = app_db.ensure_bind_code(device_key, short=True, setup_code=setup_code) or {}
             payload["pairing_code"] = pairing.get("code", "")
             payload["pairing_expires"] = pairing.get("expires", 0)
+            payload["pairing_bound"] = bool(pairing.get("bound"))
         return payload
 
     def _device_sync(self, qs):

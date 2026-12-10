@@ -5,7 +5,7 @@
  */
 #pragma once
 
-#define FW_VERSION "tfx1-0.4.12"
+#define FW_VERSION "tfx1-0.4.13"
 #define DEVICE_NAME "TF-X1"
 
 // ---------------- 屏幕 ST7789 240x240 (4线 SPI) ----------------

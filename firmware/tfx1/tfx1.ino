@@ -118,6 +118,7 @@ void handleCommand(String cmd) {
     Preferences cred;
     const char *answer=cmd.startsWith("PROVISION:KEY=") ?
       device_credential::provision(cred,cmd.c_str()+14,deviceKey) : "PROVISION:INVALID";
+    updateSetupPairingCode();
     Serial.println(answer);
     return;
   }
@@ -326,7 +327,11 @@ void setup() {
   Serial.printf("后台: %s\n", cfg.backend.c_str());
 
   drawWifiBoot();
+  const unsigned long bootScreenSince = millis();
   bool ok = connectWiFi();
+  // Keep the local pairing code readable even when a saved network connects immediately.
+  const unsigned long bootScreenMs = millis() - bootScreenSince;
+  if (ok && setupPairingCode.length() && bootScreenMs < 3000) delay(3000 - bootScreenMs);
   if (!ok) {
     // 连不上就给个配网入口，屏幕也能看
     app.agent = "error";
@@ -351,18 +356,26 @@ void loop() {
 
   static bool showingPortal = false;
   static SetupPhase displayedPhase = SetupPhase::Ready;
+  static String displayedSetupCode;
+  static bool displayedPaired = false;
   static bool releaseSeen = false;
   static unsigned long cancelPressAt = 0;
   if (g_portalActive) {
-    if (!showingPortal || displayedPhase != setupPhase) {
-      if (!showingPortal) {
-        releaseSeen = false;
-        cancelPressAt = 0;
+    {
+      AppGuard lk;
+      if (!showingPortal || displayedPhase != setupPhase ||
+          displayedSetupCode != setupPairingCode || displayedPaired != app.pairingBound) {
+        if (!showingPortal) {
+          releaseSeen = false;
+          cancelPressAt = 0;
+        }
+        applyBrightness(app.brightness);
+        drawWifiSetup();
+        displayedPhase = setupPhase;
+        displayedSetupCode = setupPairingCode;
+        displayedPaired = app.pairingBound;
+        showingPortal = true;
       }
-      applyBrightness(app.brightness);
-      drawWifiSetup();
-      displayedPhase = setupPhase;
-      showingPortal = true;
     }
     if (!touchPressed()) { releaseSeen = true; cancelPressAt = 0; }
     else if (releaseSeen && setupPhase != SetupPhase::Joined && setupPhase != SetupPhase::Cancel) {

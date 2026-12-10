@@ -287,13 +287,15 @@ inline void drawWifiBoot() {
   tft.drawString("TF-X1",120,123,4);
   tft.setTextColor(0xc616,C_BG);
   tft.drawString("Connecting to Wi-Fi",120,155,2);
-  tft.drawFastHLine(101,182,38,C_EDGE);
-  tft.drawString("Hold touch 3s for Wi-Fi setup",120,207,2);
+  tft.drawFastHLine(101,181,38,C_EDGE);
+  if (setupPairingCode.length()) {
+    tft.drawString("Pairing code: " + setupPairingCode,120,201,2);
+  }
+  tft.drawString("Hold touch 3s for Wi-Fi setup",120,224,2);
 }
 
 inline void drawWifiSetup() {
-  // Built-in GLCD font has a fixed six-pixel advance. At scale 3 the
-  // twelve-character password occupies 216 of the panel's 240 pixels.
+  // The hotspot password and account pairing code are separate credentials.
   tft.fillScreen(C_BG);
   tft.setTextDatum(TL_DATUM);
   tft.setTextSize(1);
@@ -304,26 +306,34 @@ inline void drawWifiSetup() {
   tft.drawString("1. Join this network on your phone",12,40,2);
   tft.setTextColor(TFT_WHITE,C_BG);
   tft.drawString(g_apSsid,12,59,4);
-  tft.fillRoundRect(5,91,230,65,10,C_CARD);
+  tft.fillRoundRect(5,88,230,52,10,C_CARD);
   tft.setTextColor(0xc616,C_CARD);
-  tft.drawString("Hotspot password",12,96,2);
+  tft.drawString("Hotspot password",12,90,2);
   tft.setTextColor(0xa6f8,C_CARD);
   tft.setTextSize(3);
-  tft.drawString(g_apPassword,12,120,1);
+  tft.drawString(g_apPassword,12,112,1);
   tft.setTextSize(1);
   tft.setTextColor(0xc616,C_BG);
-  tft.drawString("2. Open in your phone browser",12,164,2);
+  tft.drawString("2. Open in your phone browser",12,144,2);
   tft.setTextColor(TFT_WHITE,C_BG);
-  tft.drawString("http://" + WiFi.softAPIP().toString(),12,185,2);
+  tft.drawString("http://" + WiFi.softAPIP().toString(),12,164,2);
+  tft.drawFastHLine(12,185,216,C_EDGE);
+  tft.setTextColor(0xc616,C_BG);
+  tft.drawString(app.pairingBound ? "Pairing code (paired)" : "Pairing code",12,190,2);
+  tft.setTextDatum(TR_DATUM);
+  tft.setTextColor(TFT_WHITE,C_BG);
+  if (setupPairingCode.length()) tft.drawString(setupPairingCode,228,187,4);
+  else tft.drawString("Not registered",228,190,2);
+  tft.setTextDatum(TL_DATUM);
   const char *status = "Hold touch 3s to cancel";
   if (setupPhase == SetupPhase::Testing) status = "Testing home Wi-Fi...";
   if (setupPhase == SetupPhase::Failed) status = "Try again on your phone";
   if (setupPhase == SetupPhase::Joined) status = "Saved. Restarting...";
   if (setupPhase == SetupPhase::Cancel) status = "Returning to device...";
   tft.setTextSize(1);
-  tft.drawFastHLine(12,211,216,C_EDGE);
+  tft.drawFastHLine(12,214,216,C_EDGE);
   tft.setTextColor(setupPhase==SetupPhase::Failed ? 0xf5b0 : 0xc616,C_BG);
-  tft.drawString(status,12,216,2);
+  tft.drawString(status,12,218,2);
 }
 
 inline void drawOtaProgress(int percent,bool first) {
@@ -417,7 +427,8 @@ inline void render(bool animate = true) {
     spr.fillSprite(C_BG);
     datum(MC_DATUM);
     spr.setTextColor(TFT_WHITE, C_BG);
-    DT("Pair your display", 120, 42);
+    DT("Wi-Fi setup", 120, 30);
+    DT("Connected. Pair your display", 120, 56);
     constexpr uint16_t pairingCard = 0x2128;
     spr.fillRoundRect(20, 72, 200, 84, 16, pairingCard);
     DT("Enter the code in My Devices", 120, 177);

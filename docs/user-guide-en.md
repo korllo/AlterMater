@@ -8,7 +8,7 @@ This guide covers the TF‑X1 and the AlterMater Customer Portal. Controls may v
 
 - Your TF‑X1, a USB‑C cable, and a reliable USB power supply.
 - An internet-connected **2.4 GHz Wi‑Fi network**, a phone or computer, and an email address you can access.
-- The **four-letter pairing code** shown on the display after it joins Wi-Fi. You can still use a six-character code supplied with an older display.
+- The **pairing code** shown below the hotspot password on the display's Wi-Fi setup screen. A factory-enrolled display can show this code before it joins Wi-Fi. Connect the display to Wi-Fi before pairing it in the Customer Portal. Codes supplied with older displays still work.
 
 | What you want to do | Where to go |
 | --- | --- |
@@ -30,7 +30,7 @@ This guide covers the TF‑X1 and the AlterMater Customer Portal. Controls may v
 | Eight-digit hotspot password shown on the display | In your phone or computer’s Wi‑Fi settings when joining the TF‑X1 hotspot |
 | Home Wi‑Fi password | On the display’s local setup page |
 | Six-digit email verification code | On the sign-up or password reset page |
-| Four uppercase letters shown on the unpaired display | On the **Pair your display** screen in the Customer Portal |
+| Pairing code on the display's Wi-Fi setup screen | On the **Pair your display** screen in the Customer Portal. An already paired display stays in the same account after Wi-Fi setup. |
 
 ## 3. Create an account and pair your display
 

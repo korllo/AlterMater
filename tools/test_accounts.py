@@ -205,6 +205,7 @@ class AccountTests(unittest.TestCase):
 
         refused, _ = self.request("GET", sync, status=401)
         self.assertNotIn("pairing_code", refused)
+        self.assertNotIn("pairing_bound", refused)
         first, _ = self.request("GET", sync, extra_headers=headers)
         code = first["pairing_code"]
         self.assertRegex(code, r"^[A-Z]{4}$")
@@ -227,6 +228,35 @@ class AccountTests(unittest.TestCase):
         self.request("POST", "portal/bind", buyer, entered, status=400)
         paired, _ = self.request("GET", sync, extra_headers=headers)
         self.assertEqual(paired["pairing_code"], "")
+        self.assertTrue(paired["pairing_bound"])
+
+    def test_setup_pairing_code_survives_reconnect_and_cannot_claim_paired_display(self):
+        from core import device_access, store
+
+        mac = "02:00:00:00:12:02"
+        key = "34" * 32
+        device_access.register(Path(store.STATE_FILE).parent / "device-keys", mac, device_access.digest(key))
+        sync = f"device/sync?mac={mac}&pairing=1&offline_pairing=1"
+        headers = {"X-TFX-Device-Key": key}
+        _, buyer = self.account("customer", "setup-code-buyer")
+        _, other = self.account("customer", "setup-code-other")
+        code = device_access.setup_pairing_code(key)
+        self.assertRegex(code, r"^[A-Z2-9]{6}$")
+        self.request("POST", "portal/bind", buyer, {"code": code}, status=400)
+        first, _ = self.request("GET", sync, extra_headers=headers)
+        self.assertEqual(first["pairing_code"], code)
+        self.assertFalse(first["pairing_bound"])
+
+        self.db.ex("UPDATE devices SET bind_deadline=? WHERE mac=?", (self.db.now() - 1, mac))
+        self.request("POST", "portal/bind", buyer, {"code": code}, status=400)
+        again, _ = self.request("GET", sync, extra_headers=headers)
+        self.assertEqual(again["pairing_code"], code)
+        bound, _ = self.request("POST", "portal/bind", buyer, {"code": code})
+        self.assertEqual(bound["device"]["mac"], mac)
+        paired, _ = self.request("GET", sync, extra_headers=headers)
+        self.assertTrue(paired["pairing_bound"])
+        self.assertEqual(paired["pairing_code"], "")
+        self.request("POST", "portal/bind", other, {"code": code}, status=400)
 
     def test_device_placement_follows_device_and_owner(self):
         aid, buyer = self.account("customer", "placement-buyer")

@@ -32,6 +32,7 @@
 #include "ota_health.h"
 #include "device_credential.h"
 #include <mbedtls/sha256.h>
+#include <mbedtls/md.h>
 #include <esp_heap_caps.h>
 
 // Arduino-ESP32 2.x links the IDF root certificate bundle in libmbedtls.
@@ -119,6 +120,24 @@ struct AppGuard {
 // reuse=true 时保留连接（长轮询用，连接一直有数据、不会被 CDN 当空闲断掉）；
 // reuse=false 时每次新建，短请求用它更稳。
 static char deviceKey[65]{};
+static String setupPairingCode;
+
+inline void updateSetupPairingCode() {
+  setupPairingCode = "";
+  if (!deviceKey[0]) return;
+  constexpr char domain[] = "TF-X1 setup pairing v1";
+  constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  uint8_t tag[32];
+  const auto *sha = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (!sha || mbedtls_md_hmac(sha, reinterpret_cast<const uint8_t *>(deviceKey), 64,
+                              reinterpret_cast<const uint8_t *>(domain), sizeof(domain) - 1, tag)) return;
+  uint32_t value = (uint32_t(tag[0]) << 24) | (uint32_t(tag[1]) << 16) |
+                   (uint32_t(tag[2]) << 8) | uint32_t(tag[3]);
+  char code[7]{};
+  for (int i = 0; i < 6; ++i) code[i] = alphabet[(value >> (27 - 5 * i)) & 31];
+  setupPairingCode = code;
+}
+
 inline String trustedDeviceKey(const String &url) {
   if(!device_credential::headerAllowed(OTA_ORIGIN,url.c_str())) return "";
   AppGuard lk;
@@ -183,6 +202,7 @@ struct AppState {
   String title, detail, deviceName;
   String pairingCode;
   time_t pairingExpires = 0;
+  bool pairingBound = false;
   bool agentHook = false;
   int brightness = 60, volume = 50;
   String city = "";
@@ -500,6 +520,7 @@ inline void loadConfig() {
      cred.getBytes("key",storedKey,sizeof storedKey)==sizeof storedKey)
     device_credential::encode(storedKey,deviceKey);
   cred.end();
+  updateSetupPairingCode();
   prefs.begin("tfx1", false);
   StaticJsonDocument<1024> record;
   if (!deserializeJson(record, prefs.getString("netProfile", "")) &&
@@ -1113,10 +1134,13 @@ inline bool applySyncBody(const char *body, bool &changed, SyncResult &result) {
   for (unsigned i = 0; validPairing && i < 4; ++i) {
     validPairing = pairingCode[i] >= 'A' && pairingCode[i] <= 'Z';
   }
+  validPairing |= setupPairingCode.length() && pairingCode == setupPairingCode;
+  bool pairingBound = doc["pairing_bound"] | false;
   time_t pairingExpires = doc["pairing_expires"] | 0L;
-  if (!validPairing || pairingExpires <= time(nullptr)) pairingCode = "";
-  if (app.pairingCode != pairingCode) {
+  if (!validPairing || pairingBound || pairingExpires <= time(nullptr)) pairingCode = "";
+  if (app.pairingCode != pairingCode || app.pairingBound != pairingBound) {
     app.pairingCode = pairingCode;
+    app.pairingBound = pairingBound;
     g_needRender = true;
   }
   app.pairingExpires = pairingCode.length() ? pairingExpires : 0;
@@ -1393,7 +1417,8 @@ inline bool kaGet(const String &url,char *out,SyncResult &result,uint32_t firstB
 inline String syncUrl(const char *endpoint) {
   AppGuard lk;
   return cfg.backend + endpoint + "?mac=" + WiFi.macAddress() +
-         weather_playback::report() + "&page_layout=1&cap=ack1&speech=1&voice16=1&reminders=1&pairing=1&focus_state=" + local_reminders::stateName() +
+         weather_playback::report() + "&page_layout=1&cap=ack1&speech=1&voice16=1&reminders=1&pairing=1" +
+          (setupPairingCode.length() ? "&offline_pairing=1" : "") + "&focus_state=" + local_reminders::stateName() +
          "&focus_remain=" + String(local_reminders::focus.left(millis())) +
          "&focus_due=" + String((long)local_reminders::focus.saved.due) + "&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
          "&speech_sha=" + app.speechSha + "&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +

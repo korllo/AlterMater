@@ -798,7 +798,7 @@ def revoke_token(token):
     ex("DELETE FROM sessions WHERE token=?", (_token_hash(token),))
 
 
-def ensure_bind_code(mac, *, short=False):
+def ensure_bind_code(mac, *, short=False, setup_code=None):
     select = "SELECT id,bind_code,bind_deadline,account_id FROM devices WHERE mac=?"
     if short:
         row = one(select, (mac,))
@@ -806,7 +806,7 @@ def ensure_bind_code(mac, *, short=False):
             return None
         if row["account_id"]:
             return {"bound": True, "code": ""}
-        if row["bind_deadline"] > now():
+        if row["bind_deadline"] > now() and (setup_code is None or row["bind_code"] == setup_code):
             return {"bound": False, "code": row["bind_code"], "expires": row["bind_deadline"]}
     with transaction() as conn:
         if IS_PG:
@@ -819,12 +819,12 @@ def ensure_bind_code(mac, *, short=False):
         code = row["bind_code"]
         deadline = row["bind_deadline"]
         if short or deadline:
-            if deadline > now():
+            if deadline > now() and (setup_code is None or code == setup_code):
                 return {"bound": False, "code": code, "expires": deadline}
             if not short:
                 return {"bound": False, "code": "", "expires": 0}
             deadline = now() + 600
-            code = _new_bind_code(conn, short=True)
+            code = setup_code or _new_bind_code(conn, short=True)
             conn.execute("UPDATE devices SET bind_code=?,bind_deadline=? WHERE id=?", (code, deadline, row["id"]))
             return {"bound": False, "code": code, "expires": deadline}
         if not code or conn.execute("SELECT id FROM devices WHERE bind_code=? AND id<>? LIMIT 1", (code, row["id"])).fetchone():
@@ -836,7 +836,7 @@ def ensure_bind_code(mac, *, short=False):
 def bind_by_code(code, account_id, name=None, expected_mac=None):
     code = (code or "").strip()
     if not re.fullmatch(r"(?:[A-Za-z]{4}|[A-Za-z0-9]{6})", code):
-        return None, "Enter the four letters shown on the display."
+        return None, "Enter the pairing code shown on the display."
     code = code.upper()
     with transaction() as conn:
         rows = conn.execute("SELECT id,mac FROM devices WHERE bind_code=? AND COALESCE(account_id,0)=0 "
