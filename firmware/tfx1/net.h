@@ -180,7 +180,8 @@ struct AppState {
   int rev = -1;
   String page = "agent";
   String agent = "idle";
-  String title, detail;
+  String title, detail, deviceName;
+  bool agentHook = false;
   int brightness = 60, volume = 50;
   String city = "";
   int temp = INT_MIN;
@@ -515,6 +516,7 @@ inline void loadConfig() {
   app.page=navigation.name();
   app.brightness = prefs.getInt("bright", 60);
   app.volume = prefs.getInt("vol", 50);
+  app.deviceName = prefs.getString("displayName", "");
   g_ack = prefs.getString("cmdAck", "");
   g_bootUpgrade = prefs.getString("otaBoot", "");
   prefs.end();
@@ -1130,6 +1132,16 @@ inline bool applySyncBody(const char *body, bool &changed, SyncResult &result) {
     app.agent = String((const char*)(a["state"] | "idle"));
     app.title = String((const char*)(a["title"] | ""));
     app.detail = String((const char*)(a["detail"] | ""));
+    app.agentHook = a["slot"] == "Hook";
+  }
+  const char *displayName = doc["device_name"] | (const char *)nullptr;
+  if (displayName && strlen(displayName) <= 64 && app.deviceName != displayName) {
+    app.deviceName = displayName;
+    Preferences names;
+    if (names.begin("tfx1", false)) {
+      names.putString("displayName", displayName);
+      names.end();
+    }
   }
 
   JsonObject p = doc["pages"];

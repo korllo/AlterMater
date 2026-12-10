@@ -154,7 +154,7 @@
   .portal-shell .stage-card { width: 100%; padding: 12px; }
   .portal-shell .stage { max-width: 304px; margin-inline: auto; }
   .portal-shell .kv-row > * { min-width: 0; overflow-wrap: anywhere; }
-  .portal-shell .placement-editor summary, .portal-shell .setup-help summary { min-height: 44px; align-content: center; }
+  .portal-shell :is(.placement-editor, .device-name-editor, .setup-help) summary { min-height: 44px; align-content: center; }
   .portal-shell .firmware-status { overflow-wrap: anywhere; }
 }
 

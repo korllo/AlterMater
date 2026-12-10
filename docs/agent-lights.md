@@ -1,0 +1,54 @@
+# TF-X1 Agent status lights
+
+The desktop relay listens to Claude Code and Codex hooks. It uses the device
+you choose in the customer portal and sends the aggregate status over HTTPS.
+Use firmware 0.4.10 or later for the corner light and device name on the Status
+page. The display can stay on wall power and use its usual Wi-Fi connection.
+
+## Pair and run
+
+1. Sign in to the customer portal, select your display and open **Agent Status
+   Lights**. Create a pairing token and copy it. **Disconnect relay** revokes
+   that token. Creating a replacement also revokes the previous token.
+2. With Python 3.9 or newer, run the commands below from the repository.
+   Replace the example MAC with the one in **Device Overview** and paste the
+   pairing token at the prompt. For an isolated local server, use
+   `--server http://127.0.0.1:PORT` during configuration.
+
+   ```sh
+   python tools/agent_lights.py configure --mac 02:00:00:00:00:01
+   python tools/agent_lights.py install claude
+   python tools/agent_lights.py install codex
+   python tools/agent_lights.py run
+   ```
+
+3. Restart the Agent clients, and review and trust the TF-X1 hooks when the
+   client prompts you. Keep the desktop relay running while using the lights.
+   Install only the integrations you use. To remove one, run
+   `python tools/agent_lights.py uninstall claude` or use `codex` in its place.
+   The installer preserves existing hooks and backs up changed settings.
+
+The collector keeps recent session state locally. The relay sends the device
+MAC and one state and uses the device-specific pairing token for authentication.
+The token stays in the current user's `.tfx1-agent/pairing.json`. Prompts,
+responses, tool inputs and project paths stay on the computer.
+
+## What the light means
+
+| Display | Meaning |
+| --- | --- |
+| Purple **Working** | An Agent is handling a turn, including tool execution. |
+| Amber **Needs you** | A session is waiting for approval or input. This takes priority over other sessions. |
+| Green **Turn complete** | A turn finished normally. The signal lasts up to 90 seconds. |
+
+When the Agent exposes a tool completion event, the matching tool clears its
+wait. An approval may continue to show as waiting until that event arrives.
+When the desktop relay disconnects, the display clears its last relay status
+after about 50 seconds. Sessions that end normally clear their local state.
+
+Use **Device Overview → Device name** to rename an individual display.
+Firmware 0.4.10 saves that name locally when it next syncs. Use **Placement**
+for independent notes such as where the display is currently set up.
+
+[Claude Code Hooks](https://code.claude.com/docs/en/hooks) ·
+[Codex Hooks](https://learn.chatgpt.com/docs/hooks)

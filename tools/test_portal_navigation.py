@@ -69,6 +69,9 @@ window.fetch=async(input,opts={})=>{
  else if(p==='/api/v1/admin/alarm')st.alarms=[];
  else if(p==='/api/v1/portal/profile')Object.assign(account,body);
  else if(p==='/api/v1/portal/devices/placement')data={ok:true,placement_note:body.placement_note.trim()};
+ else if(p==='/api/v1/portal/devices/name')data={ok:true,name:body.name.trim()};
+ else if(p==='/api/v1/portal/agent-link')data={ok:true,linked:body?.action==='create',
+   token:body?.action==='create'?'temporary-pairing-token':undefined};
  else if(p==='/api/v1/portal/bind'&&scenario==='bindsuccess')data={ok:true,device:devices[1]};
  else if(p==='/api/v1/portal/bind'){status=400;data={ok:false,error:'This pairing code is invalid or has already been used.'};}
  else if(p==='/api/v1/mch/device-options')data={items:devices};
@@ -191,6 +194,22 @@ CASES = {
       q('[data-f="minimal"]').click();await wait(()=>resume,'face request');
       location.hash='#profile';await wait(()=>q('#pSave'),'new account view');resume();await sleep(150);
       check(q('#pSave')&&!q('#faces'),'profile must survive earlier device mutation');
+    """),
+    'device_name_and_relay': ('portal/index.html', '?mac=02:00:00:00:00:02#device', """
+      await wait(()=>q('#deviceNameEditor'),'device name');
+      const edit=q('#deviceNameEditor'); edit.open=true;
+      edit.querySelector('input').value='Studio <B>'; edit.querySelector('form').requestSubmit();
+      await wait(()=>q('#deviceOverviewName')?.textContent==='Studio <B>','saved name');
+      check(qa('#targetDevice option')[1].textContent.includes('Studio <B>'),'selected device option renamed');
+      check(calls.find(c=>c.p.endsWith('/devices/name')).body.device_id===22,'rename selected device only');
+      q('#agentLink').open=true;
+      await wait(()=>!q('[data-link-create]').disabled,'relay status');
+      q('[data-link-create]').click();
+      await wait(()=>!q('[data-link-secret]').hidden,'pairing token is revealed');
+      q('[data-link-revoke]').click();
+      await wait(()=>q('[data-link-info]').textContent==='No desktop relay paired.','relay disconnected');
+      check(q('[data-link-secret]').hidden,'old pairing token is removed from the screen');
+      check(calls.filter(c=>c.p.endsWith('/agent-link')).every(c=>c.mac===B),'relay always targets selected device');
     """),
     'placement': ('portal/index.html', '?mac=02:00:00:00:00:02#device', """
       await wait(()=>q('.placement-editor'),'position control');

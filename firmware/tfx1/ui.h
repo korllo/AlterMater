@@ -439,6 +439,11 @@ inline void render(bool animate = true) {
   else if (p == "timer")     pageTimer();
   else                       pageAgent();
 
+  if (app.online && app.agentHook) {
+    spr.fillCircle(232, 7, 6, C_BG);
+    spr.fillCircle(232, 7, 4, ClockCanvas::rgb(desktop_pages::stateInk(app.agent)));
+  }
+
   // 灾害预警条：有预警时压在底部，盖住页码点（有告警比页码重要）
   if (app.alertCount > 0 && app.alertEvent.length()) {
     bool severe=app.alertSev=="Extreme" || app.alertSev=="Severe";

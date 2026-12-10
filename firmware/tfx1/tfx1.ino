@@ -126,6 +126,12 @@ void handleCommand(String cmd) {
   if (cmd == "NET:STATUS") { printNetworkStatus(); return; }
   if (cmd == "PING") { Serial.println("PONG:TFX1"); return; }
   if (cmd == "OTA:STATUS") { ota_health::printStatus(); return; }
+  if (cmd == "DISPLAY:STATUS") {
+    AppGuard guard;
+    Serial.printf("DISPLAY:VERSION=%s NAME=%s HOOK=%d STATE=%s\n", FW_VERSION,
+                  app.deviceName.c_str(), int(app.agentHook), app.agent.c_str());
+    return;
+  }
   if (cmd == "STATUS") {
     Serial.printf("STATUS:%s,REV:%d,PAGE:%s,FACE:%s,TOUCH:%ld,BASE:%ld,IP:%s,BACKEND:%s\n",
                   app.agent.c_str(), app.rev, app.page.c_str(), app.face.c_str(),
@@ -254,6 +260,8 @@ void handleCommand(String cmd) {
 
   if (cmd == "IDLE" || cmd == "THINKING" || cmd == "WRITING" || cmd == "RUNNING" ||
       cmd == "DONE" || cmd == "ERROR" || cmd == "NEED_CONFIRM" || cmd == "OFF") {
+    AppGuard guard;
+    if (app.agentHook && app.online) return;
     app.agent = cmd;
     app.agent.toLowerCase();
     if (app.agent == "need_confirm") app.agent = "confirm";

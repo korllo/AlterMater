@@ -5,6 +5,7 @@
 """
 
 import app_db as D
+from core import agent_hooks, store
 
 
 def _acc(qs=None, body=None):
@@ -25,6 +26,9 @@ def handle_get(path, qs, acct=None):
         me = D.portal_me(acct["id"] if acct else _acc(qs), acct.get("sid") if acct else None)
         return (me, 200) if me else ({"ok": False, "error": "not found"}, 404)
 
+    if p == "/api/v1/portal/agent-link" and acct:
+        return agent_hooks.link(acct["id"], (qs.get("mac") or [""])[0])
+
     if p == "/api/v1/portal/accounts":
         if not D.DEMO:
             return {"ok": False, "error": "The demo endpoint is disabled."}, 403
@@ -33,7 +37,7 @@ def handle_get(path, qs, acct=None):
     return {"ok": False, "error": "unknown endpoint"}, 404
 
 
-def handle_post(path, body, acct=None):
+def handle_post(path, body, acct=None, qs=None):
     p = path.rstrip("/")
     if not acct and not D.DEMO:
         return {"ok": False, "error": "Please sign in."}, 401
@@ -45,6 +49,15 @@ def handle_post(path, body, acct=None):
 
     if p == "/api/v1/portal/devices/placement":
         return D.save_device_placement(body, aid)
+    if p == "/api/v1/portal/devices/name" and acct:
+        with store.LOCK:
+            result, code = D.save_device_name(body, aid)
+            if code == 200:
+                store.select_device(result["mac"])
+                store.set_device_name(result["name"])
+            return result, code
+    if p == "/api/v1/portal/agent-link" and acct:
+        return agent_hooks.link(aid, ((qs or {}).get("mac") or [""])[0], body)
 
     if p == "/api/v1/portal/profile":
         if any(k in body and not isinstance(body[k], str) for k in ("email", "name", "company")):

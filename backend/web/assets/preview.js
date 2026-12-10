@@ -396,7 +396,7 @@
     const en=localeEn(st,t), a=st.agent||{}, s=a.state||"idle", x=119,y=77;
     const col=({done:desk.mint,writing:desk.mint,error:desk.rose,confirm:desk.amber,
       running:desk.amber,thinking:"#C2A6E9",off:desk.muted})[s]||desk.blue;
-    deskHeader(ctx,en?"Assistant":"助手","",col);
+    deskHeader(ctx,en?"Assistant":"助手",st.device?.name||"",col);
     panel(ctx,12,40,216,110,15,desk.panel);
     dot(ctx,x,y,34,desk.edge);dot(ctx,x,y,32,desk.panel);
     const stroke=(x1,y1,x2,y2,w)=>deskLine(ctx,x+x1,y+y1,x+x2,y+y2,w,col);
@@ -408,7 +408,10 @@
     else if(s==="running"){stroke(-14,4,-8,4,3);stroke(-8,4,-4,-9,3);stroke(-4,-9,2,11,3);stroke(2,11,7,-2,3);stroke(7,-2,15,-2,3);}
     else if(s==="off") stroke(-11,0,11,0,3);
     else {dot(ctx,x,y,13,col);dot(ctx,x+5,y-5,12,desk.panel);}
-    deskLabel(ctx,t.states?.[s]||s,120,128,190,col,"center");
+    const hook = a.slot==="Hook" && (en ?
+      {thinking:"Working",confirm:"Needs you",done:"Turn complete"} :
+      {thinking:"处理中",confirm:"等你操作",done:"本轮完成"})[s];
+    deskLabel(ctx,hook||t.states?.[s]||s,120,128,190,col,"center");
     deskLabel(ctx,a.title||t.labels?.waiting_task||(en?"Waiting for task":"等待任务"),16,174,208);
     deskLabel(ctx,a.detail||"",16,202,208,desk.muted);
   }
@@ -861,6 +864,12 @@
       } else {
         topBar(ctx, st, t);
         (PAGES[page] || pageAgent)(ctx, st, t);
+      }
+      const hookInk = st.agent?.slot === "Hook" &&
+        {thinking:"#C2A6E9",confirm:desk.amber,done:desk.mint}[st.agent.state];
+      if (hookInk && st.device_online !== false) {
+        dot(ctx,232,7,6,C.bg);
+        dot(ctx,232,7,4,hookInk);
       }
       if (st.alert?.event && Number(st.alert.count ?? 1) > 0) alertSummary(ctx, st.alert);
       else pageDots(ctx, st);

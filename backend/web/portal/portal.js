@@ -222,6 +222,63 @@
     $("#setupOffline").hidden = online;
   }
 
+  function bindDeviceName(editor, device) {
+    const form = $("form", editor), field = $("input", form), submit = $("button", form);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {
+        const updated = await api("/api/v1/portal/devices/name", { method: "POST", body: {
+          device_id: device.id, name: field.value, expected_name: device.name || "",
+        } });
+        if (!editor.isConnected) return;
+        device.name = updated.name;
+        field.value = $("summary", editor).textContent = updated.name;
+        $("#deviceOverviewName").textContent = updated.name;
+        const option = Array.from($("#targetDevice").options).find(row => row.value === device.mac);
+        if (option) option.textContent = deviceOptionLabel(device);
+        editor.open = false;
+        toast(state.dev?.device_online ? "Device name saved." : "Name saved. It will sync when the display is online.");
+      } catch (error) {
+        if (editor.isConnected) showError(error);
+      } finally { submit.disabled = false; }
+    });
+  }
+
+  function bindAgentLink(root, mac) {
+    const endpoint = "/api/v1/portal/agent-link?mac=" + encodeURIComponent(mac);
+    const create = $("[data-link-create]", root), revoke = $("[data-link-revoke]", root);
+    const status = $("[data-link-info]", root), secret = $("[data-link-secret]", root);
+    let paired = false, busy = false;
+    async function update(action) {
+      if (busy) return;
+      busy = create.disabled = revoke.disabled = true;
+      status.textContent = "Checking pairing…";
+      try {
+        const info = await api(endpoint, action ? { method: "POST", body: { action } } : undefined);
+        if (!root.isConnected) return;
+        paired = info.linked;
+        secret.hidden = !info.token;
+        $("input", secret).value = info.token || "";
+        create.textContent = paired ? "Replace pairing token" : "Create pairing token";
+        status.textContent = info.token ? "Copy this token into the desktop relay. It is shown once."
+          : paired ? "Desktop relay paired." : "No desktop relay paired.";
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        create.disabled = busy = false;
+        revoke.disabled = !paired;
+      }
+    }
+    root.addEventListener("toggle", () => {
+      if (root.open && !status.textContent) update();
+    });
+    create.addEventListener("click", () => update("create"));
+    revoke.addEventListener("click", () => update("revoke"));
+    $("input", secret).addEventListener("focus", (e) => e.target.select());
+  }
+
   function renderDevice() {
     if (state.view !== "device") return;
     const me = state.me || {};
@@ -249,12 +306,20 @@
 
         <div>
           <div class="card">
-            <div class="card-head"><div><h2>This Device</h2><p>${esc(dev.name || "My Display")}</p></div>
+            <div class="card-head"><div><h2>This Device</h2><p id="deviceOverviewName">${esc(bound.name || "My Display")}</p></div>
               <span id="overviewBadge" class="badge"></span>
             </div>
             <p id="setupOffline" class="offline-note" hidden>The display is offline. Check that it has power, then follow the Wi-Fi steps below.</p>
             <div class="kv">
-              <div class="kv-row"><span class="k">Device name</span><span class="v">${esc(bound.name || "My Display")}</span></div>
+              <div class="kv-row"><span class="k">Device name</span>
+                <details class="device-name-editor" id="deviceNameEditor"><summary>${esc(bound.name || "My Display")}</summary>
+                  <form><label class="field"><span class="field-label">Name shown on the display</span>
+                    <input type="text" maxlength="32" required value="${esc(bound.name || "")}"></label>
+                    <button class="btn btn-primary btn-sm" type="submit">Save name</button>
+                    <p class="fine" role="status">Shown on the Status page with firmware 0.4.10 or later.</p>
+                  </form>
+                </details>
+              </div>
               <div class="kv-row"><span class="k">Placement</span>${window.UI.placementEditor(bound)}</div>
               <div class="kv-row"><span class="k">MAC</span><span class="v mono">${esc(mac)}</span></div>
               <div class="kv-row"><span class="k">Signal</span><span class="v">${rssi ? rssi + " dBm" : "—"}</span></div>
@@ -272,6 +337,21 @@
           <section class="card">
             <div class="card-head"><h2>Firmware Update</h2></div>
             <div id="deviceFirmware"></div>
+          </section>
+
+          <section class="card">
+            <details id="agentLink"><summary>Agent Status Lights</summary>
+              <p class="fine">Pair the desktop relay to show Claude Code and Codex activity on this display.</p>
+              <div class="actions-row">
+                <button class="btn btn-quiet btn-sm" type="button" data-link-create disabled>Create pairing token</button>
+                <button class="btn btn-quiet btn-sm" type="button" data-link-revoke disabled>Disconnect relay</button>
+              </div>
+              <label class="field" data-link-secret hidden><span class="field-label">Desktop relay token</span>
+                <input type="text" readonly autocomplete="off" spellcheck="false">
+              </label>
+              <p class="fine" role="status" data-link-info></p>
+              <a href="https://github.com/korllo/AlterMater/blob/main/docs/agent-lights.md" target="_blank" rel="noopener">Desktop relay setup</a>
+            </details>
           </section>
 
           <div class="card">
@@ -294,6 +374,8 @@
       const option = Array.from($("#targetDevice").options).find(o => o.value === bound.mac);
       if (option) option.textContent = deviceOptionLabel(bound);
     });
+    bindDeviceName($("#deviceNameEditor"), bound);
+    bindAgentLink($("#agentLink"), bound.mac);
     paintOverviewConnection(!!d.device_online);
     window.FirmwarePanel.mount($("#deviceFirmware"), { mac: state.mac, name: bound.name, current: dev.fw || bound.fw });
     drawPreview();

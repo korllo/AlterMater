@@ -27,7 +27,7 @@ import mailer
 import re
 import hashlib
 from datetime import datetime
-from core import alerts, device_access, firmware_update, geo, i18n, market, market_view, page_layout, reminders, store, voice, weather
+from core import agent_hooks, alerts, device_access, firmware_update, geo, i18n, market, market_view, page_layout, reminders, store, voice, weather
 
 PORT = 8080
 STARTED = time.time()
@@ -615,6 +615,9 @@ class Handler(BaseHTTPRequestHandler):
                 app_db.touch_device(
                     mac, fw, True, ip=self._client_ip(),
                     rssi=int(_rssi) if _rssi.lstrip("-").isdigit() else 0)
+                rows = app_db.control_devices(mac=mac)
+                if rows:
+                    store.set_device_name(rows[0]["name"] or "")
                 _last_touch[mac] = time.time()
             except Exception as e:
                 # 以前这里是 pass。写库悄悄失败会让后台一直显示"离线"，
@@ -630,6 +633,7 @@ class Handler(BaseHTTPRequestHandler):
         return mac, fw
 
     def _device_snapshot(self, qs, *, force_full=False):
+        agent_hooks.expire()
         """组装一次同步载荷。调用方需持有 LOCK。"""
         mac = (qs.get("mac") or [""])[0]
         rev = (qs.get("rev") or [None])[0]
@@ -920,6 +924,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/v1/admin/state":
+                agent_hooks.expire()
                 store.tick_timers()
                 store.check_alarms()
                 s = json.loads(json.dumps(store.current()))
@@ -955,7 +960,7 @@ class Handler(BaseHTTPRequestHandler):
                 s["face"] = s.get("face", "flip")
                 s["faces"] = i18n.faces_payload(s["locale"])
                 s["backend_url"] = "http://%s:%d/api/v1" % (_lan_ip(), PORT)
-                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item", "_quiet_active", "_page_revision", "_firmware_update"):
+                for private in ("cmd", "legacy_unconfirmed", "alert_announced", "alert_item", "_quiet_active", "_page_revision", "_firmware_update", "_agent_link"):
                     s.pop(private, None)
                 self._json(s)
                 return
@@ -1025,6 +1030,11 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return
 
+        if path == "/api/v1/agent/status":
+            keys = self.headers.get_all("Authorization", [])
+            self._json(*agent_hooks.report(keys[0] if len(keys) == 1 else None, body))
+            return
+
         if path in ("/api/v1/device/event", "/api/v1/device/heartbeat"):
             if not self._select_hardware(body.get("mac")):
                 return
@@ -1055,7 +1065,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not acct:
                     self._json({"ok": False, "error": "Please sign in."}, 401)
                     return
-            obj, code = api_portal.handle_post(path, body, acct)
+            obj, code = api_portal.handle_post(path, body, acct, qs)
             self._json(obj, code)
             return
 

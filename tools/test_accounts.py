@@ -43,7 +43,7 @@ class AccountTests(unittest.TestCase):
         from core import device_access
         registry = Path(store.STATE_FILE).parent / "device-keys"
         for suffix in ("00:01", "00:02", "00:31", "00:32", "00:53", "00:54", "06:01", "06:03", "07:01",
-                       "07:02", "07:04", "08:01", "08:02", "09:01"):
+                       "07:02", "07:04", "08:01", "08:02", "09:01", "10:01"):
             device_access.register(registry, "02:00:00:00:" + suffix)
         # The HTTP fixtures use loopback, including the LAN address in /admin/state.
         lan = patch.object(server, "_lan_ip", return_value="127.0.0.1")
@@ -71,10 +71,10 @@ class AccountTests(unittest.TestCase):
         self.db.create_session(account_id, token)
         return token
 
-    def request(self, method, path, token=None, body=None, status=200):
+    def request(self, method, path, token=None, body=None, status=200, extra_headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=5)
         try:
-            headers = {"Content-Type": "application/json"}
+            headers = {"Content-Type": "application/json", **(extra_headers or {})}
             if token:
                 headers["Cookie"] = self.auth.COOKIE + "=" + token
             conn.request(method, "/api/v1/" + path, json.dumps(body) if body is not None else None, headers)
@@ -615,6 +615,47 @@ class AccountTests(unittest.TestCase):
         final, _ = self.request("GET", "admin/state?mac=" + mac, buyer)
         self.assertEqual(final["pages"]["display_order"], writes[0][1])
         self.assertEqual(final["pages"]["current"], "clock")
+
+    def test_device_name_and_revocable_hook_relay_reach_only_paired_display(self):
+        from core import agent_hooks
+        _, owner = self.account("owner", "lights-owner")
+        _, buyer = self.account("customer", "lights-buyer")
+        _, other = self.account("customer", "lights-other")
+        mac = "02:00:00:00:10:01"
+        self.db.touch_device(mac, "")
+        query = "?mac=" + mac
+        pair = self.request("GET", "device/bindcode" + query, owner)[0]["bind"]
+        device = self.request("POST", "portal/bind", buyer, {"code": pair["code"]})[0]["device"]
+        name_route = "portal/devices/name"
+        change = {"device_id": device["id"], "expected_name": device["name"], "name": "Studio Display"}
+        self.request("POST", name_route, other, change, status=404)
+        self.request("POST", name_route, buyer, {**change, "name": "坏" * 23}, status=400)
+        self.assertEqual(self.request("POST", name_route, buyer, change)[0]["name"], "Studio Display")
+        self.request("POST", name_route, buyer, {**change, "name": "Desk"}, status=409)
+        sync = "device/sync" + query + "&cap=ack1&page_layout=1&fw=tfx1-0.4.10"
+        first = self.request("GET", sync)[0]
+        self.assertEqual(first["device_name"], "Studio Display")
+        link = "portal/agent-link" + query
+        self.request("POST", link, other, {"action": "create"}, status=403)
+        secret = self.request("POST", link, buyer, {"action": "create"})[0]["token"]
+        self.assertNotIn("token", self.request("GET", link, buyer)[0])
+        report = "agent/status"
+        headers = {"Authorization": "Bearer " + secret}
+        self.request("POST", report, body={"mac": mac, "state": "working"}, status=401)
+        self.request("POST", report, body={"mac": "02:00:00:00:00:31", "state": "working"}, status=401, extra_headers=headers)
+        for event, expected in (("working", "thinking"), ("waiting", "confirm"), ("done", "done")):
+            self.request("POST", report, body={"mac": mac, "state": event}, extra_headers=headers)
+            snap = self.request("GET", sync + "&rev=" + str(first["rev"]))[0]
+            self.assertEqual((snap["agent"]["slot"], snap["agent"]["state"]), ("Hook", expected))
+            first = snap
+        public = self.request("GET", "admin/state" + query, buyer)[0]
+        self.assertNotIn("_agent_link", public)
+        self.assertNotIn(secret, json.dumps(public))
+        with patch.object(agent_hooks, "_leases", {}):
+            expired = self.request("GET", sync + "&rev=" + str(first["rev"]))[0]
+        self.assertEqual(expired["agent"]["state"], "idle")
+        self.request("POST", link, buyer, {"action": "revoke"})
+        self.request("POST", report, body={"mac": mac, "state": "done"}, status=401, extra_headers=headers)
 
     def test_market_preferences_and_legacy_device_payload(self):
         from core import store

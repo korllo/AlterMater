@@ -537,6 +537,31 @@ def save_device_placement(body, account_id=None):
     return {"ok": True, "placement_note": note}, 200
 
 
+def save_device_name(body, account_id):
+    device_id, name, expected = (body.get(key) for key in ("device_id", "name", "expected_name"))
+    if type(device_id) is not int or not 0 < device_id < 2**31:
+        return {"ok": False, "error": "Select a device."}, 400
+    if not isinstance(name, str) or not isinstance(expected, str):
+        return {"ok": False, "error": "Enter a device name."}, 400
+    name = name.strip()
+    if not 1 <= len(name) <= 32 or any(not ch.isprintable() for ch in name) or len(name.encode("utf-8")) > 64:
+        return {"ok": False, "error": "Use a single-line name up to 32 characters and 64 UTF-8 bytes."}, 400
+    with transaction() as conn:
+        lock = " FOR UPDATE" if IS_PG else ""
+        where = "id=? AND account_id=?"
+        args = (device_id, account_id)
+        row = conn.execute("SELECT name,mac FROM devices WHERE " + where + lock, args).fetchone()
+        if not row:
+            return {"ok": False, "error": "Device not found."}, 404
+        current = display_device_rows([dict(row)])[0]["name"]
+        if current != expected and current != name:
+            return {"ok": False, "error": "The name changed elsewhere. Reload and try again."}, 409
+        if row["name"] != name:
+            conn.execute("UPDATE devices SET name=? WHERE " + where, (name, *args))
+        name = display_device_rows([{"name": name}])[0]["name"]
+        return {"ok": True, "name": name, "mac": row["mac"]}, 200
+
+
 def sessions(qs="", page=1, size=12):
     where, args = [], []
     if qs:

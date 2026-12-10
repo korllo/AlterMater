@@ -85,10 +85,12 @@ inline void stateGlyph(const String &s,Color color) {
 }
 inline void pageAgent() {
   Color col=stateInk(app.agent);
-  header(words("Assistant","助手"),"",col);
+  header(words("Assistant","助手"),app.deviceName,col);
   card(12,40,216,110,15,panel);
   stateGlyph(app.agent,col);
-  label(LS(app.agent.c_str(),app.agent.c_str()),120,128,190,MC_DATUM,col,panel);
+  const char *hookLabel = app.agent=="thinking" ? words("Working","处理中") :
+    app.agent=="confirm" ? words("Needs you","等你操作") : words("Turn complete","本轮完成");
+  label(app.agentHook ? hookLabel : LS(app.agent.c_str(),app.agent.c_str()),120,128,190,MC_DATUM,col,panel);
   label(app.title.length() ? app.title : LL("waiting_task",words("Waiting for task","等待任务")),
         16,174,208,ML_DATUM,ink);
   label(app.detail,16,202,208,ML_DATUM,muted);

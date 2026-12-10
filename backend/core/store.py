@@ -343,6 +343,12 @@ def cancel_reminders(kind, ident=None):
     current()["cmd"][:] = [item for item in current()["cmd"] if keep(item)]
 
 
+def set_device_name(name):
+    if current()["device"].get("name") != name:
+        current()["device"]["name"] = name
+        bump("device:name")
+
+
 def bump(reason=""):
     current()["rev"] += 1
     save()
@@ -616,6 +622,7 @@ def snapshot(rev=None, locale_payload=None, *, acknowledged=False, ack="", repor
         },
         "locale": current()["locale"],
         "time_format": current().get("time_format", "24h"),
+        "device_name": state["device"].get("name", ""),
         "face": current().get("face", "flip"),
         "location": current()["location"],
         "agent": current()["agent"],
