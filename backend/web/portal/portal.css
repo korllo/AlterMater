@@ -58,7 +58,7 @@
 .stage-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
 #overviewAgentLight { min-height: 36px; }
 .stage-meta .st { font-size: var(--portal-small); color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
-.agent-relay-connection { flex: 0 1 48%; color: var(--ink-2); font-size: var(--portal-small); text-align: end; }
+.agent-relay-connection { flex: 0 1 auto; max-width: 48%; color: var(--ink-2); font-size: var(--portal-small); text-align: end; }
 .agent-relay-help { max-width: 65ch; margin-top: 12px; }
 .agent-relay-help a { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }
 .agent-lights-row {
@@ -240,7 +240,7 @@
 }
 @media (max-width: 500px) {
   #desktopAgentPage .card-head { flex-direction: column; gap: 6px; }
-  .agent-relay-connection { text-align: start; }
+  .agent-relay-connection { max-width: 100%; text-align: start; }
   .portal-shell .agent-relay-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
   .agent-relay-actions .btn { white-space: normal; text-align: center; }
   .agent-relay-actions [data-desktop-approve] { grid-column: 1 / -1; }
