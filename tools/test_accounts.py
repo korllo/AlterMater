@@ -218,6 +218,9 @@ class AccountTests(unittest.TestCase):
         self.request("POST", "portal/bind", buyer, {"code": code}, status=400)
         renewed, _ = self.request("GET", sync, extra_headers=headers)
         self.assertNotEqual(renewed["pairing_code"], code)
+        self.db.ex("UPDATE devices SET bind_code=? WHERE mac=?", ("SSAB", mac))
+        self.request("POST", "portal/bind", buyer, {"code": "\u00dfAB"}, status=400)
+        self.db.ex("UPDATE devices SET bind_code=? WHERE mac=?", (renewed["pairing_code"], mac))
         entered = {"code": renewed["pairing_code"].lower()}
         bound, _ = self.request("POST", "portal/bind", buyer, entered)
         self.assertEqual(bound["device"]["mac"], mac)

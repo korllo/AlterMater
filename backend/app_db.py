@@ -834,9 +834,10 @@ def ensure_bind_code(mac, *, short=False):
 
 
 def bind_by_code(code, account_id, name=None, expected_mac=None):
-    code = (code or "").strip().upper()
-    if not re.fullmatch(r"(?:[A-Z]{4}|[A-Z0-9]{6})", code):
+    code = (code or "").strip()
+    if not re.fullmatch(r"(?:[A-Za-z]{4}|[A-Za-z0-9]{6})", code):
         return None, "Enter the four letters shown on the display."
+    code = code.upper()
     with transaction() as conn:
         rows = conn.execute("SELECT id,mac FROM devices WHERE bind_code=? AND COALESCE(account_id,0)=0 "
                             "AND (bind_deadline>? OR (bind_deadline=0 AND LENGTH(bind_code)=6)) LIMIT 2",
