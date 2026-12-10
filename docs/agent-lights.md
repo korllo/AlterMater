@@ -5,7 +5,26 @@ you choose in the customer portal and sends the aggregate status over HTTPS.
 Use firmware 0.4.10 or later for the corner light and device name on the Status
 page. The display can stay on wall power and use its usual Wi-Fi connection.
 
-## Pair and run
+## Windows quick start
+
+1. Sign in to the [customer portal](https://altermater.spotairpod.com/) and open
+   **Device Overview**. Select your display, copy its MAC address, and create a
+   pairing token under **Agent Status Lights**.
+2. Double-click **TFX1-Agent-Lights.bat**. Use the launcher in the repository
+   folder or a standalone copy. Enter the MAC and paste the token at the hidden
+   prompt, then press Enter. The launcher verifies the pairing, installs the
+   Claude Code and Codex hooks, and starts the relay. Windows needs Python 3.9+
+   available through `py` or `python`.
+3. Reopen your Agent app if it was running. Review and trust the TF-X1 hooks if
+   prompted. Keep the relay window open while using the lights. On later runs,
+   double-click again to use the saved pairing. To change displays, close the
+   relay and run `TFX1-Agent-Lights.bat /pair`.
+
+To build a standalone copy, run
+`python tools/build_agent_lights_bat.py PATH/TFX1-Agent-Lights.bat`.
+The standalone file contains the relay code.
+
+## Manual setup
 
 1. Sign in to the customer portal, select your display and open **Agent Status
    Lights**. Create a pairing token and copy it. **Disconnect relay** revokes

@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 HOME = Path(os.environ.get("TFX1_AGENT_HOME", Path.home() / ".tfx1-agent")).resolve()
+PORTAL = "https://altermater.spotairpod.com"
 WAIT_TOOLS = {"askuserquestion", "exitplanmode", "request_user_input"}
 WAIT_NOTICES = {"permission_prompt", "elicitation_dialog", "question", "input_required"}
 EVENTS = {
@@ -121,14 +122,22 @@ def origin(value):
     return value.rstrip("/")
 
 
-def configure(args):
-    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", args.mac, re.I):
+def pairing(mac, server):
+    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac, re.I):
         raise ValueError("Enter the MAC shown in Device Overview.")
-    endpoint = origin(args.server)
-    token = getpass.getpass("Desktop relay pairing token: ").strip()
+    endpoint = origin(server)
+    token = getpass.getpass("Paste the pairing token and press Enter (hidden): ").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         raise ValueError("The pairing token is invalid.")
-    atomic_write(HOME / "pairing.json", json.dumps({"server": endpoint, "mac": args.mac.upper(), "token": token}).encode())
+    return {"server": endpoint, "mac": mac.upper(), "token": token}
+
+
+def save_pairing(config):
+    atomic_write(HOME / "pairing.json", json.dumps(config).encode())
+
+
+def configure(args):
+    save_pairing(pairing(args.mac, args.server))
     print("Pairing saved locally. Run the relay after installing the hooks.")
 
 
@@ -149,6 +158,10 @@ def send(config, state):
         pass
 
 
+class PairingRejected(ValueError):
+    pass
+
+
 def run():
     config = json.loads((HOME / "pairing.json").read_bytes())
     previous, next_send = None, 0.0
@@ -162,7 +175,7 @@ def run():
                     previous, next_send = status, time.monotonic() + 12
                 except HTTPError as error:
                     if error.code in (401, 403):
-                        raise ValueError("Pairing expired or was revoked. Create a new token.") from None
+                        raise PairingRejected("Pairing expired or was revoked. Create a new token.") from None
                     time.sleep(15 if error.code == 429 else 4)
                 except OSError:
                     time.sleep(4)
@@ -187,6 +200,26 @@ def hook_command(agent, helper):
     return shlex.join([Path(sys.executable).as_posix(), helper.as_posix(), "tfx1-hook", agent])
 
 
+def relay_hook(entry, agent, helper):
+    if not isinstance(entry, dict) or set(entry) != {"hooks"}:
+        return False
+    hooks = entry["hooks"]
+    if not isinstance(hooks, list) or len(hooks) != 1:
+        return False
+    hook = hooks[0]
+    if not isinstance(hook, dict) or set(hook) != {"type", "command"} or hook["type"] != "command":
+        return False
+    try:
+        args = shlex.split(hook["command"]) if isinstance(hook["command"], str) else []
+    except ValueError:
+        return False
+    if args[-3:] != [helper.as_posix(), "tfx1-hook", agent] or len(args) not in (4, 5):
+        return False
+    launcher = Path(args[0]).stem.lower()
+    return (launcher == "py" and args[1:-3] == ["-3"]) or (
+        len(args) == 4 and re.fullmatch(r"python(?:[0-9.]+)?", launcher) is not None)
+
+
 def install(agent, remove=False):
     helper = HOME / "agent_lights.py"
     path = hook_file(agent)
@@ -196,12 +229,14 @@ def install(agent, remove=False):
     if not isinstance(hooks, dict) or any(not isinstance(hooks.get(name, []), list) for name in EVENTS[agent]):
         raise ValueError("The existing hook config uses an unsupported format.")
     command = hook_command(agent, helper)
+    entry = {"hooks": [{"type": "command", "command": command}]}
     changed = False
     for event in EVENTS[agent]:
         entries = hooks.get(event, [])
-        keep = [entry for entry in entries if entry != {"hooks": [{"type": "command", "command": command}]}]
+        keep = [existing for existing in entries
+                if existing != entry and not (os.name == "nt" and relay_hook(existing, agent, helper))]
         if not remove:
-            keep.append({"hooks": [{"type": "command", "command": command}]})
+            keep.append(entry)
         if keep != entries:
             changed = True
             if keep:
@@ -217,17 +252,59 @@ def install(agent, remove=False):
     print(f"{agent}: {'removed' if remove else 'installed'} TF-X1 hooks")
 
 
+def pair_with_portal():
+    print(f"Open {PORTAL}/ and select your display in Device Overview.")
+    print("Copy the display's MAC and create a token under Agent Status Lights.")
+    config = pairing(input("Display MAC: ").strip(), PORTAL)
+    try:
+        send(config, "idle")
+    except HTTPError as error:
+        if error.code in (401, 403):
+            raise PairingRejected("Pairing was rejected. Check the MAC and create a new token.") from None
+        raise
+    save_pairing(config)
+    print("Display paired.")
+
+
+def windows_setup(repair):
+    if os.name != "nt":
+        raise ValueError("This launcher requires Windows. Use the configure, install, and run commands.")
+    import msvcrt
+
+    HOME.mkdir(parents=True, exist_ok=True)
+    with (HOME / "desktop-relay.lock").open("a+b") as lock:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            raise ValueError("The desktop relay is already open. Use its existing window.") from None
+        if repair or not (HOME / "pairing.json").is_file():
+            pair_with_portal()
+        for agent in EVENTS:
+            install(agent)
+        print("\nRelay running. Keep this window open. Press Ctrl+C to stop.")
+        print("Restart Claude Code or Codex if it was running when you installed the hooks.")
+        try:
+            run()
+        except PairingRejected:
+            print("\nThe saved pairing needs a new token.")
+            pair_with_portal()
+            print("Relay running. Press Ctrl+C to stop.")
+            run()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     pair = commands.add_parser("configure")
-    pair.add_argument("--server", default="https://altermater.spotairpod.com")
+    pair.add_argument("--server", default=PORTAL)
     pair.add_argument("--mac", required=True)
     for action in ("install", "uninstall", "tfx1-hook"):
         sub = commands.add_parser(action)
         sub.add_argument("agent", choices=EVENTS)
     commands.add_parser("run")
     commands.add_parser("status")
+    windows = commands.add_parser("windows-setup")
+    windows.add_argument("--repair", action="store_true")
     args = parser.parse_args()
     if args.action == "tfx1-hook":
         try:
@@ -246,8 +323,12 @@ def main():
             install(args.agent, args.action == "uninstall")
         elif args.action == "run":
             run()
+        elif args.action == "windows-setup":
+            windows_setup(args.repair)
         else:
             print(aggregate())
+    except (KeyboardInterrupt, EOFError):
+        print("\nSetup canceled.")
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"{error}\n")
 

@@ -45,6 +45,12 @@ Open <http://127.0.0.1:8080/>. Three consoles live side by side:
 | `/portal/` | buyer | device editing, features, customization, feedback |
 | `/dev/` | developer | raw device console, sync audit, market probe |
 
+## Agent status lights
+
+On Windows, open [TFX1-Agent-Lights.bat](TFX1-Agent-Lights.bat) from the repository
+folder to pair Claude Code and Codex with your display. See the
+[Agent status lights guide](docs/agent-lights.md) for setup and other platforms.
+
 ## Production (Ubuntu server)
 
 ```bash
