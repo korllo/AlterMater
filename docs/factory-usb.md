@@ -1,7 +1,7 @@
 # TF-X1 从 USB 安装或恢复固件
 
 Windows x64 用户解压整包后，接 USB 数据线，双击 `Flash-TF-X1.bat`。
-确认 COM 口和 MAC，输入 `FLASH`。安装器检测芯片和闪存规格、备份原闪存、写入整包并校验。
+确认 COM 口和 MAC，输入 `FLASH`（大小写均可）。安装器检测芯片和闪存规格、备份原闪存、写入整包并校验。
 使用厂商驱动能枚举出 COM 口的同款 TF-X1 硬件。原固件可正常启动、已损坏或 Flash 为空时，均使用芯片 ROM 下载流程。
 若旧固件未开放 USB 串口，按对应版型的 BOOT/EN 指引进入 ROM 下载模式。日常切页的电容触摸区与 BOOT 下载脚分开。
 
@@ -22,7 +22,7 @@ python tools/build_factory_usb.py --build firmware/build --boot-seed path/to/boo
 
 生成器验证固件版本、分区布局及 SHA-256，并生成 8 MB 的 `TFX1-Factory.bin`。
 完整镜像包含空的设置分区，包里没有单机密钥。App-only OTA 继续经后台下发。
-如要支持商家批量生产，刷入后按 [TF-X1 出厂登记](deploy-online.md#tf-x1-出厂登记和远程更新) 写入单机凭证、在后台登记，再随设备发给用户绑定码。
+如要支持商家批量生产，刷入后按 [TF-X1 出厂登记](deploy-online.md#tf-x1-出厂登记和远程更新) 写入单机凭证并在后台登记。用户完成 Wi-Fi 配网后，未绑定的小屏会显示四位大写字母配对码。
 此前已经登记的设备如果丢失凭证，使用原私有密钥文件恢复该机凭证。
 
 ### macOS / Linux 或手动刷入
