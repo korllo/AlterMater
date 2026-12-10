@@ -50,7 +50,7 @@ window.fetch=async(input,opts={})=>{
  let data={},status=200;
  if(p==='/api/v1/auth/me')data={authed:!scenario.includes('login'),is_admin:true,need_setup:scenario==='adminlogin',
    mail:scenario==='registerlogin',account:{id:9,role:'owner',email:account.email},merchant_views:['devices','accounts','settings']};
- else if(p==='/api/v1/portal/me')data={...account,devices:scenario==='bind'||(scenario==='bindsuccess'&&!new URLSearchParams(location.search).has('mac'))?[]:devices};
+ else if(p==='/api/v1/portal/me')data={...account,devices:['bind','unpaired_examples'].includes(scenario)||(scenario==='bindsuccess'&&!new URLSearchParams(location.search).has('mac'))?[]:devices};
  else if(p==='/api/v1/admin/state')data=scenario==='bindsuccess'?{...st,device_online:false}:st;
  else if(p==='/api/v1/i18n'){
    const locale=u.searchParams.get('locale');
@@ -64,6 +64,13 @@ window.fetch=async(input,opts={})=>{
      Object.assign(markets,{...body,settings:{...markets.settings,...body.settings}});
    }
    data=markets;
+ }
+ else if(p==='/api/v1/admin/location'){
+   st.location={city:body.city,country_name:'United States',cc:'US',utc_offset:-18000,updated:1800000000};
+   st.offset_label='UTC−05:00'; data={location:st.location};
+ }
+ else if(p==='/api/v1/admin/weather/refresh'){
+   st.weather={city:st.location.city,temp:64,unit:'F',updated:1800000001}; data={weather:st.weather};
  }
  else if(p==='/api/v1/admin/face')st.face=body.face;
  else if(p==='/api/v1/admin/pages')st.pages.display_order=body.display_order;
@@ -190,12 +197,54 @@ CASES = {
     """),
     'bindsuccess': ('portal/index.html', '#chime', """
       if(!new URLSearchParams(location.search).has('mac')){
-        await wait(()=>q('#bindCode'),'unbound account');q('#bindCode').value='ab1234';q('#bindForm').requestSubmit();
+        await wait(()=>q('.example-banner a'),'example for customer with no device');
+        q('.example-banner a').click();
+        await wait(()=>q('#bindCode'),'pairing form');
+        q('#bindCode').value='KQPM';q('#bindForm').requestSubmit();
         await new Promise(()=>{});
       }
-      await wait(()=>q('#deviceFirmware'),'bound overview');
-      check(q('#targetDevice').value===B&&calls.filter(c=>c.p.startsWith('/api/v1/admin/')).every(c=>c.mac===B),'newly bound device selected');
-      check(location.hash==='#device'&&!q('#setupOffline').hidden&&q('.setup-help').textContent.includes('2.4 GHz'),'first-time offline guidance');
+      const step=n=>q('.coach-count')?.textContent.startsWith('Step '+n+' of');
+      await wait(()=>step(1),'automatic time zone guide after binding');
+      check(location.hash==='#prefs'&&q('#setupTimezone').classList.contains('setup-highlight'),'guide points to time zone');
+      check(document.documentElement.scrollWidth<=innerWidth+1,'preferences with device selector and guide fit viewport');
+      check(!q('#startSetup').hidden&&q('#targetDevice').value===B,'paired device selected');
+      q('[data-coach="setting"]').click();check(document.activeElement===q('#city'),'time zone field reachable from guide');
+      q('#city').value='New York';q('#cityForm').requestSubmit();
+      await wait(()=>q('#setupTimezone .location-current').textContent.includes('New York'),'city saved');
+      check(step(1),'guide stays visible while editing');
+      q('[data-coach="next"]').click();await wait(()=>step(2),'weather guide');
+      check(q('#setupWeather').classList.contains('setup-highlight'),'guide points to weather');
+      q('#refreshWeather').click();await wait(()=>q('#setupWeather .location-current').textContent.includes('64 °F'),'weather refreshed');
+      q('[data-coach="back"]').click();check(step(1),'back to time zone');
+      q('[data-coach="next"]').click();q('[data-coach="next"]').click();
+      await wait(()=>step(3)&&q('#pageLayoutEditor').classList.contains('setup-highlight'),'page layout guide');
+      check(q('#setupCoach').getBoundingClientRect().right<=innerWidth,'guide fits viewport');
+      q('[data-coach="next"]').click();check(!q('#setupCoach')&&!q('.setup-highlight'),'guide can complete');
+      q('[data-view="device"]').click();await wait(()=>q('#deviceFirmware'),'bound overview');
+      check(!q('#setupOffline').hidden&&q('.setup-help').textContent.includes('2.4 GHz'),'offline guidance remains');
+      check(calls.filter(c=>c.p.startsWith('/api/v1/admin/')).every(c=>c.mac===B),'settings only use newly paired device');
+      q('#startSetup').click();await wait(()=>step(1),'guide can be reopened');
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      check(!q('#setupCoach'),'keyboard dismisses guide');
+    """),
+    'unpaired_examples': ('portal/index.html', '#device', """
+      await wait(()=>q('.example-hardware canvas'),'default display preview');
+      check(q('#startSetup').hidden&&!q('#setupCoach'),'guide waits for pairing');
+      check(painted.length>1,'sample clock drawn');
+      for(const name of ['device','display','agent-lights','content','markets','prefs','chime']){
+        location.hash=name;
+        await wait(()=>q('[data-view="'+name+'"]').getAttribute('aria-current')==='page'&&q('.example-card'),'example '+name);
+        const action=q('[data-pair-action]');action.click();
+        check(q('#pairPrompt').open,'action asks to pair in '+name);
+        q('#pairPrompt button').click();check(!q('#pairPrompt').open,'can keep browsing');
+        check(document.documentElement.scrollWidth<=innerWidth+1,name+' example fits viewport');
+      }
+      check(!calls.some(c=>c.p.startsWith('/api/v1/admin/')||c.body),'sample controls send no device requests');
+      q('[data-pair-action]').click();q('#promptPair').click();
+      await wait(()=>q('#bindCode'),'modal takes buyer to pairing');
+      check(!q('#pairPrompt').open,'pairing prompt dismissed');
+      q('.nearby-link').click();
+      await wait(()=>q('[data-bind-nearby]'),'first device can still be discovered using Windows relay');
     """),
     'late_buyer': ('portal/index.html', '?mac=02:00:00:00:00:02#display', """
       await wait(()=>q('[data-f="minimal"]'),'faces');hold='/api/v1/admin/face';
@@ -260,7 +309,7 @@ CASES = {
       edit.open=true;field.value='';form.requestSubmit();await wait(()=>edit.querySelector('summary').textContent==='Add placement note','note cleared');
       const writes=calls.filter(c=>c.p.endsWith('/devices/placement'));check(writes.length===2&&writes.every(c=>c.body.device_id===22)&&writes[1].body.expected_note==='Bedroom <B>','device and edit version');
     """),
-    'bind': ('portal/index.html', '#device', """
+    'bind': ('portal/index.html', '#pair', """
       await wait(()=>q('#bindGo'),'binding form');q('#bindCode').value='ab1234';hold='/api/v1/portal/bind';
       q('#bindGo').click();q('#bindGo').click();await wait(()=>resume,'binding request');
       check(q('#bindGo').disabled,'binding disabled while pending');

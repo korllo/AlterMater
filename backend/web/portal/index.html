@@ -5,10 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My Devices · TF-X1</title>
 <link rel="stylesheet" href="/assets/ui.css?v=20261209.1">
-<link rel="stylesheet" href="/portal/portal.css?v=20261210-type-2">
+<link rel="stylesheet" href="/portal/portal.css?v=20261210-setup">
 </head>
 <body>
 
+<a class="portal-skip" href="#mainContent">Skip to content</a>
 <div class="shell portal-shell">
 
   <aside class="sidebar">
@@ -98,7 +99,7 @@
     </div>
   </aside>
 
-  <main class="main">
+  <main class="main" id="mainContent" tabindex="-1">
     <div class="wrap">
       <header class="topbar">
         <div>
@@ -106,6 +107,7 @@
           <p id="subtitle"></p>
         </div>
         <div class="topbar-actions">
+          <button class="btn btn-quiet setup-launch" type="button" id="startSetup" hidden>Setup guide</button>
           <select id="targetDevice" class="select-inline" aria-label="Select a device" hidden></select>
           <select id="who" class="select-inline" aria-label="Demo account" hidden></select>
         </div>
@@ -116,11 +118,22 @@
   </main>
 </div>
 
-<div class="toasts" id="toasts"></div>
+<dialog class="pair-dialog" id="pairPrompt" aria-labelledby="pairPromptTitle">
+  <form method="dialog">
+    <h2 id="pairPromptTitle">Pair your display first</h2>
+    <p>Connect a TF-X1 to Wi-Fi and enter the four letters shown on its screen to use these controls.</p>
+    <div class="actions-row">
+      <button class="btn btn-quiet" type="submit">Keep browsing</button>
+      <a class="btn btn-primary" href="#pair" id="promptPair">Pair your display</a>
+    </div>
+  </form>
+</dialog>
+<div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="/assets/common.js?v=20261209.1"></script>
 <script src="/assets/firmware-panel.js?v=20261209.1"></script>
 <script src="/assets/preview.js?v=20261210-agent-lights"></script>
 <script src="/portal/markets.js?v=20261209-markets-1"></script>
-<script src="/portal/portal.js?v=20261210-pairing"></script>
+<script src="/portal/setup.js?v=20261210-setup"></script>
+<script src="/portal/portal.js?v=20261210-setup"></script>
 </body>
 </html>

@@ -3,12 +3,13 @@
   const { $, $$, api, toast, esc, ago, date, dt, num, debounce } = window.UI;
 
   const TITLES = {
+    pair: ["Pair your display", "Connect your display to Wi-Fi to get its pairing code."],
     device: ["Device Overview", "See what’s on your display right now."],
     display: ["Display & Clock Faces", "Choose which pages appear, set the clock face, and adjust brightness."],
     "agent-lights": ["Agent Status Lights", "Connect Claude Code or Codex to displays on the same Wi-Fi."],
     content: ["Content", "Manage to-dos, alarms, and timers."],
     markets: ["Markets", "Track prices and choose what your display shows."],
-    prefs: ["Preferences", "Set the display language, time format, time zone, and market colors."],
+    prefs: ["Preferences", "Set your time zone, weather city, display language, and time format."],
     chime: ["Chimes & Alerts", "Customize hourly chimes and view U.S. weather alerts."],
     profile: ["Profile", "Manage your contact and billing details."],
     security: ["Security & Sign-in", "Manage your password and active sessions."],
@@ -109,6 +110,10 @@
       layoutNotice = "";
     }
     state.mac = nextMac;
+    if (!nextMac) {
+      $("#devDot").className = "dot neutral";
+      $("#devText").textContent = devices.length ? "Select a device" : "No device paired";
+    }
     const picker = $("#targetDevice");
     picker.replaceChildren(...devices.map((d) => new Option(deviceOptionLabel(d), d.mac)));
     if (devices.length && !selected) picker.prepend(new Option("Select a device", ""));
@@ -121,12 +126,7 @@
   let nextRead = 0, appliedRead = 0;
   async function loadDevice() {
     const read = ++nextRead, mac = state.mac;
-    if (!mac) {
-      state.dev = null;
-      $("#devDot").className = "dot off";
-      $("#devText").textContent = state.me?.devices?.length ? "Select a device" : "No device paired";
-      return;
-    }
+    if (!mac) return;
     const device = await api("/api/v1/admin/state?mac=" + encodeURIComponent(mac));
     const receivedAt = performance.now();
     const webLabels = await loadTranslations("en-US");
@@ -167,6 +167,8 @@
   }
 
   function renderBind(me, nearbyMac = "") {
+    setupGuide.close();
+    $("#startSetup").hidden = true;
     $("#title").textContent = "Pair your display";
     $("#subtitle").textContent = nearbyMac
       ? "Nearby display " + nearbyMac + " · Confirm ownership with its pairing code."
@@ -182,11 +184,14 @@
         </label>
         <div class="actions-row" style="margin-top:14px">
           <button type="submit" class="btn btn-primary" id="bindGo">Pair Device</button>
-          ${me.devices?.length ? '<button type="button" class="btn btn-quiet" id="bindBack">Back to Device Overview</button>' : ""}
+          ${me.devices?.length && state.view !== "pair"
+            ? '<button type="button" class="btn btn-quiet" id="bindBack">Back to settings</button>'
+            : '<a class="btn btn-quiet" href="#device">Back to overview</a>'}
         </div>
         <p id="bindStatus" class="bind-status" role="status"></p>
         <details class="setup-help"><summary>Can’t find your pairing code?</summary><p>Make sure the display has joined Wi-Fi. If your display shipped with a six-character code, you can still enter it here.</p></details>
         ${wifiGuide()}
+        <a class="nearby-link" href="#agent-lights?discover=1">Find a display on Wi-Fi with Windows</a>
       </form>`;
 
     const submit = $("#bindGo");
@@ -203,7 +208,7 @@
         toast("Device paired.");
         const url = new URL(location.href);
         url.searchParams.set("mac", result.device.mac);
-        url.hash = "device";
+        url.hash = "prefs?setup=1";
         location.href = url.toString();
       } catch (e) {
         const status = $("#bindStatus");
@@ -319,7 +324,7 @@
         status.textContent = info.request_state === "pending" ? "Confirm pairing for the computer you just opened."
           : info.request_state === "approved" ? "Approved. Waiting for the Windows relay to connect…" : "Computer paired.";
         if (info.request_state !== "paired") return;
-        history.replaceState(null, "", "#agent-lights");
+        history.replaceState(null, "", state.me.devices?.length ? "#agent-lights" : "#agent-lights?discover=1");
         info = await api(DESKTOP_AGENT);
         if (!root.isConnected) return;
       }
@@ -418,7 +423,6 @@
   function renderDevice() {
     if (state.view !== "device") return;
     const me = state.me || {};
-    if (!(me.devices && me.devices.length)) { renderBind(me); return; }
     const d = state.dev || {};
     const dev = d.device || {};
     const bound = me.devices.find((item) => item.mac === state.mac);
@@ -762,7 +766,7 @@
       const on = $("#night").getAttribute("aria-checked") === "true";
       post("/api/v1/admin/patch", { settings: { night_mode: !on } }).then(renderDisplay).catch(showError);
     });
-
+    setupGuide.paint(state.view, state.mac);
   }
 
   /* ---------------- Content ---------------- */
@@ -921,8 +925,37 @@
     const seg = (id, items, cur) => `<div class="seg" id="${id}">${items.map((i) =>
       `<button data-k="${i[0]}" class="${i[0] === cur ? "on" : ""}">${esc(i[1])}</button>`).join("")}</div>`;
 
+    const city = window.UI.locationName(loc);
+    const weather = d.weather || {};
+    const freshCity = weather.city && weather.city === loc.city && weather.updated >= (loc.updated || 0);
+    const observed = freshCity && typeof weather.temp === "number";
+
     $("#view").innerHTML = `
-      <div class="card">
+      ${d.device_online ? "" : '<p class="offline-note">Your display is offline. Saved settings sync when it reconnects.</p>'}
+      <div class="prefs-locations">
+        <div>
+          <section class="card" id="setupTimezone" aria-labelledby="timeZoneTitle">
+            <div class="card-head"><div><h2 id="timeZoneTitle">Time zone and city</h2><p>Local time is used for the clock, calendar, and alarms.</p></div></div>
+            <p class="location-current">${esc(city || "No city set")}${d.offset_label ? " · " + esc(d.offset_label) : ""}</p>
+            <form id="cityForm">
+              <label class="field" for="city"><span class="field-label">City</span>
+                <input type="text" id="city" name="city" placeholder="e.g., New York" autocomplete="off" maxlength="128" required>
+              </label>
+              <button class="btn btn-primary" id="cityGo" type="submit">Apply city</button>
+            </form>
+          </section>
+        </div>
+        <div>
+          <section class="card" id="setupWeather" aria-labelledby="weatherSettingsTitle">
+            <div class="card-head"><div><h2 id="weatherSettingsTitle">Weather</h2><p>The forecast uses your saved city.</p></div></div>
+            <p class="location-current">${observed ? esc(city) + " · " + esc(weather.temp) + " °" + (weather.unit === "F" ? "F" : "C")
+              : city ? "Waiting for weather in " + esc(city) : "Set a city to get a forecast"}</p>
+            <button class="btn btn-quiet" id="refreshWeather" type="button">Refresh weather</button>
+          </section>
+        </div>
+      </div>
+      <section class="card" aria-labelledby="otherPrefsTitle">
+        <div class="card-head"><h2 id="otherPrefsTitle">Display preferences</h2></div>
         <div class="pref-row">
           <div><div class="lbl">Display language</div><div class="sub">Changes the menus and labels on the display.</div></div>
           ${seg("lang", [["zh-CN", "Chinese (Simplified)"], ["en-US", "English"]], d.locale)}
@@ -935,28 +968,40 @@
           <div><div class="lbl">Market colors</div><div class="sub">Choose how the display colors price movements.</div></div>
           ${seg("scheme", [["us", "Green up, red down"], ["cn", "Red up, green down"]], s.color_scheme || "us")}
         </div>
-        <div class="pref-row" style="display:block">
-          <div class="lbl">Time zone and city</div>
-          <div class="sub" style="margin:4px 0 8px">Current: ${esc(window.UI.locationName(loc) || "—")} · ${esc(d.offset_label || "")}</div>
-          <div class="inline">
-            <input type="text" id="city" placeholder="Enter a city, e.g., New York">
-            <button class="btn btn-primary" id="cityGo">Apply</button>
-          </div>
-          <p class="fine" style="margin-top:8px">Alarms, the calendar, and market times use this time zone.</p>
-        </div>
-      </div>`;
+      </section>`;
 
     const bind = (id, fn) => $$("#" + id + " button").forEach((b) => b.addEventListener("click", () => fn(b.dataset.k)));
     bind("lang", (k) => post("/api/v1/admin/locale", { locale: k }).then(renderPrefs).catch(showError));
     bind("time", (k) => post("/api/v1/admin/patch", { time_format: k }).then(renderPrefs).catch(showError));
     bind("scheme", (k) => post("/api/v1/admin/patch", { settings: { color_scheme: k } }).then(renderPrefs).catch(showError));
-    $("#cityGo").addEventListener("click", () => {
-      const v = $("#city").value.trim();
-      if (!v) return;
-      post("/api/v1/admin/location", { city: v })
-        .then((r) => { toast(window.UI.locationName(r.location) || "Location saved."); })
-        .then(renderPrefs).catch(showError);
+    $("#cityForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = $("#cityGo");
+      const input = $("#city");
+      const value = input.value.trim();
+      if (!value || button.disabled) return;
+      button.disabled = true;
+      try {
+        const result = await post("/api/v1/admin/location", { city: value });
+        toast((window.UI.locationName(result.location) || "Location") + " saved.");
+        if (button.isConnected) { renderPrefs(); $("#cityGo").focus(); }
+      } catch (error) {
+        showError(error.message === "not found" ? new Error("City not found. Check the spelling and try again.") : error);
+        if (input.isConnected) input.focus();
+      } finally { button.disabled = false; }
     });
+    $("#refreshWeather").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      if (!loc.city && !loc.city_code) { $("#city").focus(); toast("Save a city to refresh the weather."); return; }
+      button.disabled = true;
+      try {
+        await post("/api/v1/admin/weather/refresh");
+        toast("Weather refreshed.");
+        if (button.isConnected) { renderPrefs(); $("#refreshWeather").focus(); }
+      } catch (error) { showError(error); }
+      finally { button.disabled = false; }
+    });
+    setupGuide.paint(state.view, state.mac);
   }
 
   /* ---------------- Chimes & Alerts ---------------- */
@@ -1515,6 +1560,10 @@
   }
 
   const DEVICE_VIEWS = ["device", "display", "content", "markets", "prefs", "chime"];
+  const setupGuide = window.PortalSetup.createGuide((view) => {
+    if (location.hash === "#" + view && state.view === view) setupGuide.paint(view, state.mac);
+    else location.hash = view;
+  });
   const RENDER = {
     device: renderDevice, "agent-lights": renderAgentLights, display: renderDisplay, content: renderContent, markets: renderMarkets,
     prefs: renderPrefs, chime: renderChime, profile: renderProfile, security: renderSecurity,
@@ -1530,10 +1579,15 @@
 
   async function route() {
     const version = ++routeVersion;
+    if ($("#pairPrompt").open) $("#pairPrompt").close();
     closeMarkets?.();
     closeMarkets = null;
-    const v = (location.hash || "#device").slice(1).split("?")[0];
-    state.view = TITLES[v] ? v : "device";
+    const hash = (location.hash || "#device").slice(1);
+    const [v, query] = hash.split("?");
+    const params = new URLSearchParams(query);
+    const startAfterPair = v === "prefs" && params.get("setup") === "1";
+    const discover = v === "agent-lights" && (params.get("discover") === "1" || agentRequest());
+    state.view = Object.hasOwn(TITLES, v) ? v : "device";
     $$(".nav-item").forEach((b) => {
       b.classList.toggle("on", b.dataset.view === state.view);
       if (b.dataset.view === state.view) b.setAttribute("aria-current", "page");
@@ -1549,15 +1603,33 @@
       if (version !== routeVersion) return;
       if (DEVICE_VIEWS.includes(state.view)) await loadDevice();
       if (version !== routeVersion) return;
-      if (!state.mac && DEVICE_VIEWS.includes(state.view)) {
-        if (state.me.devices?.length) {
+      const hasDevices = !!state.me.devices?.length;
+      const deviceView = DEVICE_VIEWS.includes(state.view) || state.view === "agent-lights";
+      $("#startSetup").hidden = !state.mac || !deviceView;
+      if (state.view === "pair") { renderBind(state.me); return; }
+      if (discover && !hasDevices) {
+        setupGuide.close();
+        $("#title").textContent = "Find your display";
+        $("#subtitle").textContent = "Use the Windows relay to find a TF-X1 on your Wi-Fi network.";
+        renderAgentLights();
+        return;
+      }
+      if (!state.mac && deviceView) {
+        setupGuide.close();
+        if (hasDevices) {
           $("#view").innerHTML = '<div class="card"><div class="empty"><b>This device isn’t on your account</b>Select a device above to view it.</div></div>';
         } else {
-          renderBind(state.me);
+          if (state.view === "device") $("#subtitle").textContent = "Explore what you can do with a TF-X1.";
+          window.PortalSetup.renderExample($("#view"), state.view);
         }
         return;
       }
+      if (state.view !== "prefs" && state.view !== "display") setupGuide.close();
       (RENDER[state.view] || renderDevice)();
+      if (startAfterPair && state.mac) {
+        history.replaceState(null, "", "#prefs");
+        setupGuide.start(state.mac, state.view);
+      }
     } catch (e) {
       if (version !== routeVersion) return;
       showLoadFailure(e, route);
@@ -1612,6 +1684,18 @@
       else location.hash = hash;
     }));
     window.addEventListener("hashchange", route);
+    $(".portal-skip").addEventListener("click", (event) => {
+      event.preventDefault();
+      $("#mainContent").focus();
+    });
+    $("#startSetup").addEventListener("click", () => setupGuide.start(state.mac, state.view));
+    const pairPrompt = $("#pairPrompt");
+    $("#view").addEventListener("click", (event) => {
+      if (event.target.closest("[data-pair-action]") && !state.me?.devices?.length && !pairPrompt.open) {
+        pairPrompt.showModal();
+      }
+    });
+    $("#promptPair").addEventListener("click", () => pairPrompt.close());
 
     if (who.demo) try {
       const d = await api("/api/v1/portal/accounts");
