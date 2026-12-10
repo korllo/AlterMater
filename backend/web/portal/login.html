@@ -6,22 +6,23 @@
 <title>Sign In · TF-X1</title>
 <link rel="stylesheet" href="/assets/ui.css?v=20261209.1">
 <style>
-  .auth-wrap { min-height: 100svh; display: grid; place-items: center; padding: 28px 16px; }
+  .auth-wrap { min-height: 100svh; display: grid; place-items: center; padding: 28px 16px; font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif; line-height: 1.55; }
   .auth { width: 100%; max-width: 392px; }
   .auth .logo { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 24px; }
   .auth .logo .brand-mark { width: 44px; height: 44px; border-radius: 14px; }
-  .auth .logo b { font-size: 17px; letter-spacing: -0.01em; }
-  .auth .logo span { font-size: 12.5px; color: var(--ink-3); }
-  .auth-card { background: #fff; border-radius: 20px; padding: 22px; box-shadow: var(--shadow); }
+  .auth .logo b { font-size: 20px; line-height: 1.25; }
+  .auth .logo span { font-size: 14px; color: var(--ink-2); text-align: center; }
+  .auth-card { background: #fff; border-radius: 20px; padding: 24px; box-shadow: var(--shadow); }
   .auth-tabs { display: flex; padding: 3px; background: var(--fill); border-radius: 10px; margin-bottom: 18px; }
   .auth-tabs button { flex: 1; min-height: 44px; border: 0; background: transparent; padding: 8px 0; border-radius: 8px; font-size: 14px; color: var(--ink-2); }
   .auth-tabs button.on { background: #fff; color: var(--ink); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
-  .auth .field + .field { margin-top: 12px; }
-  .auth .btn-primary { width: 100%; padding: 11px 0; margin-top: 18px; }
+  .auth .field + .field { margin-top: 14px; }
+  .auth .field-label { font-size: 13px; color: var(--ink-2); }
+  .auth .btn-primary { width: 100%; padding: 11px 0; margin-top: 18px; font-size: 14px; }
   .auth .msg { font-size: 13px; color: var(--red); }
   .auth .msg:not(:empty) { margin-top: 12px; }
   .auth .msg[data-ok="true"] { color: #1d7a3d; }
-  .auth .foot { margin-top: 16px; text-align: center; font-size: 12px; color: var(--ink-3); }
+  .auth .foot { margin-top: 16px; text-align: center; font-size: 13px; color: var(--ink-2); }
   .auth .foot a { color: var(--blue); }
   .auth .fine { margin-top: 10px; }
   .auth .reg { margin-top: 10px; }

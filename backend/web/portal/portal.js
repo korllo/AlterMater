@@ -346,26 +346,34 @@
   function renderAgentLights() {
     $("#view").innerHTML = `
       <section id="desktopAgentPage" class="card">
-        <div class="card-head"><div><h2>Windows relay</h2><p>Keep the relay open while your Agents are running.</p></div></div>
-        <div class="actions-row">
+        <div class="card-head">
+          <div><h2>Windows relay</h2><p>Keep the relay open while your Agents are running.</p></div>
+          <div class="agent-relay-connection" role="status" data-desktop-status>Checking relay…</div>
+        </div>
+        <div class="actions-row agent-relay-actions">
+          <button class="btn btn-primary btn-sm" data-desktop-approve type="button" hidden>Pair this computer</button>
           <a class="btn btn-primary btn-sm" href="tfx1-agent://connect">Open Windows relay</a>
           <a class="btn btn-quiet btn-sm" href="/downloads/TFX1-Agent-Lights.bat" download>Download Windows relay</a>
-          <button class="btn btn-primary btn-sm" data-desktop-approve type="button" hidden>Pair this computer</button>
           <button class="btn btn-quiet btn-sm" data-desktop-disconnect type="button" hidden>Disconnect computer</button>
         </div>
-        <p role="status" data-desktop-status>Checking relay…</p>
-        <p class="fine">First time? Download and run the Windows relay once, then confirm pairing here.
+        <p class="fine agent-relay-help">First time? Download and run the Windows relay once, then confirm pairing here.
           <a href="#display">Add the status page to your display</a>.</p>
         <div class="agent-lights-row">
-          <span class="agent-light" data-desktop-light data-agent-state="idle"><span class="agent-light-dot" aria-hidden="true"></span><span>Offline</span></span>
-          <span class="agent-light" data-agent-state="working"><span class="agent-light-dot" aria-hidden="true"></span><span>Working</span></span>
-          <span class="agent-light" data-agent-state="waiting"><span class="agent-light-dot" aria-hidden="true"></span><span>Needs you</span></span>
-          <span class="agent-light" data-agent-state="done"><span class="agent-light-dot" aria-hidden="true"></span><span>Turn complete</span></span>
+          <div class="agent-current"><strong>Current status</strong>
+            <span class="agent-light" data-desktop-light data-agent-state="idle"><span class="agent-light-dot" aria-hidden="true"></span><span>Offline</span></span>
+          </div>
+          <div class="agent-light-key" role="group" aria-label="Light colors">
+            <span class="agent-light" data-agent-state="working"><span class="agent-light-dot" aria-hidden="true"></span><span>Working</span></span>
+            <span class="agent-light" data-agent-state="waiting"><span class="agent-light-dot" aria-hidden="true"></span><span>Needs you</span></span>
+            <span class="agent-light" data-agent-state="done"><span class="agent-light-dot" aria-hidden="true"></span><span>Turn complete</span></span>
+          </div>
         </div>
-        <h3>Displays</h3>
-        <p class="fine">Keep your computer and displays on the same Wi-Fi. Nearby discovery requires firmware 0.4.11 or later.</p>
-        <ul class="agent-display-list" data-desktop-displays></ul>
-        <p class="fine" data-desktop-empty>No displays found yet.</p>
+        <div class="agent-displays">
+          <h3>Displays</h3>
+          <p class="fine">Keep your computer and displays on the same Wi-Fi. Nearby discovery requires firmware 0.4.11 or later.</p>
+          <ul class="agent-display-list" data-desktop-displays></ul>
+          <p class="fine" data-desktop-empty>No displays found yet.</p>
+        </div>
       </section>
       ${state.mac ? `<details class="card" id="agentLink"><summary>Manual pairing for an older relay</summary>
         <div class="actions-row">
@@ -422,8 +430,10 @@
             <span class="st"><span id="overviewDot" class="dot"></span><span id="overviewConnection"></span> · <span id="overviewFirmware">${esc((dev.fw || "—").replace("tfx1-", "v"))}</span></span>
           </div>
           <div class="quick" id="quick" role="group" aria-label="Quick page switching"></div>
-          <a class="btn btn-quiet btn-sm" href="#display">Manage display pages</a>
-          <a class="agent-light" id="overviewAgentLight" href="#agent-lights" data-agent-state="idle"><span class="agent-light-dot" aria-hidden="true"></span><span>Agent idle</span></a>
+          <div class="stage-actions">
+            <a class="btn btn-quiet btn-sm" href="#display">Manage display pages</a>
+            <a class="agent-light" id="overviewAgentLight" href="#agent-lights" data-agent-state="idle"><span class="agent-light-dot" aria-hidden="true"></span><span>Agent idle</span></a>
+          </div>
         </div>
 
         <div>
@@ -548,13 +558,14 @@
     if (editor.dataset.signature === signature) return;
     editor.dataset.signature = signature;
     const focused = editor.contains(document.activeElement) ? document.activeElement.dataset : {};
-    const controls = (id, action, name, disabled) =>
+    const controls = (id, action, name, icon, disabled) =>
       `<button type="button" class="layout-action" data-layout-action="${action}" data-page="${id}"
-        aria-label="${esc(name + " " + pageName(id))}" ${disabled || savingLayout ? "disabled" : ""}>${name}</button>`;
+        aria-label="${esc(name + " " + pageName(id))}" ${disabled || savingLayout ? "disabled" : ""}>
+        <span class="layout-action-label">${name}</span><span class="layout-action-icon" aria-hidden="true">${icon}</span></button>`;
     $("#pageOrder").innerHTML = order.map((id, i) => `<li>
       <span class="layout-rank" aria-hidden="true">${i + 1}</span>
       <span class="layout-name">${esc(pageName(id))}${i === 0 ? ' <span class="layout-home">Home</span>' : ""}</span>
-      <span class="layout-actions">${controls(id, "up", "Move up", i === 0)}${controls(id, "down", "Move down", i === order.length - 1)}${controls(id, "remove", "Remove", order.length === 1)}</span>
+      <span class="layout-actions">${controls(id, "up", "Move up", "↑", i === 0)}${controls(id, "down", "Move down", "↓", i === order.length - 1)}${controls(id, "remove", "Remove", "×", order.length === 1)}</span>
     </li>`).join("");
     $("#pageCatalog").innerHTML = PAGE_GROUPS.map(([name, pages]) => `<fieldset><legend>${name}</legend>
       <div class="layout-options">${pages.map(id => `<label><input type="checkbox" data-layout-action="toggle" data-page="${id}"
