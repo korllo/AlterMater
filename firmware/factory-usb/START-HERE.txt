@@ -1,0 +1,33 @@
+AlterMater TF-X1 USB 整包刷机 · Windows x64
+
+1. 把 ZIP 完整解压。使用能传数据的 USB-C 线把一台 TF-X1 接到电脑，关闭串口助手与旧版上位机。
+2. 双击 Flash-TF-X1.bat，核对窗口显示的 COM 口和 MAC，输入 FLASH 后按回车。
+3. 等待自动备份、写入、校验和重启。成功后小屏会启动 TF-X1，首次使用会进入 Wi-Fi 配网。
+
+本包适用于本项目的 ESP32-S3 TF-X1，8 MB Flash、8 MB PSRAM、240×240 屏。
+整包通过芯片 ROM 写入，适用于空白 Flash 或已装其他固件的此款硬件。其他板型、已锁定 ROM 下载、开启了 Secure Boot 或 Flash Encryption 的设备需要对应的厂商镜像。
+能打开 COM 口时工具会尝试自动进入 ROM 下载模式。若设备因旧固件而不出现 COM 口，先换一根数据线，再按主板说明进入 BOOT 下载模式。带 BOOT 和 EN/RESET 键的板可按住 BOOT，按一下 EN/RESET 后松开 BOOT。外壳上没有 BOOT 键时请联系商家确认主板下载触点。
+
+工具会覆盖旧启动器、分区以及两套应用槽。识别到相同分区布局的旧 TF-X1 时会保留 NVS 中的配网与出厂凭证。其他固件和空白板会使用新设置。未登记的裸板刷完可启动，使用正式云服务前需由商家完成单机出厂登记。
+原始 8 MB 备份保存在当前用户的 LocalAppData\AlterMater\TF-X1\Backups。备份可能包含 Wi-Fi 设置与设备凭证，请保存在本机。
+
+如果写入中途断开，进入 ROM 下载模式后重跑。需要先检查连接时，在 PowerShell 运行 .\Flash-TF-X1.ps1 -ProbeOnly。确需清除旧 TF-X1 配网及凭证时，可用 -Clean，并在刷后重新配网及恢复该机原有凭证。
+
+AlterMater TF-X1 full USB install · Windows x64
+
+1. Extract the entire ZIP. Connect one TF-X1 with a USB-C data cable and close any serial monitor.
+2. Open Flash-TF-X1.bat, check the port and MAC, then type FLASH and press Enter.
+3. Wait for the backup, write, verification, and restart. The display opens Wi-Fi setup if it has no saved network.
+
+This package targets the AlterMater TF-X1 board with ESP32-S3, 8 MB flash, 8 MB PSRAM, and the 240×240 panel. It can install from blank flash or replace other firmware on that board. Use the manufacturer's supported image on boards with locked download mode or flash security enabled.
+If no COM port appears, try a data cable and enter ROM download mode. On boards with BOOT and EN/RESET buttons, hold BOOT, tap EN/RESET, then release BOOT. Ask the seller for the board's download pads if your enclosure has no BOOT button.
+
+The installer replaces the bootloader, partition table, and both application slots. It keeps the NVS settings and factory credential of a recognized TF-X1 installation. Other firmware and blank boards start fresh. An unprovisioned board needs factory enrollment to use the official cloud service.
+The original 8 MB backup stays in your LocalAppData\AlterMater\TF-X1\Backups directory. Keep that file private because it may contain Wi-Fi settings and the factory credential.
+
+Firmware source and enrollment guide
+https://github.com/korllo/AlterMater/blob/main/docs/factory-usb.md
+
+Espressif esptool v5.2.0, original release and corresponding source
+https://github.com/espressif/esptool/releases/tag/v5.2.0
+The package includes the esptool license and the matching source archive.
