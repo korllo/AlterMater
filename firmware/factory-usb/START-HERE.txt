@@ -9,7 +9,7 @@ AlterMater TF-X1 USB 整包刷机 · Windows x64
 能打开 COM 口时工具会尝试自动进入 ROM 下载模式。若设备因旧固件而不出现 COM 口，先换一根数据线，再按主板说明进入 BOOT 下载模式。带 BOOT 和 EN/RESET 键的板可按住 BOOT，按一下 EN/RESET 后松开 BOOT。外壳上没有 BOOT 键时请联系商家确认主板下载触点。
 
 工具会覆盖旧启动器、分区以及两套应用槽。识别到相同分区布局的旧 TF-X1 时会保留 NVS 中的配网与出厂凭证。其他固件和空白板会使用新设置。未登记的裸板刷完可启动，使用正式云服务前需由商家完成单机出厂登记。
-原始 8 MB 备份保存在当前用户的 LocalAppData\AlterMater\TF-X1\Backups。备份可能包含 Wi-Fi 设置与设备凭证，请保存在本机。
+串口备份或写入中断时，安装器会降速重试。完整备份成功后才会写入。每次运行的日志保存在 %LOCALAPPDATA%\AlterMater\TF-X1\Logs，可将 .log 发给支持人员。原始 8 MB 备份保存在 %LOCALAPPDATA%\AlterMater\TF-X1\Backups，可能包含 Wi-Fi 设置与设备凭证，请保存在本机。若屏幕在配网界面显示 Not registered，请让商家通过 USB 给这台设备完成出厂登记。
 
 如果写入中途断开，进入 ROM 下载模式后重跑。需要先检查连接时，在 PowerShell 运行 .\Flash-TF-X1.ps1 -ProbeOnly。确需清除旧 TF-X1 配网及凭证时，可用 -Clean，并在刷后重新配网及恢复该机原有凭证。
 
@@ -23,7 +23,7 @@ This package targets the AlterMater TF-X1 board with ESP32-S3, 8 MB flash, 8 MB 
 If no COM port appears, try a data cable and enter ROM download mode. On boards with BOOT and EN/RESET buttons, hold BOOT, tap EN/RESET, then release BOOT. Ask the seller for the board's download pads if your enclosure has no BOOT button.
 
 The installer replaces the bootloader, partition table, and both application slots. It keeps the NVS settings and factory credential of a recognized TF-X1 installation. Other firmware and blank boards start fresh. An unprovisioned board needs factory enrollment to use the official cloud service.
-The original 8 MB backup stays in your LocalAppData\AlterMater\TF-X1\Backups directory. Keep that file private because it may contain Wi-Fi settings and the factory credential.
+The installer retries interrupted transfers at lower speeds and starts writing only after a complete backup. Logs are saved to %LOCALAPPDATA%\AlterMater\TF-X1\Logs. Share the .log file for support. Keep the original 8 MB flash backup in %LOCALAPPDATA%\AlterMater\TF-X1\Backups private. If Wi-Fi setup shows Not registered, ask the seller to enroll this unit over USB.
 
 Firmware source and enrollment guide
 https://github.com/korllo/AlterMater/blob/main/docs/factory-usb.md

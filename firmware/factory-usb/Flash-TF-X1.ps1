@@ -9,24 +9,37 @@ $ErrorActionPreference = 'Stop'
 $flashBytes = 8MB
 $flasher = Join-Path $PSScriptRoot 'esptool.exe'
 $image = Join-Path $PSScriptRoot 'TFX1-Factory.bin'
-$manifest = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') | ConvertFrom-Json
+$localData = [Environment]::GetFolderPath('LocalApplicationData')
+$logDir = Join-Path $localData 'AlterMater\TF-X1\Logs'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$logPath = Join-Path $logDir ("TFX1-flash-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID.log")
+$logStream = [IO.StreamWriter]::new($logPath, $false, [Text.UTF8Encoding]::new($false))
+$logStream.AutoFlush = $true
+
+function Write-FlashMessage {
+    param([string]$Message, [ConsoleColor]$Color = [ConsoleColor]::Gray)
+    $logStream.WriteLine(('[{0:yyyy-MM-dd HH:mm:ss.fff zzz}] {1}' -f [DateTimeOffset]::Now, $Message))
+    Write-Host $Message -ForegroundColor $Color
+}
 
 function Invoke-Flasher {
     param([string[]]$Arguments, [switch]$Capture)
     $ErrorActionPreference = 'Continue'
-    if ($Capture) {
-        $lines = & $flasher @Arguments 2>&1 | ForEach-Object { $_.ToString() }
-        $code = $LASTEXITCODE
-        $lines | ForEach-Object { Write-Host $_ }
-        if ($code -ne 0) { throw "esptool stopped with exit code $code." }
-        return $lines -join "`n"
+    $lines = [Collections.Generic.List[string]]::new()
+    Write-FlashMessage ("esptool " + ($Arguments -join ' '))
+    & $flasher @Arguments 2>&1 | ForEach-Object {
+        $line = $_.ToString()
+        Write-FlashMessage $line
+        if ($Capture) { $lines.Add($line) }
     }
-    & $flasher @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "esptool stopped with exit code $LASTEXITCODE." }
+    $code = $LASTEXITCODE
+    Write-FlashMessage "esptool exit code: $code"
+    if ($code -ne 0) { throw "esptool stopped with exit code $code." }
+    if ($Capture) { return $lines -join [Environment]::NewLine }
 }
 
 function Select-TFX1Port {
-    param([string]$Requested)
+    param([string]$Requested, [string[]]$NativePorts)
     $ports = @([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object -Unique)
     if ($Requested) {
         if ($ports -notcontains $Requested) { throw "The selected port $Requested is not connected." }
@@ -34,15 +47,7 @@ function Select-TFX1Port {
     }
     if ($ports.Count -eq 0) { throw 'No COM port found. Connect the display with a USB data cable or enter ROM download mode.' }
     if ($ports.Count -eq 1) { return $ports[0] }
-    $devices = @()
-    if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
-        $devices = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Ports'" -ErrorAction SilentlyContinue)
-    }
-    $native = @($devices | ForEach-Object {
-        if ($_.PNPDeviceID -match '^USB\\VID_303A&PID_1001' -and $_.Name -match '\((COM[1-9][0-9]*)\)$') {
-            if ($ports -contains $Matches[1]) { $Matches[1] }
-        }
-    } | Sort-Object -Unique)
+    $native = @($NativePorts | Where-Object { $ports -contains $_ } | Sort-Object -Unique)
     if ($native.Count -eq 1) { return $native[0] }
     $choice = (Read-Host ('Select the TF-X1 COM port (' + ($ports -join ', ') + ')')).Trim().ToUpperInvariant()
     if ($ports -notcontains $choice) { throw 'Select one of the listed COM ports.' }
@@ -73,11 +78,25 @@ function Test-TFX1Backup {
     return $false
 }
 
+function Confirm-TFX1Identity {
+    param([string[]]$Arguments, [string]$Mac)
+    $connected = Invoke-Flasher ($Arguments + @('--no-stub','read-mac')) -Capture
+    if ($connected -notmatch "(?im)^MAC:\s*$([Regex]::Escape($Mac))\s*$") {
+        throw 'The connected board changed. Reconnect the same display.'
+    }
+}
+
 $privateImage = $null
+$partialBackup = $null
 $releaseRom = $false
+$writeStarted = $false
+$backup = $null
+$baudRates = @(460800, 230400, 115200)
 try {
-    Write-Host "TF-X1 USB Firmware Installer  $($manifest.version)"
-    Write-Host 'Please connect one TF-X1 using a USB data cable. Close any serial monitor.'
+    Write-FlashMessage "Log: $logPath"
+    $manifest = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') | ConvertFrom-Json
+    Write-FlashMessage "TF-X1 USB Firmware Installer r2 - $($manifest.version)"
+    Write-FlashMessage 'Connect one TF-X1 with a USB data cable. Close any serial monitor.'
     if ((Get-Item -LiteralPath $image).Length -ne $flashBytes -or
         (Get-Sha256 $image) -ne $manifest.image_sha256) {
         throw 'The factory image is incomplete or was modified. Extract a fresh copy of the package.'
@@ -85,14 +104,23 @@ try {
     if ((Get-Sha256 $flasher) -ne $manifest.esptool_sha256) {
         throw 'The esptool executable does not match this package.'
     }
-    $selected = Select-TFX1Port $Port
-    $reset = 'usb-reset'
-    if ($Port) { $reset = 'default-reset' }
+
+    $nativePorts = @()
+    if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+        $nativePorts = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Ports'" -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                if ($_.PNPDeviceID -match '^USB\\VID_303A&PID_1001' -and $_.Name -match '\((COM[1-9][0-9]*)\)$') {
+                    $Matches[1]
+                }
+            })
+    }
+    $selected = Select-TFX1Port $Port $nativePorts
+    $reset = if (!$Port -or $nativePorts -contains $selected) { 'usb-reset' } else { 'default-reset' }
     $deviceArgs = @('--chip','esp32s3','--port',$selected,'--connect-attempts','3')
     try {
         $security = Invoke-Flasher ($deviceArgs + @('--before',$reset,'--after','no-reset','--no-stub','get-security-info')) -Capture
     } catch {
-        Write-Host 'Trying the current ROM download session...'
+        Write-FlashMessage 'Trying the current ROM download session...'
         $reset = 'no-reset'
         $security = Invoke-Flasher ($deviceArgs + @('--before',$reset,'--after','no-reset','--no-stub','get-security-info')) -Capture
     }
@@ -112,25 +140,43 @@ try {
         throw 'This board does not match the TF-X1 ESP32-S3 with 8 MB flash and 8 MB PSRAM.'
     }
     $mac = $Matches[1].ToUpperInvariant()
-    Write-Host "Checked $selected ($mac)."
+    Write-FlashMessage "Checked $selected ($mac)."
     if ($ProbeOnly) {
-        Write-Host 'Detection passed. Probe mode leaves flash contents untouched.'
+        Write-FlashMessage 'Detection passed. Probe mode leaves flash contents untouched.'
         exit 0
     }
-    Write-Host 'The installer backs up the old flash, then replaces the bootloader, partition table and firmware.'
-    if ($Clean) { Write-Host 'Clean mode erases Wi-Fi settings and the device credential.' }
-    else { Write-Host 'Settings and the credential are kept when this is a recognized TF-X1 installation.' }
+    Write-FlashMessage 'The installer backs up the old flash before replacing the bootloader, partition table and firmware.'
+    if ($Clean) { Write-FlashMessage 'Clean mode erases Wi-Fi settings and the device credential.' }
+    else { Write-FlashMessage 'Settings and the credential are kept when this is a recognized TF-X1 installation.' }
     if ((Read-Host 'Type FLASH (any case) to replace the connected TF-X1 firmware').Trim() -ne 'FLASH') {
-        Write-Host 'Canceled before writing flash.'
+        Write-FlashMessage 'Canceled before writing flash.'
         exit 0
     }
-    $backupDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AlterMater\TF-X1\Backups'
+
+    $backupDir = Join-Path $localData 'AlterMater\TF-X1\Backups'
     New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-    $backup = Join-Path $backupDir ("TFX1-" + $mac.Replace(':','') + "-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + ".bin")
-    Write-Host 'Backing up the entire original flash. Keep the USB cable connected.'
-    Invoke-Flasher ($readArgs + @('--baud','460800','read-flash','0','0x800000',$backup))
-    if ((Get-Item -LiteralPath $backup).Length -ne $flashBytes) { throw 'The flash backup is incomplete. No firmware was written.' }
-    Write-Host "Backup saved on this PC at $backup"
+    $backup = Join-Path $backupDir ("TFX1-" + $mac.Replace(':','') + "-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + "-$PID.bin")
+    $partialBackup = "$backup.part"
+    Write-FlashMessage 'Backing up the entire original flash. Keep the USB cable connected.'
+    $backupBaud = 0
+    foreach ($baud in $baudRates) {
+        Confirm-TFX1Identity $readArgs $mac
+        try {
+            Write-FlashMessage "Backup attempt at $baud baud."
+            Invoke-Flasher ($readArgs + @('--baud',"$baud",'read-flash','0','0x800000',$partialBackup))
+            if ((Get-Item -LiteralPath $partialBackup).Length -ne $flashBytes) { throw 'Backup is incomplete.' }
+        } catch {
+            Write-FlashMessage "Backup at $baud baud failed: $($_.Exception.Message)" Yellow
+            if (Test-Path -LiteralPath $partialBackup) { Remove-Item -LiteralPath $partialBackup -Force }
+            continue
+        }
+        Move-Item -LiteralPath $partialBackup -Destination $backup
+        $backupBaud = $baud
+        break
+    }
+    if (!$backupBaud) { throw 'Could not read a complete 8 MB backup. No firmware was written.' }
+
+    Write-FlashMessage "Backup saved on this PC at $backup"
     $previous = [IO.File]::ReadAllBytes($backup)
     $target = $image
     if (!$Clean -and (Test-TFX1Backup $previous)) {
@@ -139,28 +185,53 @@ try {
         $contents = [IO.File]::ReadAllBytes($image)
         [Array]::Copy($previous, 0x9000, $contents, 0x9000, 0x5000)
         [IO.File]::WriteAllBytes($target, $contents)
-        Write-Host 'Recognized TF-X1 settings and device credential will be kept.'
+        Write-FlashMessage 'Recognized TF-X1 settings and device credential will be kept.'
     } else {
-        Write-Host 'The new image starts with empty settings. A device without a factory credential needs factory enrollment for cloud features.'
+        Write-FlashMessage 'The new image starts with empty settings. Arrange factory enrollment for a new or unregistered display.'
     }
-    $connected = Invoke-Flasher ($readArgs + @('--no-stub','read-mac')) -Capture
-    if ($connected -notmatch "(?im)^MAC:\s*$([Regex]::Escape($mac))\s*$") {
-        throw 'The connected board changed after the backup. Reconnect the same display.'
+
+    $writeComplete = $false
+    foreach ($baud in ($baudRates | Where-Object { $_ -le $backupBaud })) {
+        Confirm-TFX1Identity $readArgs $mac
+        Write-FlashMessage "Writing $($manifest.version) at $baud baud. Keep the USB cable connected."
+        $writeStarted = $true
+        $releaseRom = $false
+        try {
+            Invoke-Flasher ($readArgs + @('--baud',"$baud",'write-flash','--flash-mode','keep','--flash-size','keep','--flash-freq','keep','0x0',$target))
+            $writeComplete = $true
+            break
+        } catch {
+            Write-FlashMessage "Write at $baud baud failed: $($_.Exception.Message)" Yellow
+        }
     }
-    Write-Host "Writing $($manifest.version). Keep the USB cable connected until verification finishes."
-    $releaseRom = $false
-    Invoke-Flasher ($resetArgs + @('--baud','460800','write-flash','--flash-mode','keep','--flash-size','keep','--flash-freq','keep','0x0',$target))
-    Write-Host 'Flash write and esptool checksum verification succeeded.'
-    Write-Host 'Wait for the TF-X1 screen. If you manually held BOOT, release it and reconnect USB to start normally.'
+    if (!$writeComplete) { throw 'The write did not complete. Keep the flash backup for recovery.' }
+    $releaseRom = $true
+    Write-FlashMessage 'Flash write and esptool checksum verification succeeded.'
+    Write-FlashMessage 'On the display, hold the bottom touch area to open Wi-Fi setup and see the pairing code below the hotspot password.'
+    Write-FlashMessage 'If the screen says Not registered, the seller needs to enroll this unit over USB. Flashing alone does not enroll it.'
     exit 0
 } catch {
-    Write-Host $_.Exception.Message -ForegroundColor Red
-    Write-Host 'Close serial apps, use a data cable, re-enter ROM download mode if needed, then rerun this installer.'
+    Write-FlashMessage $_.Exception.Message Red
+    if (!$writeStarted) {
+        Write-FlashMessage 'No firmware was written.'
+    } elseif (!$releaseRom) {
+        Write-FlashMessage "The original backup is at $backup. Re-enter ROM download mode before recovery if needed."
+    }
+    Write-FlashMessage 'Close serial apps, use a USB data cable, and check this run log for details.'
     exit 1
 } finally {
-    if ($releaseRom) {
-        try { Invoke-Flasher ($resetArgs + @('--no-stub','read-mac')) -Capture | Out-Null }
-        catch { Write-Host 'Reconnect USB to leave ROM download mode.' }
+    try {
+        if ($releaseRom) {
+            try {
+                if ($mac) { Confirm-TFX1Identity $resetArgs $mac }
+                else { Invoke-Flasher ($resetArgs + @('--no-stub','read-mac')) -Capture | Out-Null }
+            }
+            catch { Write-FlashMessage 'Reconnect USB to leave ROM download mode.' Yellow }
+        }
+        if ($partialBackup -and (Test-Path -LiteralPath $partialBackup)) { Remove-Item -LiteralPath $partialBackup -Force }
+        if ($privateImage -and (Test-Path -LiteralPath $privateImage)) { Remove-Item -LiteralPath $privateImage -Force }
+    } finally {
+        Write-FlashMessage "Log saved to $logPath"
+        $logStream.Dispose()
     }
-    if ($privateImage -and (Test-Path -LiteralPath $privateImage)) { Remove-Item -LiteralPath $privateImage -Force }
 }

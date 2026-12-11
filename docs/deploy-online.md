@@ -166,6 +166,6 @@ ALTERMATER_PG_PASS='***' ALTERMATER_PG_DB=altermater \
 
 1. 用工位独占串口核对物理 MAC 和分区表。返修已配网设备时先备份应用、NVS 和 OTA 启动记录，并记录当前活动槽。升级应用时保留 NVS。
 2. 在工位安装支持登记的固件（0.4.3 起）。运行 `python deploy/provision_device.py enroll --port COM6 --mac <MAC> --key-file <私有目录/单机文件.json>`。每台使用独立文件。私有目录限制为工位操作员可读。中断后使用原文件重试。
-3. 在服务器相应发布源码目录运行 `python3 deploy/provision_device.py register --state-dir <服务实际状态目录> --mac <MAC> --fingerprint <上一步的摘要>`。确认新机经 Wi-Fi 上线。0.4.12 起，未配对的小屏会显示 4 位大写字母配对码，联网时每 10 分钟刷新。商家后台也可查看当前码。
+3. 在服务器相应发布源码目录运行 `python3 deploy/provision_device.py register --state-dir <服务实际状态目录> --mac <MAC> --fingerprint <上一步的摘要>`。确认新机经 Wi-Fi 上线。0.4.13 起，完成出厂登记的小屏在屏幕的热点密码下方显示 6 位配对码，离线也能查看。首次绑定需要联网，已绑定设备的归属保持不变。
 4. 发布包通过 `prepare_ota.py` 校验后，先把以 SHA-256 命名的应用文件发布到公网固件目录，随后原子切换 manifest.json。保留旧包供进行中的下载完成。为指定设备发起更新，检查新版本心跳、启动事件和设备设置。
 5. 备份包含状态目录中的 `device-keys`。仅有旧版固件且已核对实物的存量设备可用 `allow-legacy` 单独登记。刷入出厂基线并写入摘要后，该 MAC 即需要凭证。新出厂设备直接执行第 2、3 步。
