@@ -10,34 +10,139 @@ $ErrorActionPreference = 'Stop'
 $flashBytes = 8MB
 $flasher = Join-Path $PSScriptRoot 'esptool.exe'
 $image = Join-Path $PSScriptRoot 'TFX1-Factory.bin'
-$localData = [Environment]::GetFolderPath('LocalApplicationData')
-$logDir = Join-Path $localData 'AlterMater\TF-X1\Logs'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-$logPath = Join-Path $logDir ("TFX1-flash-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID.log")
-$logStream = [IO.StreamWriter]::new($logPath, $false, [Text.UTF8Encoding]::new($false))
-$logStream.AutoFlush = $true
+if ([IO.Path]::GetPathRoot($PSScriptRoot) -eq 'C:\') {
+    Write-Host 'Extract this package to a writable folder on D: or another non-C: drive, then run it again.' -ForegroundColor Yellow
+    exit 1
+}
+$logPath = Join-Path $PSScriptRoot ("TFX1-flash-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID.log")
+$runtimeDir = Join-Path $PSScriptRoot ('.tfx1-runtime-' + [Guid]::NewGuid().ToString('N'))
+$stallSeconds = 30
+$progressPattern = '^\s*(?:Reading from|Writing at)\s+0x[0-9a-f]+\s+\[[^\]]*\]\s*([0-9]+)(?:\.[0-9]+)?%\s+([0-9]+)/[0-9]+\s+bytes\b'
+try {
+    $logStream = [IO.StreamWriter]::new($logPath, $false, [Text.UTF8Encoding]::new($false))
+    $logStream.AutoFlush = $true
+} catch {
+    Write-Host "Cannot save the log in the package folder. Extract to a writable folder and try again." -ForegroundColor Red
+    exit 1
+}
+
+function Write-FlashLog {
+    param([string]$Message)
+    $logStream.WriteLine(('[{0:yyyy-MM-dd HH:mm:ss.fff zzz}] {1}' -f [DateTimeOffset]::Now, $Message))
+}
 
 function Write-FlashMessage {
     param([string]$Message, [ConsoleColor]$Color = [ConsoleColor]::Gray)
-    $logStream.WriteLine(('[{0:yyyy-MM-dd HH:mm:ss.fff zzz}] {1}' -f [DateTimeOffset]::Now, $Message))
+    Write-FlashLog $Message
     Write-Host $Message -ForegroundColor $Color
 }
 
-function Invoke-Flasher {
-    param([string[]]$Arguments, [switch]$Capture)
-    $ErrorActionPreference = 'Continue'
-    $lines = [Collections.Generic.List[string]]::new()
-    Write-FlashMessage ("esptool " + ($Arguments -join ' '))
-    & $flasher @Arguments 2>&1 | ForEach-Object {
-        $line = $_.ToString()
-        Write-FlashMessage $line
-        if ($Capture) { $lines.Add($line) }
+function Show-FlashDiagnostics {
+    param([string]$Reason)
+    Write-FlashMessage $Reason Yellow
+    $recent = @(Get-Content -LiteralPath $logPath -Tail 35)
+    $lastTransfer = $null
+    foreach ($line in $recent) {
+        if ($line -match '\]\s+(Reading from|Writing at)\s+0x') { $lastTransfer = $line }
+        elseif ($line -notmatch '\]\s*$') { Write-Host $line }
     }
-    $code = $LASTEXITCODE
-    Write-FlashMessage "esptool exit code: $code"
-    if ($code -ne 0) { throw "esptool stopped with exit code $code." }
-    if ($Capture) { return $lines -join [Environment]::NewLine }
+    if ($lastTransfer) { Write-Host $lastTransfer }
+    Write-Host "Full log: $logPath"
 }
+
+function Invoke-Flasher {
+    param([string[]]$Arguments, [switch]$Capture, [string]$Activity)
+
+    $lines = [Collections.Generic.List[string]]::new()
+    Write-FlashLog ("esptool " + ($Arguments -join ' '))
+    [void][IO.Directory]::CreateDirectory($runtimeDir)
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $flasher
+    $start.WorkingDirectory = $PSScriptRoot
+    $start.Arguments = ($Arguments | ForEach-Object {
+        if ($_ -match '"') { throw 'A flasher argument contains an invalid double quote.' }
+        if (!$_ -or $_ -match '\s') { '"' + ($_ -replace '(\\+)$', '$1$1') + '"' } else { $_ }
+    }) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.EnvironmentVariables['TEMP'] = $runtimeDir
+    $start.EnvironmentVariables['TMP'] = $runtimeDir
+    $start.EnvironmentVariables['NO_COLOR'] = '1'
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $start
+    $launched = $false
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $lastAdvance = 0.0
+    $lastBytes = -1L
+    $lastPercent = -1
+    $shownPercent = -1
+    $diagnosticsShown = $false
+    $progressId = 1
+    if ($Activity) { Write-FlashMessage "$Activity..." }
+    try {
+        $launched = $process.Start()
+        if (!$launched) { throw 'Could not start esptool.' }
+        $readers = @($process.StandardOutput, $process.StandardError)
+        $reads = @($readers[0].ReadLineAsync(), $readers[1].ReadLineAsync())
+        while ($reads[0] -or $reads[1] -or !$process.HasExited) {
+            $pending = @($reads | Where-Object { $null -ne $_ })
+            if ($pending.Count) { [void][Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$pending, 200) }
+            else { [void]$process.WaitForExit(200) }
+            for ($i = 0; $i -lt $readers.Count; $i++) {
+                if (!$reads[$i] -or !$reads[$i].IsCompleted) { continue }
+                $line = $reads[$i].Result
+                $reads[$i] = if ($null -ne $line) { $readers[$i].ReadLineAsync() }
+                if ($null -eq $line) { continue }
+                $line = [Regex]::Replace($line, ('{0}\[[0-?]*[ -/]*[@-~]' -f [char]27), '')
+                if ($line.Length) { Write-FlashLog $line }
+                if ($Capture) { $lines.Add($line) }
+                if ($Activity -and $line -match $progressPattern) {
+                    $percent = [int]$Matches[1]
+                    $bytes = [long]$Matches[2]
+                    if ($bytes -gt $lastBytes) {
+                        $lastBytes = $bytes
+                        $lastAdvance = $clock.Elapsed.TotalSeconds
+                    }
+                    if ($percent -gt $lastPercent -and $percent -le 100) { $lastPercent = $percent }
+                }
+            }
+            if ($Activity -and $lastPercent -gt $shownPercent) {
+                if ([Console]::IsOutputRedirected) {
+                    $milestone = [int]([Math]::Floor($lastPercent / 10) * 10)
+                    if ($milestone -gt $shownPercent) {
+                        Write-Host "$Activity $milestone%"
+                        $shownPercent = $milestone
+                    }
+                } else {
+                    Write-Progress -Id $progressId -Activity $Activity -Status "$lastPercent%" -PercentComplete $lastPercent
+                    $shownPercent = $lastPercent
+                }
+            }
+            if (!$process.HasExited -and !$diagnosticsShown -and $clock.Elapsed.TotalSeconds - $lastAdvance -ge $stallSeconds) {
+                if ($Activity) { Write-Progress -Id $progressId -Activity $Activity -Completed }
+                $stage = if ($Activity) { $Activity } else { 'USB command' }
+                Show-FlashDiagnostics "$stage has not reported progress for $stallSeconds seconds. Keep the cable connected while it responds."
+                $diagnosticsShown = $true
+                $shownPercent = -1
+            }
+        }
+        $code = $process.ExitCode
+        Write-FlashLog "esptool exit code: $code"
+        if ($code -ne 0) { throw "esptool stopped with exit code $code." }
+        if ($Activity) { Write-FlashMessage "$Activity complete." }
+        if ($Capture) { return $lines -join [Environment]::NewLine }
+    } finally {
+        if ($Activity) { Write-Progress -Id $progressId -Activity $Activity -Completed }
+        if ($launched -and !$process.HasExited) {
+            $process.Kill()
+            [void]$process.WaitForExit(2000)
+        }
+        $process.Dispose()
+    }
+}
+
 
 function Select-TFX1Port {
     param([string]$Requested, [string[]]$NativePorts)
@@ -74,12 +179,12 @@ function Get-TFX1ApplicationResetModes {
 
 function Reset-TFX1ToApplication {
     param([string[]]$DeviceArgs, [string]$Reset, [string]$Mode)
-    Write-FlashMessage "Restarting the display with $Mode."
+    Write-FlashLog "Restarting the display with $Mode."
     try {
         Invoke-Flasher ($DeviceArgs + @('--before',$Reset,'--after',$Mode,'--no-stub','read-mac')) -Capture | Out-Null
         return $true
     } catch {
-        Write-FlashMessage "Reset with ${Mode} failed: $($_.Exception.Message)" Yellow
+        Write-FlashLog "Reset with ${Mode} failed: $($_.Exception.Message)"
         return $false
     }
 }
@@ -163,9 +268,9 @@ function Confirm-TFX1Boot {
         return $false
     }
     Write-FlashMessage 'Boot verified: the display is running the expected firmware.'
-    if ($Boot.Network) { Write-FlashMessage $Boot.Network }
+    if ($Boot.Network) { Write-FlashLog $Boot.Network }
     switch ($Boot.Pairing) {
-        'ready' { Write-FlashMessage 'Pairing code is ready. Hold the bottom touch area to see it below the hotspot password.' }
+        'ready' { Write-FlashMessage 'Pairing code is ready. Hold the bottom touch area for Wi-Fi setup and look for Pairing code.' }
         'needs-enrollment' { Write-FlashMessage 'Pairing still needs one-time USB factory enrollment for this board.' Yellow }
         'unavailable' { Write-FlashMessage 'The board has a credential, but its pairing code is unavailable. Share this log with support.' Yellow }
         default { Write-FlashMessage 'This firmware did not report its pairing status.' }
@@ -250,8 +355,9 @@ $writeStarted = $false
 $usbSerialJtag = $false
 $backup = $null
 $baudRates = @(460800, 230400, 115200)
+$showFailureLog = $false
 try {
-    Write-FlashMessage "Log: $logPath"
+    Write-FlashLog "Log: $logPath"
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') | ConvertFrom-Json
     Write-FlashMessage "TF-X1 USB Firmware Installer - $($manifest.version)"
     Write-FlashMessage 'Connect one TF-X1 with a USB data cable. Close any serial monitor.'
@@ -261,6 +367,7 @@ try {
     if ($VerifyOnly) {
         Write-FlashMessage 'Checking the running firmware over USB. This check does not write flash.'
         if (Confirm-TFX1Boot (Read-TFX1Boot $selected) $manifest.version) { exit 0 }
+        $showFailureLog = $true
         exit 2
     }
     if ((Get-Item -LiteralPath $image).Length -ne $flashBytes -or
@@ -271,6 +378,7 @@ try {
         throw 'The esptool executable does not match this package.'
     }
 
+    Write-FlashMessage "Checking chip and flash on $selected..."
     $usbSerialJtag = $nativePorts -contains $selected
     $reset = if (!$Port -or $usbSerialJtag) { 'usb-reset' } else { 'default-reset' }
     $deviceArgs = @('--chip','esp32s3','--port',$selected,'--connect-attempts','3')
@@ -310,22 +418,23 @@ try {
         exit 0
     }
 
-    $backupDir = Join-Path $localData 'AlterMater\TF-X1\Backups'
+    $backupDir = Join-Path $PSScriptRoot 'Backups'
     New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
     $backup = Join-Path $backupDir ("TFX1-" + $mac.Replace(':','') + "-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + "-$PID.bin")
     $partialBackup = "$backup.part"
-    Write-FlashMessage 'Backing up the entire original flash. Keep the USB cable connected.'
+    Write-FlashMessage 'Backing up the original flash. Keep USB connected.'
     $backupBaud = 0
     foreach ($baud in $baudRates) {
         $selected = Confirm-TFX1Identity $readArgs $mac $usbSerialJtag
         $deviceArgs[3] = $selected
         $readArgs[3] = $selected
         try {
-            Write-FlashMessage "Backup attempt at $baud baud."
-            Invoke-Flasher ($readArgs + @('--baud',"$baud",'read-flash','0','0x800000',$partialBackup))
+            Write-FlashLog "Backup attempt at $baud baud."
+            Invoke-Flasher ($readArgs + @('--baud',"$baud",'read-flash','0','0x800000',$partialBackup)) -Activity 'Backing up'
             if ((Get-Item -LiteralPath $partialBackup).Length -ne $flashBytes) { throw 'Backup is incomplete.' }
         } catch {
-            Write-FlashMessage "Backup at $baud baud failed: $($_.Exception.Message)" Yellow
+            Write-FlashLog "Backup at $baud baud failed: $($_.Exception.Message)"
+            if ($baud -ne $baudRates[-1]) { Write-FlashMessage 'Backup interrupted. Retrying at a lower speed.' Yellow }
             if (Test-Path -LiteralPath $partialBackup) { Remove-Item -LiteralPath $partialBackup -Force }
             continue
         }
@@ -335,7 +444,7 @@ try {
     }
     if (!$backupBaud) { throw 'Could not read a complete 8 MB backup. No firmware was written.' }
 
-    Write-FlashMessage "Backup saved on this PC at $backup"
+    Write-FlashLog "Backup saved at $backup"
     $previous = [IO.File]::ReadAllBytes($backup)
     $target = $image
     if (!$Clean -and (Test-TFX1Backup $previous)) {
@@ -354,19 +463,20 @@ try {
         $selected = Confirm-TFX1Identity $readArgs $mac $usbSerialJtag
         $deviceArgs[3] = $selected
         $readArgs[3] = $selected
-        Write-FlashMessage "Writing $($manifest.version) at $baud baud. Keep the USB cable connected."
+        Write-FlashLog "Writing $($manifest.version) at $baud baud."
         $writeStarted = $true
         $releaseRom = $false
         try {
-            Invoke-Flasher ($readArgs + @('--baud',"$baud",'write-flash','--flash-mode','keep','--flash-size','keep','--flash-freq','keep','0x0',$target))
+            Invoke-Flasher ($readArgs + @('--baud',"$baud",'write-flash','--flash-mode','keep','--flash-size','keep','--flash-freq','keep','0x0',$target)) -Activity 'Writing firmware'
             $writeComplete = $true
             break
         } catch {
-            Write-FlashMessage "Write at $baud baud failed: $($_.Exception.Message)" Yellow
+            Write-FlashLog "Write at $baud baud failed: $($_.Exception.Message)"
+            if ($baud -ne $baudRates[-1]) { Write-FlashMessage 'Write interrupted. Retrying at a lower speed.' Yellow }
         }
     }
     if (!$writeComplete) { throw 'The write did not complete. Keep the flash backup for recovery.' }
-    Write-FlashMessage 'Flash write and esptool checksum verification succeeded.'
+    Write-FlashMessage 'Flash write and checksum verification passed.'
     $resetModes = @(Get-TFX1ApplicationResetModes $reset $usbSerialJtag)
     $boot = $null
     for ($i = 0; $i -lt $resetModes.Count; $i++) {
@@ -382,16 +492,18 @@ try {
         }
     }
     if (Confirm-TFX1Boot $boot $manifest.version) { exit 0 }
-    Write-FlashMessage 'The write passed checksum verification. Keep the existing backup and use the verification tool before flashing again.' Yellow
+    Write-FlashMessage 'The write passed checksum verification. Use Verify-TF-X1.bat before flashing again.' Yellow
+    $showFailureLog = $true
     exit 2
 } catch {
+    $showFailureLog = $true
     Write-FlashMessage $_.Exception.Message Red
     if (!$writeStarted) {
         Write-FlashMessage 'No firmware was written.'
     } elseif (!$releaseRom) {
         Write-FlashMessage "The original backup is at $backup. Re-enter ROM download mode before recovery if needed."
     }
-    Write-FlashMessage 'Close serial apps, use a USB data cable, and check this run log for details.'
+    Write-FlashMessage 'Close serial apps and check the USB data cable before retrying.'
     exit 1
 } finally {
     try {
@@ -403,7 +515,11 @@ try {
         if ($partialBackup -and (Test-Path -LiteralPath $partialBackup)) { Remove-Item -LiteralPath $partialBackup -Force }
         if ($privateImage -and (Test-Path -LiteralPath $privateImage)) { Remove-Item -LiteralPath $privateImage -Force }
     } finally {
-        Write-FlashMessage "Log saved to $logPath"
+        if ($showFailureLog) { Show-FlashDiagnostics 'Update or verification did not complete. Recent diagnostics:' }
+        Write-FlashLog "Log saved to $logPath"
         $logStream.Dispose()
+        if ([IO.Directory]::Exists($runtimeDir)) {
+            try { [IO.Directory]::Delete($runtimeDir) } catch [System.IO.IOException] { }
+        }
     }
 }
