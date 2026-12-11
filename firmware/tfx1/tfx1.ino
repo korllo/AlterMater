@@ -128,6 +128,19 @@ void handleCommand(String cmd) {
   if (cmd == "NET:STATUS") { printNetworkStatus(); return; }
   if (cmd == "PING") { Serial.println("PONG:TFX1"); return; }
   if (cmd == "OTA:STATUS") { ota_health::printStatus(); return; }
+  if (cmd == "USB:STATUS") {
+    uint8_t mac[6];
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+      Serial.println("USB:ERROR=MAC");
+      return;
+    }
+    AppGuard guard;
+    const char *pairing = !deviceKey[0] ? "needs-enrollment" :
+                          !setupPairingCode.length() ? "unavailable" : "ready";
+    Serial.printf("USB:VERSION=%s MAC=%02X:%02X:%02X:%02X:%02X:%02X PAIRING=%s\n",
+                  FW_VERSION, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], pairing);
+    return;
+  }
   if (cmd == "DISPLAY:STATUS") {
     AppGuard guard;
     Serial.printf("DISPLAY:VERSION=%s NAME=%s HOOK=%d STATE=%s\n", FW_VERSION,

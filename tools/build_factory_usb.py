@@ -93,7 +93,7 @@ def package(args):
     manifest.update(esptool="5.2.0", esptool_sha256=digest(exe))
     scripts = ROOT / "firmware" / "factory-usb"
     with zipfile.ZipFile(args.output, "x", zipfile.ZIP_DEFLATED) as out:
-        for name in ("Flash-TF-X1.bat", "Flash-TF-X1.ps1", "START-HERE.txt"):
+        for name in ("Flash-TF-X1.bat", "Verify-TF-X1.bat", "Flash-TF-X1.ps1", "START-HERE.txt"):
             text = (scripts / name).read_text(encoding="utf-8")
             encoding = "utf-8-sig" if name.endswith(".txt") else "utf-8"
             out.writestr(name, text.replace("\n", "\r\n").encode(encoding))

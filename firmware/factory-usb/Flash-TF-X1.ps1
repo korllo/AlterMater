@@ -2,6 +2,7 @@ param(
     [ValidatePattern('^COM[1-9][0-9]*$')]
     [string]$Port,
     [switch]$ProbeOnly,
+    [switch]$VerifyOnly,
     [switch]$Clean
 )
 
@@ -54,6 +55,107 @@ function Select-TFX1Port {
     return $choice
 }
 
+function Get-TFX1NativePorts {
+    if (!(Get-Command Get-CimInstance -ErrorAction SilentlyContinue)) { return }
+    Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Ports'" -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            if ($_.PNPDeviceID -match '^USB\\VID_303A&PID_1001' -and $_.Name -match '\((COM[1-9][0-9]*)\)$') {
+                $Matches[1]
+            }
+        } | Sort-Object -Unique
+}
+
+function Get-TFX1ApplicationResetModes {
+    param([string]$Reset, [bool]$UsbSerialJtag)
+    if (!$UsbSerialJtag) { return 'hard-reset' }
+    if ($Reset -eq 'no-reset') { return @('watchdog-reset', 'hard-reset') }
+    return @('hard-reset', 'watchdog-reset')
+}
+
+function Reset-TFX1ToApplication {
+    param([string[]]$DeviceArgs, [string]$Reset, [string]$Mode)
+    Write-FlashMessage "Restarting the display with $Mode."
+    try {
+        Invoke-Flasher ($DeviceArgs + @('--before',$Reset,'--after',$Mode,'--no-stub','read-mac')) -Capture | Out-Null
+        return $true
+    } catch {
+        Write-FlashMessage "Reset with ${Mode} failed: $($_.Exception.Message)" Yellow
+        return $false
+    }
+}
+
+function Read-TFX1Boot {
+    param([string]$OriginalPort, [string]$ExpectedMac, [switch]$AllowPortChange, [int]$WaitSeconds = 25)
+    $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $available = @([System.IO.Ports.SerialPort]::GetPortNames())
+        $candidates = @($OriginalPort)
+        if ($AllowPortChange -and $ExpectedMac) {
+            $candidates += @(Get-TFX1NativePorts | Where-Object { $_ -ne $OriginalPort })
+        }
+        foreach ($candidate in $candidates) {
+            if ([DateTime]::UtcNow -ge $deadline) { break }
+            if ($available -notcontains $candidate) { continue }
+            $serial = [System.IO.Ports.SerialPort]::new($candidate,115200)
+            $serial.DtrEnable = $true
+            $serial.RtsEnable = $false
+            $serial.ReadTimeout = 250
+            $serial.WriteTimeout = 500
+            try {
+                $serial.Open()
+                $serial.DiscardInBuffer()
+                $newline = [char]10
+                $serial.Write("USB:STATUS" + $newline + "DISPLAY:STATUS" + $newline + "PROVISION:ID" + $newline)
+                $version = $null
+                $mac = $null
+                $probeEnd = [DateTime]::UtcNow.AddMilliseconds(900)
+                while ([DateTime]::UtcNow -lt $probeEnd) {
+                    try { $line = $serial.ReadLine().Trim() } catch [TimeoutException] { continue }
+                    if ($line -match '^USB:VERSION=(tfx1-\d+\.\d+\.\d+) MAC=((?:[0-9A-F]{2}:){5}[0-9A-F]{2}) PAIRING=(ready|needs-enrollment|unavailable)$') {
+                        if (!$ExpectedMac -or $Matches[2] -eq $ExpectedMac) {
+                            return [pscustomobject]@{ Version=$Matches[1]; Mac=$Matches[2]; Pairing=$Matches[3]; Port=$candidate }
+                        }
+                        break
+                    }
+                    if ($line -match '^DISPLAY:VERSION=(tfx1-\d+\.\d+\.\d+)\b') { $version = $Matches[1] }
+                    if ($line -match '^PROVISION:ID=((?:[0-9A-F]{2}:){5}[0-9A-F]{2})$') { $mac = $Matches[1] }
+                }
+                if ($version -and $mac -and (!$ExpectedMac -or $mac -eq $ExpectedMac)) {
+                    return [pscustomobject]@{ Version=$version; Mac=$mac; Pairing='unknown'; Port=$candidate }
+                }
+            } catch [System.IO.IOException] {
+            } catch [System.UnauthorizedAccessException] {
+            } catch [System.InvalidOperationException] {
+            } catch [System.TimeoutException] {
+            } finally {
+                $serial.Dispose()
+            }
+        }
+        Start-Sleep -Milliseconds 350
+    }
+}
+
+function Confirm-TFX1Boot {
+    param($Boot, [string]$ExpectedVersion)
+    if (!$Boot) {
+        Write-FlashMessage 'Boot is unconfirmed: no application reply. Release BOOT, reconnect USB, and run Verify-TF-X1.bat.' Yellow
+        return $false
+    }
+    Write-FlashMessage "Running firmware $($Boot.Version) on $($Boot.Port), MAC $($Boot.Mac)."
+    if ($Boot.Version -ne $ExpectedVersion) {
+        Write-FlashMessage "Version mismatch: the package contains $ExpectedVersion." Yellow
+        return $false
+    }
+    Write-FlashMessage 'Boot verified: the display is running the expected firmware.'
+    switch ($Boot.Pairing) {
+        'ready' { Write-FlashMessage 'Pairing code is ready. Hold the bottom touch area to see it below the hotspot password.' }
+        'needs-enrollment' { Write-FlashMessage 'Pairing still needs one-time USB factory enrollment for this board.' Yellow }
+        'unavailable' { Write-FlashMessage 'The board has a credential, but its pairing code is unavailable. Share this log with support.' Yellow }
+        default { Write-FlashMessage 'This firmware did not report its pairing status.' }
+    }
+    return $true
+}
+
 function Get-Sha256 {
     param([string]$Path)
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -90,13 +192,22 @@ $privateImage = $null
 $partialBackup = $null
 $releaseRom = $false
 $writeStarted = $false
+$usbSerialJtag = $false
 $backup = $null
 $baudRates = @(460800, 230400, 115200)
 try {
     Write-FlashMessage "Log: $logPath"
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') | ConvertFrom-Json
-    Write-FlashMessage "TF-X1 USB Firmware Installer r2 - $($manifest.version)"
+    Write-FlashMessage "TF-X1 USB Firmware Installer - $($manifest.version)"
     Write-FlashMessage 'Connect one TF-X1 with a USB data cable. Close any serial monitor.'
+    if ($VerifyOnly -and ($ProbeOnly -or $Clean)) { throw 'Use VerifyOnly by itself to inspect a running display.' }
+    $nativePorts = @(Get-TFX1NativePorts)
+    $selected = Select-TFX1Port $Port $nativePorts
+    if ($VerifyOnly) {
+        Write-FlashMessage 'Checking the running firmware over USB. This check does not write flash.'
+        if (Confirm-TFX1Boot (Read-TFX1Boot $selected) $manifest.version) { exit 0 }
+        exit 2
+    }
     if ((Get-Item -LiteralPath $image).Length -ne $flashBytes -or
         (Get-Sha256 $image) -ne $manifest.image_sha256) {
         throw 'The factory image is incomplete or was modified. Extract a fresh copy of the package.'
@@ -105,17 +216,8 @@ try {
         throw 'The esptool executable does not match this package.'
     }
 
-    $nativePorts = @()
-    if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
-        $nativePorts = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Ports'" -ErrorAction SilentlyContinue |
-            ForEach-Object {
-                if ($_.PNPDeviceID -match '^USB\\VID_303A&PID_1001' -and $_.Name -match '\((COM[1-9][0-9]*)\)$') {
-                    $Matches[1]
-                }
-            })
-    }
-    $selected = Select-TFX1Port $Port $nativePorts
-    $reset = if (!$Port -or $nativePorts -contains $selected) { 'usb-reset' } else { 'default-reset' }
+    $usbSerialJtag = $nativePorts -contains $selected
+    $reset = if (!$Port -or $usbSerialJtag) { 'usb-reset' } else { 'default-reset' }
     $deviceArgs = @('--chip','esp32s3','--port',$selected,'--connect-attempts','3')
     try {
         $security = Invoke-Flasher ($deviceArgs + @('--before',$reset,'--after','no-reset','--no-stub','get-security-info')) -Capture
@@ -125,7 +227,6 @@ try {
         $security = Invoke-Flasher ($deviceArgs + @('--before',$reset,'--after','no-reset','--no-stub','get-security-info')) -Capture
     }
     $readArgs = $deviceArgs + @('--before',$reset,'--after','no-reset')
-    $resetArgs = $deviceArgs + @('--before',$reset,'--after','hard-reset')
     $releaseRom = $true
     if ($security -notmatch '(?m)^Secure Boot:\s+Disabled\s*$' -or
         $security -notmatch '(?m)^Flash Encryption:\s+Disabled\s*$' -or
@@ -134,6 +235,7 @@ try {
         throw 'The chip has security settings incompatible with this USB image.'
     }
     $identity = Invoke-Flasher ($readArgs + @('--no-stub','flash-id')) -Capture
+    $usbSerialJtag = $usbSerialJtag -or $identity -match '(?m)^USB mode:\s+USB-Serial/JTAG\b'
     if ($identity -notmatch '(?m)Detected flash size:\s*8\s*MB\b' -or
         $identity -notmatch 'Embedded PSRAM 8MB' -or
         $identity -notmatch '(?m)^MAC:\s*((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s*$') {
@@ -205,11 +307,24 @@ try {
         }
     }
     if (!$writeComplete) { throw 'The write did not complete. Keep the flash backup for recovery.' }
-    $releaseRom = $true
     Write-FlashMessage 'Flash write and esptool checksum verification succeeded.'
-    Write-FlashMessage 'On the display, hold the bottom touch area to open Wi-Fi setup and see the pairing code below the hotspot password.'
-    Write-FlashMessage 'If the screen says Not registered, the seller needs to enroll this unit over USB. Flashing alone does not enroll it.'
-    exit 0
+    $resetModes = @(Get-TFX1ApplicationResetModes $reset $usbSerialJtag)
+    $boot = $null
+    for ($i = 0; $i -lt $resetModes.Count; $i++) {
+        $mode = $resetModes[$i]
+        $canRetry = $i + 1 -lt $resetModes.Count
+        if (!(Reset-TFX1ToApplication $deviceArgs $reset $mode) -and $canRetry) { continue }
+        Write-FlashMessage 'Waiting for the same display to report its running firmware over USB.'
+        $waitSeconds = if ($canRetry) { 12 } else { 25 }
+        $boot = Read-TFX1Boot $selected $mac -AllowPortChange:$usbSerialJtag -WaitSeconds $waitSeconds
+        if ($boot) { break }
+        if ($canRetry) {
+            Write-FlashMessage "No application reply after $mode. Trying another reset without rewriting flash." Yellow
+        }
+    }
+    if (Confirm-TFX1Boot $boot $manifest.version) { exit 0 }
+    Write-FlashMessage 'The write passed checksum verification. Keep the existing backup and use the verification tool before flashing again.' Yellow
+    exit 2
 } catch {
     Write-FlashMessage $_.Exception.Message Red
     if (!$writeStarted) {
@@ -222,11 +337,9 @@ try {
 } finally {
     try {
         if ($releaseRom) {
-            try {
-                if ($mac) { Confirm-TFX1Identity $resetArgs $mac }
-                else { Invoke-Flasher ($resetArgs + @('--no-stub','read-mac')) -Capture | Out-Null }
+            foreach ($mode in (Get-TFX1ApplicationResetModes $reset $usbSerialJtag)) {
+                if (Reset-TFX1ToApplication $deviceArgs $reset $mode) { break }
             }
-            catch { Write-FlashMessage 'Reconnect USB to leave ROM download mode.' Yellow }
         }
         if ($partialBackup -and (Test-Path -LiteralPath $partialBackup)) { Remove-Item -LiteralPath $partialBackup -Force }
         if ($privateImage -and (Test-Path -LiteralPath $privateImage)) { Remove-Item -LiteralPath $privateImage -Force }

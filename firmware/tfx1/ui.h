@@ -290,6 +290,8 @@ inline void drawWifiBoot() {
   tft.drawFastHLine(101,181,38,C_EDGE);
   if (setupPairingCode.length()) {
     tft.drawString("Pairing code: " + setupPairingCode,120,201,2);
+  } else if (!deviceKey[0]) {
+    tft.drawString("USB enrollment required",120,201,2);
   }
   tft.drawString("Hold touch 3s for Wi-Fi setup",120,224,2);
 }
@@ -323,7 +325,7 @@ inline void drawWifiSetup() {
   tft.setTextDatum(TR_DATUM);
   tft.setTextColor(TFT_WHITE,C_BG);
   if (setupPairingCode.length()) tft.drawString(setupPairingCode,228,187,4);
-  else tft.drawString("Not registered",228,190,2);
+  else tft.drawString(deviceKey[0] ? "Unavailable" : "Needs enrollment",228,190,2);
   tft.setTextDatum(TL_DATUM);
   const char *status = "Hold touch 3s to cancel";
   if (setupPhase == SetupPhase::Testing) status = "Testing home Wi-Fi...";
