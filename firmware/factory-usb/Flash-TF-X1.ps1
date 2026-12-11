@@ -180,11 +180,49 @@ function Test-TFX1Backup {
     return $false
 }
 
+function Find-TFX1NativePortByMac {
+    param([string]$Mac)
+    $hardwareId = "USB\VID_303A&PID_1001\$Mac"
+    Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Ports'" -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            if ($_.PNPDeviceID -match '^USB\\VID_303A&PID_1001' -and $_.Name -match '\((COM[1-9][0-9]*)\)$') {
+                $portName = $Matches[1]
+                $parent = Get-PnpDeviceProperty -InstanceId $_.PNPDeviceID -KeyName 'DEVPKEY_Device_Parent' -ErrorAction SilentlyContinue
+                if ($parent.Data -eq $hardwareId -or $_.PNPDeviceID -eq $hardwareId) { $portName }
+            }
+        } | Select-Object -First 1
+}
+
 function Confirm-TFX1Identity {
-    param([string[]]$Arguments, [string]$Mac)
-    $connected = Invoke-Flasher ($Arguments + @('--no-stub','read-mac')) -Capture
-    if ($connected -notmatch "(?im)^MAC:\s*$([Regex]::Escape($Mac))\s*$") {
-        throw 'The connected board changed. Reconnect the same display.'
+    param([string[]]$Arguments, [string]$Mac, [bool]$UsbSerialJtag)
+    $probeArgs = $Arguments + @('--no-stub','read-mac')
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    $waiting = $false
+    while ($true) {
+        try {
+            $connected = Invoke-Flasher $probeArgs -Capture
+        } catch {
+            if ([DateTime]::UtcNow -ge $deadline) {
+                throw "Could not reconnect to the same display: $($_.Exception.Message)"
+            }
+            if (!$waiting) {
+                Write-FlashMessage 'Waiting for the same USB device to return before continuing.' Yellow
+                $waiting = $true
+            }
+            Start-Sleep -Milliseconds 1250
+            if ($UsbSerialJtag) {
+                $newPort = Find-TFX1NativePortByMac $Mac
+                if ($newPort -and $newPort -ne $probeArgs[3]) {
+                    Write-FlashMessage "The same USB device reappeared on $newPort."
+                    $probeArgs[3] = $newPort
+                }
+            }
+            continue
+        }
+        if ($connected -notmatch "(?im)^MAC:\s*$([Regex]::Escape($Mac))\s*$") {
+            throw 'The connected board changed. Reconnect the same display.'
+        }
+        return $probeArgs[3]
     }
 }
 
@@ -262,7 +300,9 @@ try {
     Write-FlashMessage 'Backing up the entire original flash. Keep the USB cable connected.'
     $backupBaud = 0
     foreach ($baud in $baudRates) {
-        Confirm-TFX1Identity $readArgs $mac
+        $selected = Confirm-TFX1Identity $readArgs $mac $usbSerialJtag
+        $deviceArgs[3] = $selected
+        $readArgs[3] = $selected
         try {
             Write-FlashMessage "Backup attempt at $baud baud."
             Invoke-Flasher ($readArgs + @('--baud',"$baud",'read-flash','0','0x800000',$partialBackup))
@@ -294,7 +334,9 @@ try {
 
     $writeComplete = $false
     foreach ($baud in ($baudRates | Where-Object { $_ -le $backupBaud })) {
-        Confirm-TFX1Identity $readArgs $mac
+        $selected = Confirm-TFX1Identity $readArgs $mac $usbSerialJtag
+        $deviceArgs[3] = $selected
+        $readArgs[3] = $selected
         Write-FlashMessage "Writing $($manifest.version) at $baud baud. Keep the USB cable connected."
         $writeStarted = $true
         $releaseRom = $false
