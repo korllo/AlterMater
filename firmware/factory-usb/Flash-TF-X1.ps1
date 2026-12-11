@@ -93,35 +93,50 @@ function Read-TFX1Boot {
         if ($AllowPortChange -and $ExpectedMac) {
             $candidates += @(Get-TFX1NativePorts | Where-Object { $_ -ne $OriginalPort })
         }
+        $candidates = @($candidates | Where-Object { $available -contains $_ })
         foreach ($candidate in $candidates) {
             if ([DateTime]::UtcNow -ge $deadline) { break }
-            if ($available -notcontains $candidate) { continue }
             $serial = [System.IO.Ports.SerialPort]::new($candidate,115200)
             $serial.DtrEnable = $true
             $serial.RtsEnable = $false
             $serial.ReadTimeout = 250
             $serial.WriteTimeout = 500
+            $boot = $null
             try {
                 $serial.Open()
                 $serial.DiscardInBuffer()
-                $newline = [char]10
-                $serial.Write("USB:STATUS" + $newline + "DISPLAY:STATUS" + $newline + "PROVISION:ID" + $newline)
+                $probe = "USB:STATUS`nNET:STATUS`nDISPLAY:STATUS`nPROVISION:ID`n"
+                $nextProbe = [DateTime]::UtcNow
+                $probeEnd = $deadline
+                if ($candidates.Count -gt 1 -and $nextProbe.AddSeconds(2) -lt $probeEnd) {
+                    $probeEnd = $nextProbe.AddSeconds(2)
+                }
                 $version = $null
                 $mac = $null
-                $probeEnd = [DateTime]::UtcNow.AddMilliseconds(900)
                 while ([DateTime]::UtcNow -lt $probeEnd) {
+                    if (!$boot -and [DateTime]::UtcNow -ge $nextProbe) {
+                        $nextProbe = [DateTime]::UtcNow.AddMilliseconds(1000)
+                        try { $serial.Write($probe) } catch [TimeoutException] { }
+                    }
                     try { $line = $serial.ReadLine().Trim() } catch [TimeoutException] { continue }
                     if ($line -match '^USB:VERSION=(tfx1-\d+\.\d+\.\d+) MAC=((?:[0-9A-F]{2}:){5}[0-9A-F]{2}) PAIRING=(ready|needs-enrollment|unavailable)$') {
-                        if (!$ExpectedMac -or $Matches[2] -eq $ExpectedMac) {
-                            return [pscustomobject]@{ Version=$Matches[1]; Mac=$Matches[2]; Pairing=$Matches[3]; Port=$candidate }
+                        if ($ExpectedMac -and $Matches[2] -ne $ExpectedMac) { break }
+                        if (!$boot) {
+                            $boot = [pscustomobject]@{ Version=$Matches[1]; Mac=$Matches[2]; Pairing=$Matches[3]; Port=$candidate; Network=$null }
+                            $diagnosticEnd = [DateTime]::UtcNow.AddMilliseconds(750)
+                            if ($diagnosticEnd -lt $probeEnd) { $probeEnd = $diagnosticEnd }
                         }
+                    } elseif ($boot -and $line -match '^NET:STATUS wifi=([01]) utc=([01]) .* wifi_drops=(\d+) wifi_reason=(\d+) wifi_retries=(\d+) uptime_ms=(\d+) reset=(\d+)$') {
+                        $boot.Network = "Wi-Fi connected=$($Matches[1]), clock ready=$($Matches[2]), disconnects=$($Matches[3]), last reason=$($Matches[4]), retries=$($Matches[5]), uptime ms=$($Matches[6]), reset reason=$($Matches[7])."
                         break
+                    } elseif ($line -match '^DISPLAY:VERSION=(tfx1-\d+\.\d+\.\d+)\b') {
+                        $version = $Matches[1]
+                    } elseif ($line -match '^PROVISION:ID=((?:[0-9A-F]{2}:){5}[0-9A-F]{2})$') {
+                        $mac = $Matches[1]
                     }
-                    if ($line -match '^DISPLAY:VERSION=(tfx1-\d+\.\d+\.\d+)\b') { $version = $Matches[1] }
-                    if ($line -match '^PROVISION:ID=((?:[0-9A-F]{2}:){5}[0-9A-F]{2})$') { $mac = $Matches[1] }
-                }
-                if ($version -and $mac -and (!$ExpectedMac -or $mac -eq $ExpectedMac)) {
-                    return [pscustomobject]@{ Version=$version; Mac=$mac; Pairing='unknown'; Port=$candidate }
+                    if (!$boot -and $version -and $mac -and (!$ExpectedMac -or $mac -eq $ExpectedMac)) {
+                        return [pscustomobject]@{ Version=$version; Mac=$mac; Pairing='unknown'; Port=$candidate; Network=$null }
+                    }
                 }
             } catch [System.IO.IOException] {
             } catch [System.UnauthorizedAccessException] {
@@ -130,6 +145,7 @@ function Read-TFX1Boot {
             } finally {
                 $serial.Dispose()
             }
+            if ($boot) { return $boot }
         }
         Start-Sleep -Milliseconds 350
     }
@@ -147,6 +163,7 @@ function Confirm-TFX1Boot {
         return $false
     }
     Write-FlashMessage 'Boot verified: the display is running the expected firmware.'
+    if ($Boot.Network) { Write-FlashMessage $Boot.Network }
     switch ($Boot.Pairing) {
         'ready' { Write-FlashMessage 'Pairing code is ready. Hold the bottom touch area to see it below the hotspot password.' }
         'needs-enrollment' { Write-FlashMessage 'Pairing still needs one-time USB factory enrollment for this board.' Yellow }

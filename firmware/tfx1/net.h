@@ -477,6 +477,11 @@ static String setupSsid, setupPass, setupMessage, setupToken;
 static unsigned long setupSince, setupRetryAt;
 static bool suppressAutoSetup = false;
 static std::atomic<uint32_t> stationIpGeneration{0};
+static std::atomic<uint32_t> stationNetworkGeneration{0};
+static std::atomic<uint32_t> stationDisconnects{0};
+static std::atomic<unsigned> stationDisconnectReason{0};
+static std::atomic<uint32_t> stationRecoveryAttempts{0};
+static device_policy::StationRecovery stationRecovery;
 static uint32_t testedGeneration = 0;
 static bool candidateStarted = false;
 
@@ -638,7 +643,6 @@ inline void startPortal(bool retrySavedWiFi = false) {
   g_apPassword = digits;
   if (!WiFi.softAP(g_apSsid.c_str(), g_apPassword.c_str())) {
     WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
     g_portalActive = false;
     return;
   }
@@ -735,8 +739,21 @@ inline void startNetworkClock() {
   configTime(0, 0, NTP_SERVER2, "pool.ntp.org", "time.cloudflare.com");
 }
 
-inline bool connectWiFi() {
-  WiFi.onEvent([](WiFiEvent_t) { ++stationIpGeneration; }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+inline bool connectWiFi(void (*serviceBootUsb)()) {
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+    if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      ++stationIpGeneration;
+      ++stationNetworkGeneration;
+    } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      stationDisconnectReason = info.wifi_sta_disconnected.reason;
+      ++stationDisconnects;
+      ++stationNetworkGeneration;
+    } else if (event == ARDUINO_EVENT_WIFI_STA_LOST_IP) {
+      ++stationNetworkGeneration;
+    }
+  });
+  // The network worker schedules retries and gives DHCP time to finish.
+  WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_STA);
   // Recover an older SDK-only profile before placing all trial Wi-Fi settings in RAM.
   if (!cfg.ssid.length()) {
@@ -751,13 +768,32 @@ inline bool connectWiFi() {
   }
   if (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) return false;
   WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
   if (!cfg.ssid.length()) return false;
   beginSavedNetwork();
   unsigned long started = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - started < WIFI_TIMEOUT_MS) delay(100);
+  while (WiFi.status() != WL_CONNECTED && millis() - started < WIFI_TIMEOUT_MS) {
+    serviceBootUsb();
+    delay(25);
+  }
   if (WiFi.status() != WL_CONNECTED) return false;
   return true; // netTask starts SNTP on the first association.
+}
+
+// Called only by the network worker, including during OTA.
+inline bool maintainStation() {
+  bool hasIp = WiFi.status() == WL_CONNECTED;
+  if (!cfg.ssid.length()) return hasIp;
+  wifi_ap_record_t ap{};
+  bool associated = !hasIp && esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+  auto action = stationRecovery.poll(millis(), hasIp, associated);
+  if (action == device_policy::StationAction::Connect) {
+    ++stationRecoveryAttempts;
+    esp_wifi_connect();
+  } else if (action == device_policy::StationAction::Renew) {
+    ++stationRecoveryAttempts;
+    esp_wifi_disconnect();
+  }
+  return hasIp;
 }
 
 inline void stopSetup() {
@@ -766,7 +802,6 @@ inline void stopSetup() {
   WiFi.scanDelete();
   WiFi.softAPdisconnect(false);
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
   setupPass = setupToken = g_apPassword = "";
   g_portalActive = false;
   AppGuard lk;
@@ -1036,11 +1071,13 @@ inline void printNetworkStatus() {
   AppGuard lk;
   Serial.printf("NET:STATUS wifi=%d utc=%d phase=%s io=%s http=%d req=%u len=%d rx=%u ms=%u json=%s "
                 "ok=%u fail=%u last_err=%s err_http=%d err_rx=%u err_json=%s full_rx=%u "
-                "ota=%s receipt=%d busy=%d\n",
+                "ota=%s receipt=%d busy=%d wifi_drops=%lu wifi_reason=%u wifi_retries=%lu uptime_ms=%lu reset=%d\n",
     int(WiFi.status()==WL_CONNECTED),int(certificateTime()!=0),syncPhase.load(),lastSync.io,
     lastSync.status,lastSync.request,lastSync.expected,lastSync.bytes,lastSync.ms,lastSync.json,
     syncPasses,syncFailures,lastError.io,lastError.status,lastError.bytes,lastError.json,lastFull.bytes,
-    otaDecision,int(g_bootUpgrade.length()!=0),int(g_busyId.length()!=0));
+    otaDecision,int(g_bootUpgrade.length()!=0),int(g_busyId.length()!=0),
+    (unsigned long)stationDisconnects.load(),stationDisconnectReason.load(),
+    (unsigned long)stationRecoveryAttempts.load(),millis(),int(esp_reset_reason()));
 }
 
 inline void acceptCommand(const String &cmd, const String &id, JsonObjectConst metadata) {
@@ -1467,21 +1504,30 @@ inline bool postDeviceEvent(const String &type,const String &page,const char *id
 inline void netTask(void *) {
   ota_health::workerStarted();
   while (ota_health::pending()) delay(20);
-  unsigned long lastAssociation = 0, failedAt = 0, backoff = 0;
-  bool hadLink = false;
+  unsigned long failedAt = 0, backoff = 0;
+  bool syncInterrupted = false, hadLink = false;
+  uint32_t networkGeneration = stationNetworkGeneration.load();
   uint32_t lastStallReport=0;
   device_policy::BootReport boot;
   for (;;) {
-    if (g_portalActive) { delay(100); continue; }
-    if (serviceUpgrade()) continue;
-    bool connected = WiFi.status() == WL_CONNECTED;
-    if (connected && !hadLink) startNetworkClock();
-    hadLink = connected;
-    if (!connected && millis() - lastAssociation >= 10000UL) {
-      lastAssociation = millis();
+    if (g_portalActive) {
       kaClose();
-      WiFi.reconnect();
+      stationRecovery = {};
+      stationRecovery.lastAttempt = millis();
+      hadLink = false;
+      delay(100);
+      continue;
     }
+    bool connected = maintainStation();
+    uint32_t currentGeneration = stationNetworkGeneration.load();
+    bool linkChanged = currentGeneration != networkGeneration || connected != hadLink;
+    networkGeneration = currentGeneration;
+    if (linkChanged) {
+      kaClose();
+      if (connected) startNetworkClock();
+    }
+    hadLink = connected;
+    if (serviceUpgrade()) continue;
     if(connected) finishUpgradeReport();
     if (connected && syncOnce()) {
       if(serviceUpgrade()) continue;
@@ -1491,9 +1537,9 @@ inline void netTask(void *) {
         kaClose();
         return postDeviceEvent("boot",page,nullptr,nullptr,0,-1,true);
       });
-      if (failedAt) {
+      if (syncInterrupted) {
         uint32_t now=millis(), stalled=now-failedAt;
-        failedAt=0;
+        syncInterrupted=false;
         if(stalled>5000 && (!lastStallReport || now-lastStallReport>=60000)) {
           lastStallReport=now;
           String page;
@@ -1506,10 +1552,16 @@ inline void netTask(void *) {
       if (syncMarket()) { AppGuard lk; g_needRender = true; }
     } else {
       AppGuard lk;
-      g_needRender |= app.online;
-      app.online = false;
-      app.marketClockActive=false;
-      if (!failedAt) failedAt = millis();
+      uint32_t now = millis();
+      if (!syncInterrupted) {
+        failedAt = now;
+        syncInterrupted = true;
+      }
+      if (device_policy::syncOffline(now, failedAt)) {
+        g_needRender |= app.online;
+        app.online = false;
+        app.marketClockActive = false;
+      }
       backoff = backoff ? min(backoff * 2, 3000UL) : 300;
     }
 #if USE_LONG_POLL
@@ -1592,13 +1644,16 @@ inline int otaRun(const FirmwareRelease &r,const String &id,const String &page) 
   http.setTimeout(10000);
   const char *headers[]={"Content-Range"};
   http.collectHeaders(headers,1);
-  uint32_t lastReconnect=0;
+  uint32_t networkGeneration = stationNetworkGeneration.load();
   while(transfer.offset<r.size && !rc) {
     if(transfer.expired(millis())) {rc=device_ota::Transfer;break;}
-    if(WiFi.status()!=WL_CONNECTED) {
-      if(millis()-lastReconnect>=10000) {lastReconnect=millis();WiFi.reconnect();}
-      delay(200);continue;
+    bool connected = maintainStation();
+    uint32_t currentGeneration = stationNetworkGeneration.load();
+    if (currentGeneration != networkGeneration) {
+      client.stop();
+      networkGeneration = currentGeneration;
     }
+    if (!connected) {delay(200);continue;}
     size_t begin=transfer.offset,end=transfer.end(r.size);
     String range=String(begin)+"-"+String(end);
     bool opened=http.begin(client,r.url+"?r="+range);

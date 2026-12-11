@@ -5,6 +5,40 @@
 
 namespace device_policy {
 
+inline bool syncOffline(uint32_t now, uint32_t failedAt) {
+  return now - failedAt >= 15000;
+}
+
+enum class StationAction { None, Connect, Renew };
+
+struct StationRecovery {
+  uint32_t lastAttempt = 0;
+  uint32_t dhcpSince = 0;
+  bool waitingForIp = false;
+
+  StationAction poll(uint32_t now, bool hasIp, bool associated) {
+    if (hasIp) {
+      lastAttempt = now;
+      waitingForIp = false;
+      return StationAction::None;
+    }
+    if (associated) {
+      if (!waitingForIp) {
+        dhcpSince = now;
+        waitingForIp = true;
+      }
+      if (now - dhcpSince < 45000) return StationAction::None;
+      waitingForIp = false;
+      lastAttempt = now;
+      return StationAction::Renew;
+    }
+    waitingForIp = false;
+    if (now - lastAttempt < 10000) return StationAction::None;
+    lastAttempt = now;
+    return StationAction::Connect;
+  }
+};
+
 inline int timerSeconds(int remaining, bool running, uint32_t anchor, uint32_t now) {
   if (!running || remaining <= 0) return remaining > 0 ? remaining : 0;
   uint32_t elapsed = (now - anchor) / 1000;

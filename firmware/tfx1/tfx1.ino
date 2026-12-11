@@ -92,17 +92,36 @@ void nextFace() {
 }
 
 // ---------------- 串口命令 ----------------
-void handleSerial() {
+void handleSerial(bool booting) {
   static String buf;
-  while (Serial.available() > 0) {
+  static String pending[8];
+  static size_t count = 0;
+  if (!booting) {
+    for (size_t i = 0; i < count; ++i) {
+      handleCommand(pending[i]);
+      pending[i] = "";
+    }
+    count = 0;
+  }
+  for (unsigned remaining = 256; remaining && Serial.available() > 0; --remaining) {
     char c = Serial.read();
     if (c == '\n' || c == '\r') {
-      if (buf.length()) { handleCommand(buf); buf = ""; }
+      buf.trim();
+      if (!buf.length()) continue;
+      bool probe = buf.equalsIgnoreCase("PING") || buf.equalsIgnoreCase("USB:STATUS") ||
+                   buf.equalsIgnoreCase("NET:STATUS") || buf.equalsIgnoreCase("DISPLAY:STATUS") ||
+                   buf == "PROVISION:ID";
+      if (!booting || probe) handleCommand(buf);
+      else if (count < sizeof pending / sizeof pending[0]) pending[count++] = buf;
+      else Serial.println("USB:BUSY booting");
+      buf = "";
     } else if (buf.length() < 120) {
       buf += c;
     }
   }
 }
+
+void serviceBootUsb() { handleSerial(true); }
 
 void handleCommand(String cmd) {
   cmd.trim();
@@ -341,10 +360,12 @@ void setup() {
 
   drawWifiBoot();
   const unsigned long bootScreenSince = millis();
-  bool ok = connectWiFi();
+  bool ok = connectWiFi(serviceBootUsb);
   // Keep the local pairing code readable even when a saved network connects immediately.
-  const unsigned long bootScreenMs = millis() - bootScreenSince;
-  if (ok && setupPairingCode.length() && bootScreenMs < 3000) delay(3000 - bootScreenMs);
+  while (ok && setupPairingCode.length() && millis() - bootScreenSince < 3000) {
+    serviceBootUsb();
+    delay(25);
+  }
   if (!ok) {
     // 连不上就给个配网入口，屏幕也能看
     app.agent = "error";
@@ -400,7 +421,7 @@ void loop() {
         releaseSeen = false;
       }
     }
-    handleSerial();
+    handleSerial(false);
     ota_health::afterFrame(showingPortal && uiReady);
     delay(5);
     return;
@@ -409,7 +430,7 @@ void loop() {
   showingPortal = false;
   {
     AppGuard lk;  // synchronization only applies complete snapshots between UI iterations
-    handleSerial();
+    handleSerial(false);
     if (g_portalActive) return;
     if (g_completedId.length() && persistAck(g_completedId)) {
       g_completedId = "";
