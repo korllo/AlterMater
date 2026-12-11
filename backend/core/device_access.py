@@ -19,12 +19,19 @@ def digest(key):
     return hashlib.sha256(key.encode("ascii")).hexdigest()
 
 
-def setup_pairing_code(key):
-    """Match the setup code printed locally by a factory-provisioned TF-X1."""
+def setup_pairing_code(key, *, short=False):
+    """Match the locally displayed code, including the legacy six-character format."""
     if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
         raise ValueError("expected a 32-byte lowercase hex key")
-    digest_bytes = hmac.digest(key.encode("ascii"), b"TF-X1 setup pairing v1", "sha256")
+    label = b"TF-X1 setup pairing v2" if short else b"TF-X1 setup pairing v1"
+    digest_bytes = hmac.digest(key.encode("ascii"), label, "sha256")
     value = int.from_bytes(digest_bytes[:4], "big")
+    if short:
+        code = []
+        for _ in range(4):
+            value, digit = divmod(value, 26)
+            code.append(chr(ord("A") + digit))
+        return "".join(reversed(code))
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     return "".join(alphabet[(value >> shift) & 31] for shift in (27, 22, 17, 12, 7, 2))
 

@@ -258,6 +258,34 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(paired["pairing_code"], "")
         self.request("POST", "portal/bind", other, {"code": code}, status=400)
 
+    def test_four_letter_setup_code_matches_firmware_and_keeps_legacy_format(self):
+        from core import device_access, store
+
+        mac = "02:00:00:00:12:03"
+        key = "34" * 32
+        vector = device_access.setup_pairing_code(key, short=True)
+        self.assertEqual(vector, "TMSE")
+        self.assertRegex(device_access.setup_pairing_code(key), r"^[A-Z2-9]{6}$")
+
+        device_access.register(Path(store.STATE_FILE).parent / "device-keys", mac, device_access.digest(key))
+        _, buyer = self.account("customer", "four-letter-setup-buyer")
+        headers = {"X-TFX-Device-Key": key}
+        route = f"device/sync?mac={mac}&fw=tfx1-0.4.16&pairing=1&offline_pairing=2"
+        self.request("POST", "portal/bind", buyer, {"code": vector}, status=400)
+        sync, _ = self.request("GET", route, extra_headers=headers)
+        self.assertEqual(sync["pairing_code"], vector)
+        self.assertFalse(sync["pairing_bound"])
+
+        self.db.ex("UPDATE devices SET bind_deadline=? WHERE mac=?", (self.db.now() - 1, mac))
+        self.request("POST", "portal/bind", buyer, {"code": vector}, status=400)
+        renewed, _ = self.request("GET", route, extra_headers=headers)
+        self.assertEqual(renewed["pairing_code"], vector)
+        bound, _ = self.request("POST", "portal/bind", buyer, {"code": vector})
+        self.assertEqual(bound["device"]["mac"], mac)
+        paired, _ = self.request("GET", route, extra_headers=headers)
+        self.assertTrue(paired["pairing_bound"])
+        self.assertEqual(paired["pairing_code"], "")
+
     def test_device_placement_follows_device_and_owner(self):
         aid, buyer = self.account("customer", "placement-buyer")
         _, stranger = self.account("customer", "placement-other")

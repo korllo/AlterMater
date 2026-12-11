@@ -125,16 +125,18 @@ static String setupPairingCode;
 inline void updateSetupPairingCode() {
   setupPairingCode = "";
   if (!deviceKey[0]) return;
-  constexpr char domain[] = "TF-X1 setup pairing v1";
-  constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  constexpr char domain[] = "TF-X1 setup pairing v2";
   uint8_t tag[32];
   const auto *sha = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
   if (!sha || mbedtls_md_hmac(sha, reinterpret_cast<const uint8_t *>(deviceKey), 64,
                               reinterpret_cast<const uint8_t *>(domain), sizeof(domain) - 1, tag)) return;
   uint32_t value = (uint32_t(tag[0]) << 24) | (uint32_t(tag[1]) << 16) |
                    (uint32_t(tag[2]) << 8) | uint32_t(tag[3]);
-  char code[7]{};
-  for (int i = 0; i < 6; ++i) code[i] = alphabet[(value >> (27 - 5 * i)) & 31];
+  char code[5]{};
+  for (int i = 3; i >= 0; --i) {
+    code[i] = char('A' + value % 26);
+    value /= 26;
+  }
   setupPairingCode = code;
 }
 
@@ -1167,11 +1169,7 @@ inline bool applySyncBody(const char *body, bool &changed, SyncResult &result) {
   app.tzOffset = doc["local"]["utc_offset"] | app.tzOffset;
 
   String pairingCode = doc["pairing_code"] | "";
-  bool validPairing = pairingCode.length() == 4;
-  for (unsigned i = 0; validPairing && i < 4; ++i) {
-    validPairing = pairingCode[i] >= 'A' && pairingCode[i] <= 'Z';
-  }
-  validPairing |= setupPairingCode.length() && pairingCode == setupPairingCode;
+  const bool validPairing = setupPairingCode.length() == 4 && pairingCode == setupPairingCode;
   bool pairingBound = doc["pairing_bound"] | false;
   time_t pairingExpires = doc["pairing_expires"] | 0L;
   if (!validPairing || pairingBound || pairingExpires <= time(nullptr)) pairingCode = "";
@@ -1455,7 +1453,7 @@ inline String syncUrl(const char *endpoint) {
   AppGuard lk;
   return cfg.backend + endpoint + "?mac=" + WiFi.macAddress() +
          weather_playback::report() + "&page_layout=1&cap=ack1&speech=1&voice16=1&reminders=1&pairing=1" +
-          (setupPairingCode.length() ? "&offline_pairing=1" : "") + "&focus_state=" + local_reminders::stateName() +
+          (setupPairingCode.length() ? "&offline_pairing=2" : "") + "&focus_state=" + local_reminders::stateName() +
          "&focus_remain=" + String(local_reminders::focus.left(millis())) +
          "&focus_due=" + String((long)local_reminders::focus.saved.due) + "&speech_result=" + app.speechResult + "&speech_id=" + app.speechId +
          "&speech_sha=" + app.speechSha + "&ack=" + g_ack + "&fw=" FW_VERSION "&rev=" + String(app.rev) +
