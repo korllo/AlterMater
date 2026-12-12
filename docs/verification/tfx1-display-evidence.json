@@ -1,0 +1,99 @@
+{
+  "date": "2026-12-12",
+  "model": "TF-X1",
+  "main_commit": "a48d5f844b4e0a2b250a3335f97845d34f494b46",
+  "backend_tree": "e151557cf025f288ed71fd372ba9a32449b25513",
+  "account_tests_blob": "cfe59ee9e213d5f5da37aa39d5f0b430e5938c03",
+  "candidate_blobs": {
+    "backend/tfx1_display_candidate.py": "389bbf56fb2f85d61ffdfa9f186099363914c56f",
+    "tests/tfx1/check_display.py": "643baa7bac6e29a6720d735436960825afa506fa"
+  },
+  "environment": "Windows, Python 3.12.16, disposable SQLite, loopback HTTP, synthetic accounts and device telemetry",
+  "command": "python -I -B -X utf8 tests/tfx1/check_display.py",
+  "baseline": {
+    "command": "python -I -B -X utf8 tests/tfx1/check_display.py --baseline",
+    "expected": "Unmodified backend omits display_status. All 21 upstream tests pass, 10 preview tests fail including subtests.",
+    "failed_assertions": 16
+  },
+  "runs": [
+    {
+      "tests": 31,
+      "passed": 31,
+      "skipped": 0,
+      "elapsed_seconds": 8.831
+    },
+    {
+      "tests": 31,
+      "passed": 31,
+      "skipped": 0,
+      "elapsed_seconds": 8.872
+    }
+  ],
+  "tests": [
+    "test_alert_regions_for_bound_devices",
+    "test_binding_and_target_selection",
+    "test_customer_root_and_separate_admin_and_developer_routes",
+    "test_demo_with_pg_configured",
+    "test_desktop_pairing_nearby_delivery_and_new_display_binding",
+    "test_device_name_and_revocable_hook_relay_reach_only_paired_display",
+    "test_device_placement_follows_device_and_owner",
+    "test_display_pairing_code_requires_device_key_and_expires",
+    "test_display_starts_in_english_and_honors_language_changes",
+    "test_english_preview_and_device_result",
+    "test_firmware_release_and_receipts_for_bound_devices",
+    "test_first_buyer_from_email_to_bound_device",
+    "test_four_letter_setup_code_matches_firmware_and_keeps_legacy_format",
+    "test_market_preferences_and_legacy_device_payload",
+    "test_old_wait_cannot_reclaim_ownership_after_new_sync",
+    "test_page_layout_management_and_device_compatibility",
+    "test_reminder_settings_capacity_and_capability_protocol",
+    "test_roles",
+    "test_sessions_and_account_fields",
+    "test_setup_pairing_code_survives_reconnect_and_cannot_claim_paired_display",
+    "test_tfx1_agent_and_market_remain_separate",
+    "test_tfx1_heartbeat_cannot_refresh_old_diagnostics",
+    "test_tfx1_late_wait_does_not_replace_a_newer_render",
+    "test_tfx1_market_clock_needs_verified_close",
+    "test_tfx1_multiscreen_and_merchant_permissions",
+    "test_tfx1_no_inference_after_bind_or_lost_history",
+    "test_tfx1_overlays_legacy_and_bad_telemetry",
+    "test_tfx1_page_match_does_not_confirm_a_brightness_change",
+    "test_tfx1_portal_change_wait_and_render",
+    "test_tfx1_wait_started_before_binding_is_not_fresh_evidence",
+    "test_two_page_editors_race_with_the_same_expected_order"
+  ],
+  "display_sequence": [
+    {
+      "phase": "saved",
+      "rendered_page": "clock",
+      "reported_page": "clock",
+      "screen": "different",
+      "sync": "pending",
+      "target_page": "agent"
+    },
+    {
+      "phase": "offered",
+      "rendered_page": "clock",
+      "reported_page": "clock",
+      "screen": "different",
+      "sync": "pending",
+      "target_page": "agent"
+    },
+    {
+      "phase": "acknowledged",
+      "rendered_page": "clock",
+      "reported_page": "agent",
+      "screen": "different",
+      "sync": "current",
+      "target_page": "agent"
+    },
+    {
+      "phase": "render_report",
+      "rendered_page": "agent",
+      "reported_page": "agent",
+      "screen": "matches",
+      "sync": "current",
+      "target_page": "agent"
+    }
+  ]
+}

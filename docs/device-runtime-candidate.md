@@ -1,5 +1,10 @@
 # AlterMater device runtime candidate
 
+For the **1.54-inch TF-X1**, see the [display status preview](verification/tfx1-display.md).
+It runs the v0.4.16 backend in a temporary checkout with its existing customer and
+merchant sessions, page controls, factory key authentication, sync and ACK paths.
+It is independent of the older SQLite harness below.
+
 **Status: isolated candidate only.** This runtime and its loopback HTTP harness are not connected to production server.py, app_db.py, the owner Portal, PostgreSQL, firmware or deployed devices. The HTTP authentication headers remain a proposed test contract, not an approved shared interface.
 
 The [integration review](device-runtime-integration.md) covers TF-X1 v0.4.16 at `a48d5f844b4e0a2b250a3335f97845d34f494b46`. The candidate fixtures still target the earlier `e570a83792167396786c9c7413b7fe1fbb7b4290` request and payload shape.

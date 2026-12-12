@@ -46,7 +46,13 @@ def main():
     original = json.loads(next(l.removeprefix("Source blobs ") for l in log if l.startswith("Source blobs ")))
     if any(original.get(p) != oid for p, oid in candidate.items()):
         raise SystemExit("Candidate and overlay test inputs disagree")
-    verify(args.candidate, original | record["native_postgresql"]["source_blobs"])
+    display = json.loads((HERE / "tfx1-display-evidence.json").read_text(encoding="utf-8"))
+    main = display["main_commit"]
+    if (main != sources["main_commit"] or git("rev-parse", main + ":backend") != display["backend_tree"]
+            or primary["tools/test_accounts.py"] != display["account_tests_blob"]):
+        raise SystemExit("TF-X1 backend or account tests differ from the tested checkout")
+    verify(args.candidate, original | record["native_postgresql"]["source_blobs"]
+           | display["candidate_blobs"])
 
 
 if __name__ == "__main__":
