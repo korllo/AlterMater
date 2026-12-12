@@ -16,11 +16,10 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from core.device_runtime import AccessDenied, PayloadTooLarge, WaitCancelled
+from core.device_runtime import MAX_RESPONSE_BYTES, AccessDenied, PayloadTooLarge, WaitCancelled
 
 
 MAX_BODY_BYTES = 4096
-MAX_RESPONSE_BYTES = 4096  # Wire limit, not proof of ArduinoJson heap capacity.
 ROUTES = {"sync": "GET", "wait": "GET", "market": "GET",
           "event": "POST", "heartbeat": "POST"}
 LEGACY_QUERY = frozenset({"mac", "fw", "page", "heap", "rc", "rp", "rd", "sd", "ra", "rssi"})

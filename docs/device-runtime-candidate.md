@@ -2,7 +2,7 @@
 
 **Status: isolated candidate only.** This runtime and its loopback HTTP harness are not connected to production server.py, app_db.py, the owner Portal, PostgreSQL, firmware or deployed devices. The HTTP authentication headers remain a proposed test contract, not an approved shared interface.
 
-**Current-main review:** main has advanced to `25f48c72ca59ceafa52815ec37a0487c1b613c9f` (TF-X1 v0.4.13). The legacy fixtures below target the earlier `e570a83792167396786c9c7413b7fe1fbb7b4290` request/payload shape. They are not evidence of v0.4.13 compatibility. Main now has device-key authentication, per-MAC state, command ACKs and additional payload fields. See the [integration review](device-runtime-integration.md) before proposing any connection.
+**Integration review baseline:** the detailed review is pinned to `25f48c72ca59ceafa52815ec37a0487c1b613c9f` (TF-X1 v0.4.13). That version has device-key authentication, per-MAC state, command ACKs and additional payload fields. The legacy fixtures below target the earlier `e570a83792167396786c9c7413b7fe1fbb7b4290` request and payload shape. See the [integration review](device-runtime-integration.md) before proposing any connection.
 
 ## 1. SQLite storage security
 
@@ -50,13 +50,13 @@ Each enrolled device gets its own row and complete initial state. State and mark
 | Serialized state | ≤3072 UTF-8 bytes; complete sync envelope without commands ≤3584 bytes |
 | Serialized market | ≤3072 UTF-8 bytes |
 | HTTP wire | Sync/market response ≤4096 bytes; request body ≤4096 bytes |
-| Command queue | At most 64 commands, each ≤1024 characters; response sends the largest FIFO prefix that fits |
+| Command queue | At most 64 commands, each ≤1024 characters and individually checked against the current sync response budget before enqueue; sync sends the largest FIFO prefix that fits |
 
 Unknown fields, malformed nested objects, oversized strings/arrays, NaN, Infinity, invalid ranges and boolean-as-integer values are rejected before commit. Nested object patches merge into the device's current object; arrays replace the corresponding array. This avoids a brightness-only patch deleting the other settings.
 
 Enum fields require strings before membership checks. Arrays/objects in locale, face, page selection/rotation, agent state or market range raise `ValueError`, without changing revisions, state or pending commands. Invalid provisioning does not enroll a partial device.
 
-The runtime validates the complete resulting state, not only the incoming patch. It also validates the encoded legacy sync envelope so an accepted state remains representable within the response budget. A state or first command that cannot fit is not dequeued.
+The runtime validates the complete resulting state, including the encoded legacy sync envelope. Enqueue measures the command together with the current snapshot using the same 4096-byte JSON limit as the HTTP adapter. A rejected enqueue leaves the queue and revision intact. If an older entry or a subsequent state change prevents the first queued command from fitting, sync retains that entry and returns a bounded-payload error.
 
 ## 3. Complete legacy firmware initialization
 
@@ -89,6 +89,10 @@ Long polling holds no database lock while sleeping. Every wake/timeout reauthent
 
 ## 5. Verification and boundaries
 
-The earlier 82-test suite ran in GitHub Actions. The follow-up suite has 89 tests run locally; current PR-versus-main CI execution is blocked by a workflow merge conflict and must not be inferred from the old green run. See [verification report](verification/device-http-candidate.md), [full test output](verification/device-http-tests.txt), and [machine evidence](verification/device-http-evidence.json).
+The earlier 82-test suite ran in GitHub Actions. A later Linux run passed 89 tests on the previous candidate. See the [historical verification report](verification/device-http-candidate.md), [full test output](verification/device-http-tests.txt), and [machine evidence](verification/device-http-evidence.json).
+
+The enqueue regression failed on the previous candidate and passed with the response-budget check. The Windows run used temporary SQLite databases and real loopback HTTP and host TLS. Its test harness substituted for POSIX storage checks and closed SQLite context-manager connections on exit. Of 88 selected cases, 78 passed and 10 POSIX cases were skipped. Two HTTP cases that require POSIX file modes were excluded. Linux CI and native file-permission verification of this change are pending. The slow-header deadline test passed and logged a Windows socket-close exception.
+
+The 2026-12-12 GitHub check found [main at `a48d5f8`](https://github.com/korllo/AlterMater/commit/a48d5f844b4e0a2b250a3335f97845d34f494b46) with the TF-X1 v0.4.16 source version. The PR is still Draft and GitHub reports a merge conflict. Main retains its tools test step, and the candidate workflow retains its separate offline test step. The files and detailed compatibility review linked above are pinned to v0.4.13. The v0.4.16 check covers source and branch status only.
 
 Not implemented or tested here: native PostgreSQL, production Portal binding/revocation, production routes, external data workers, firmware compilation/ArduinoJson parser, ESP32 CA/time/redirect/OTA behavior, hardware and deployment. The candidate must remain unconnected until A0 freezes the shared identity, protocol and schema contracts.

@@ -22,6 +22,7 @@ from . import i18n
 MAX_STATE_BYTES = 3072
 MAX_MARKET_BYTES = 3072
 MAX_SYNC_BASE_BYTES = 3584
+MAX_RESPONSE_BYTES = 4096  # Wire limit, not proof of ArduinoJson heap capacity.
 MAX_JSON_DEPTH = 8
 
 DEFAULT_STATE = {
@@ -650,6 +651,13 @@ class DeviceRuntime:
             pending = json.loads(row["commands"])
             if len(pending) >= 64:
                 raise ValueError("command queue full")
+            # Each batch includes a full sync snapshot. Check the command by
+            # itself so the aggregate queue can still span multiple batches.
+            snapshot = self._legacy_payload(
+                json.loads(row["state"]), row["rev"] + 1, row["market_rev"],
+                [command], int(time.time()), True,
+            )
+            self._bounded(snapshot, MAX_RESPONSE_BYTES)
             pending.append(command)
             db.execute("UPDATE device_runtime SET commands=?, rev=rev+1 WHERE device_id=?",
                        (self._json(pending), device_id))

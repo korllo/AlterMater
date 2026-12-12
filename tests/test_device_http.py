@@ -550,6 +550,18 @@ class DeviceHTTPTests(unittest.TestCase):
             with self.subTest(host=host), self.assertRaises(ValueError):
                 make_server(self.runtime, address=(host, 0))
 
+    def test_command_over_wire_budget_is_rejected_before_changing_queue(self):
+        self.runtime.enqueue(1, 101, "SELFTEST")
+        before = self.runtime.read_owner(1, 101)
+        # Its character count fits the owner API, but the encoded bytes plus
+        # the required sync snapshot cannot fit in one legacy response.
+        with self.assertRaises(ValueError):
+            self.runtime.enqueue(1, 101, "測" * 1000)
+        self.assertEqual(self.runtime.read_owner(1, 101), before)
+        status, _, payload = self.get(query=f"?rev={before['rev']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["cmd"], ["SELFTEST"])
+
     def test_large_queue_is_drained_in_bounded_fifo_batches(self):
         expected = [f"PAGE:clock-{i}-" + "x" * 500 for i in range(20)]
         for command in expected:
