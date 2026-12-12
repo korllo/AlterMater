@@ -99,7 +99,7 @@ Main now has `app_db.transaction()`: `_DB_LOCK` covers explicit begin, commit/ro
 | device_commands | command_id UUID, device_id, sequence, payload JSONB, state, lease_until, attempts, expires_at, receipt/ack timestamps, result JSONB |
 | audit | actor, action, target device/account, credential version, timestamp and request correlation ID; never store plaintext credentials |
 
-All IDs, ownership relations, revision ranges, command state transitions, JSON types and queue limits require database constraints. No DDL or migration is included in this PR.
+All IDs, ownership relations, revision ranges, command state transitions, JSON types and queue limits require database constraints. The only PostgreSQL DDL in this PR belongs to a disposable test fixture. There is no application migration.
 
 ### Connection and lock ownership
 
@@ -124,11 +124,13 @@ Do not hold a row lock or pooled connection during the wait. Use a dedicated LIS
 
 The LISTEN registration must be committed before the state re-check to close the initial notification race. Notifications may coalesce; reconnect always requires a new state check.
 
-### Native PostgreSQL acceptance tests (NOT RUN)
+### Native PostgreSQL acceptance criteria
+
+The [isolated PostgreSQL 16.14 checks](verification/device-postgres-review.md) exercise binding, concurrency, rollback, notification and restore behavior on a reduced schema. The checklist below remains the acceptance target for a future adapter. The policy in this fixture clears queued work atomically on revocation. A denied request cannot perform another dequeue.
 
 - Concurrent enrollment attempts for one device: exactly one succeeds.
 - Concurrent syncs: no command is consumed twice.
-- Revoke commits before sync: old token is denied and queue remains untouched.
+- When revocation commits first, deny the old credential. The rejected request must leave the post-revocation queue unchanged.
 - Sync commits before revoke: response is authorized by the earlier transaction boundary.
 - Rotation during long poll: old token is rejected after wakeup.
 - Injected SQL failure before commit: state and command changes roll back.
@@ -142,7 +144,7 @@ SQLite BEGIN IMMEDIATE tests are not evidence of PostgreSQL row-lock correctness
 
 In particular, main `_select_hardware()` checks the registry before the wait handler sleeps, and the wait path later snapshots without a second `_select_hardware()` call. Source review identifies a reauthorization gate; this round does not execute or claim a reproduced production revocation race. Candidate wait tests do not validate main's behavior.
 
-PG configuration supports TCP and Unix sockets, but does not pass an explicit `ssl_context`. A local socket and a remote TLS connection require different acceptance checks. Driver defaults are not evidence of verified remote CA/hostname behavior. Native PostgreSQL and remote PG TLS remain NOT_RUN.
+PG configuration supports TCP and Unix sockets, but does not pass an explicit `ssl_context`. A local socket and a remote TLS connection require different acceptance checks. The native fixture uses only loopback. Verified remote CA and hostname behavior remains untested.
 
 ## 3. Command delivery and ACK compatibility proposal
 

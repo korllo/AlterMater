@@ -1,0 +1,235 @@
+{
+  "recorded_on": "2026-12-12",
+  "scope": "Offline experiments only. Source files identified by Git blob IDs in the containing commit.",
+  "native_postgresql": {
+    "server": "16.14",
+    "driver": "pg8000 1.31.8",
+    "platform": "Windows",
+    "python": "3.12.16",
+    "command": "python -B tests/native_pg/check_transactions.py --bin-dir <PostgreSQL-16-bin>",
+    "source_blobs": {
+      "tests/native_pg/check_transactions.py": "b9f2be11373c4723c53726ec8f4a02612b79a2a6",
+      "tests/native_pg/cluster.py": "f947f776fa83ffab9570e75405282617143c2aee",
+      "tests/native_pg/contract.py": "6fec350715c98c9348bf985aa2442f63cb4c714a"
+    },
+    "unlocked_control": {
+      "run": 11,
+      "failed": 2,
+      "exit": 1,
+      "failures": [
+        "test_concurrent_legacy_dequeue_once",
+        "test_revoke_first_denies_blocked_dequeue"
+      ]
+    },
+    "locked_control": {
+      "run": 11,
+      "failed": 0,
+      "exit": 0
+    },
+    "runs": [
+      {
+        "run": 14,
+        "passed": 14,
+        "skipped": 0,
+        "seconds": 8.579,
+        "exit": 0
+      },
+      {
+        "run": 14,
+        "passed": 14,
+        "skipped": 0,
+        "seconds": 9.047,
+        "exit": 0
+      }
+    ],
+    "cases": [
+      "test_ack_retries_and_stale_ack_cannot_advance_next_head",
+      "test_concurrent_legacy_dequeue_once",
+      "test_dequeue_first_completes_before_revoke",
+      "test_disconnect_before_commit_rolls_back",
+      "test_listen_registration_gap_and_reconnect_recheck",
+      "test_owner_device_and_credential_are_all_required",
+      "test_owner_suspension_blocks_both_devices_but_not_another_account",
+      "test_rebind_invalidates_waiter_and_old_receipt",
+      "test_restore_keeps_offer_id_and_binding_generation",
+      "test_revoke_first_denies_blocked_dequeue",
+      "test_rolled_back_ack_neither_retires_head_nor_wakes_listener",
+      "test_rotation_after_listen_denies_old_request_on_wake_and_timeout",
+      "test_single_winner_when_two_owners_enroll_one_device",
+      "test_sql_error_rolls_back_dequeue_and_revision"
+    ]
+  },
+  "combined_sources": {
+    "main_commit": "a48d5f844b4e0a2b250a3335f97845d34f494b46",
+    "candidate_input_commit": "c60dd4bc58ee2c9ae542f6ce49e60a1257a411ae",
+    "candidate_paths": [
+      "backend/core/device_runtime.py",
+      "backend/device_http_candidate.py",
+      "tests/test_device_http.py",
+      "tests/test_device_http_tls.py",
+      "tests/test_device_runtime.py",
+      "tests/test_device_runtime_hardening.py"
+    ],
+    "linux": {
+      "python": "3.14.4",
+      "source_blobs": {
+        "backend/api_auth.py": "ab4aeb3c0c8b892aa82e077c74b47f54133db08f",
+        "backend/api_mch.py": "05bd0a46e81490a616ec3bc361fe692ab508c08b",
+        "backend/api_portal.py": "124a22eecd3194c388e7099aeaa156101ecc4e6b",
+        "backend/app_db.py": "ea9d45d17517ba03f883593cf25eab1af19f742b",
+        "backend/auth.py": "f23b65b5c71882197055a3094a717d6a9c7a51ff",
+        "backend/core/__init__.py": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        "backend/core/agent_hooks.py": "a3ed5b7140f2818c20f450da44916af39d8611b7",
+        "backend/core/alerts.py": "a77e5a97c66d5fff419db36ca4855a75521bb662",
+        "backend/core/desktop_relay.py": "5bd4e7789e3a97db46b2d8fc18e240f725557547",
+        "backend/core/device_access.py": "9f19a5260a81e6b2d903ffff496d339d305cfcd0",
+        "backend/core/device_runtime.py": "d6e781b069fa26830bbd3e3614787446f5be46ab",
+        "backend/core/firmware_update.py": "57198a19695f97f4819605da09f39478e11bf354",
+        "backend/core/geo.py": "1cd308a71133cc4adcd5dcbe56dbe1ebf64df135",
+        "backend/core/i18n.py": "172c8176427dae01012a9d9c45c33758c414f53b",
+        "backend/core/market.py": "bafdfc1f4edaa3866c652bd32ec76cbeb5d11c1b",
+        "backend/core/market_providers.py": "e930e881615d53a8f5b6606a1ef936b3286770c7",
+        "backend/core/market_view.py": "cce3dc220702a36e96be521f1eb61c93a011a9d0",
+        "backend/core/page_layout.py": "14878fed8261305a632066286b5ee39d05f539ab",
+        "backend/core/reminders.py": "e9826c93515b257ddb8937199ff62139a8903ae9",
+        "backend/core/store.py": "4688cbb1ea1aabfff798a16ecb70c8d24947633f",
+        "backend/core/voice.py": "e38c7848236b8cc901891bea10cd5b4a98fcb1c1",
+        "backend/core/weather.py": "7d8dfff876eaa0e03e55fa0956f9457aab819bdc",
+        "backend/device_http_candidate.py": "b0c587c7db0acec6e80aead792ce96ef22d37f08",
+        "backend/mailer.py": "bc50c831b870fce7d0866c797e562d23caca1a77",
+        "backend/monitor.py": "78bec08478e1ace31d627aab871983cf14be2d37",
+        "backend/pgwrap.py": "a74126973b4041041bd32837f762ab2af3fc954b",
+        "backend/ratelimit.py": "24e4a0f120a46d210ac7ac749aaa00f3d9efdc81",
+        "backend/seed_cities.py": "1cba3c48159d0981441d08775818396d4e1cf63a",
+        "backend/server.py": "3df08f7ccabcd61aa286871f6b2c3c3c8b9699cb",
+        "backend/verify.py": "40d872868e3c3506347a7ce5b308dad3117abe1f",
+        "backend/web/admin/index.html": "9005e1f9df455c9cbedbfec6b31e207708a05099",
+        "backend/web/dev/index.html": "c0e5cfeaaff7c5ee4084a047d3b6e7cd8006db58",
+        "backend/web/portal/index.html": "1c819a4ce62b69c57f235fc8320f49c25c395abf",
+        "deploy/altermater_backup.py": "3f6abf2151aa6ea272e21556c0ee08e79c5bb0d6",
+        "deploy/provision_device.py": "bde6a273e88017c427d7d8505b49274b2865396a",
+        "firmware/tests/connectivity_test.cpp": "3d513c44d4ddec358b16e52f6b811642c1b5400d",
+        "firmware/tfx1/device_policy.h": "8e6afaf6fcb13d8983507b57a9310aab9376b016",
+        "tests/test_device_http.py": "5d3785f0d2b906f9b93c965f80ee7ad51152f8f2",
+        "tests/test_device_http_tls.py": "c9f6cbdfeaf9d9ef0e30fe83cdde6ecc28d8c138",
+        "tests/test_device_runtime.py": "96d84aae910b583bdca5a81c6d3409ebd219f722",
+        "tests/test_device_runtime_hardening.py": "a540d85092b23e30ccb53af7655db9bdf5a450b6",
+        "tools/agent_lights.py": "9fd99717ac9434a0b8cea6630d999be74208c2c2",
+        "tools/test_account_lifecycle.py": "0931d9c5c8a176d3792a2124eea91610785970ac",
+        "tools/test_accounts.py": "cfe59ee9e213d5f5da37aa39d5f0b430e5938c03",
+        "tools/test_agent_lights.py": "ea963b30e319cda3056007cbff30df6465376522",
+        "tools/test_alerts.py": "fbd90078f61a5a1b547c194f2c04480981939901",
+        "tools/test_device_runtime.py": "046acbda323a8c052d73a500986ba0bc7dc9aaa5",
+        "tools/test_factory_release.py": "30013351ea20df43b272f86eb5f667216c6cff14",
+        "tools/test_firmware_update.py": "ba94f5052944d558d46e938f9f42ab1efab632e5",
+        "tools/test_firmware_web.py": "98a6e664425b4b93732208c58c128b68b166468b",
+        "tools/test_market_quotes.py": "15d9bccb606d6bc778dca354b6e947c05f1abfc9",
+        "tools/test_portal_navigation.py": "f1a5e4881b22809c4fe8ec348df14e5a9be535b1",
+        "tools/test_reminders.py": "d517ee50299cc8e5b2e5178d43818d5480488174",
+        "tools/test_voice.py": "6f7b5e4faeaca75201a626e63e6843d01eb8eaf9",
+        "tools/test_weather_storage.py": "2447d80678fe302aa5066450421099f5a1ee6298"
+      },
+      "tests": {
+        "summary": {
+          "run": 99,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "nonloopback": 0
+        },
+        "skipped": []
+      },
+      "tools": {
+        "summary": {
+          "run": 103,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 4,
+          "nonloopback": 0
+        },
+        "skipped": [
+          "test_windows_setup_uses_saved_pairing_and_retries_revoked_pairing",
+          "test_pages",
+          "test_flows",
+          "test_piper_wideband_native"
+        ]
+      },
+      "host_cpp_exit": 0,
+      "comment": "The tools suite passed with four skips. The initial wrapper exited 1 for the Windows-only skip. The repeated run classified that skip and exited 0 without changing the tests."
+    },
+    "windows": {
+      "platform": "Windows",
+      "python": "3.12.16",
+      "source_commit": "a48d5f844b4e0a2b250a3335f97845d34f494b46",
+      "fixtures": "Synthetic desktop enrollment and temporary Chrome profiles",
+      "initial_timeout_seconds": 260,
+      "first_completed_batch": {
+        "exit": 1,
+        "launcher": "pass",
+        "firmware_web": "5/5",
+        "portal_navigation": {
+          "passed": 62,
+          "total": 63,
+          "timeout_seconds": 35,
+          "scenario": "late_buyer",
+          "width": 320,
+          "isolated_retry": {
+            "scenario": "late_buyer",
+            "widths": [
+              320,
+              390,
+              1200
+            ],
+            "passed": 3,
+            "exit": 0
+          }
+        }
+      },
+      "complete_repeat": {
+        "exit": 0,
+        "run": 3,
+        "seconds": 152.721,
+        "launcher": "pass",
+        "firmware_web": "5/5",
+        "portal_navigation": "63/63"
+      },
+      "source_blobs": {
+        "backend/web/404.html": "b8d88baab43c9184244d5497de520e7f01691772",
+        "backend/web/admin/admin.css": "e57bf055438f6a2c69c12e8694896b5e5f52ef06",
+        "backend/web/admin/admin.js": "7e4cb3441bca6bb7b5a8145602d998379f648fef",
+        "backend/web/admin/index.html": "9005e1f9df455c9cbedbfec6b31e207708a05099",
+        "backend/web/admin/login.html": "d398fd619c93052e2e8416cfcb52f43ee865e69a",
+        "backend/web/assets/common.js": "96466e73f62354f03ad785d7a16de0ba6ec22cac",
+        "backend/web/assets/firmware-panel.js": "6659bf6420dbdbf368064f371a6bb9659f6ed789",
+        "backend/web/assets/preview.js": "33bf581d49747b6a23faaf5b7ebc90720fc135cf",
+        "backend/web/assets/ui.css": "a486ccbcbed272a551ad857c27643e981af04a96",
+        "backend/web/dev/app.js": "55efe5db30e78586e5664119e21160852f697277",
+        "backend/web/dev/faces.html": "698992d078e9b4274e299b786bbe20c0929a1dde",
+        "backend/web/dev/index.html": "c0e5cfeaaff7c5ee4084a047d3b6e7cd8006db58",
+        "backend/web/dev/style.css": "f35702276b1616e34099784e48dca50c7f5c4055",
+        "backend/web/dev/ui-i18n.js": "a035ddf6cb9ee6bd52aa722ce4ca448904a805f6",
+        "backend/web/legal/privacy.html": "56be46c60b3d1499f91874261a27f978ccdced7d",
+        "backend/web/legal/terms.html": "8bacbbce85f3df329ae83f7b172a26e2d4ee028e",
+        "backend/web/portal/index.html": "1c819a4ce62b69c57f235fc8320f49c25c395abf",
+        "backend/web/portal/login.html": "e60d2134b8c2faa3ea93e8a676302a57ac4c6578",
+        "backend/web/portal/markets.js": "c8aebb87139c713b9dde402c2f350e55f45fce19",
+        "backend/web/portal/portal.css": "78adf240a1e266d8134c9592e554f36c0c301d76",
+        "backend/web/portal/portal.js": "141f6aa0ef11942a33a9acfa432125697737d364",
+        "backend/web/portal/setup.js": "7b9873aaf3d2f6432c0dd73d4548b90a4fe1dcde",
+        "tools/agent_lights.py": "9fd99717ac9434a0b8cea6630d999be74208c2c2",
+        "tools/test_agent_lights.py": "ea963b30e319cda3056007cbff30df6465376522",
+        "tools/test_firmware_web.py": "98a6e664425b4b93732208c58c128b68b166468b",
+        "tools/test_portal_navigation.py": "f1a5e4881b22809c4fe8ec348df14e5a9be535b1"
+      }
+    }
+  },
+  "gates": [
+    "A0 interface freeze",
+    "merged-tree CI",
+    "production PostgreSQL adapter and migration",
+    "disconnect during commit",
+    "verified remote database TLS",
+    "ESP32 build and hardware tests",
+    "Piper wideband voice"
+  ]
+}

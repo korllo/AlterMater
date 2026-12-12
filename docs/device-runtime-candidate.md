@@ -97,4 +97,4 @@ Long polling holds no database lock while sleeping. Every wake/timeout reauthent
 
 The [2026-12-12 Linux verification](verification/device-queue-linux.md) covers the 90-test parent, the new queue regressions, native file modes and the separate v0.4.16 checks. Earlier [89-test evidence](verification/device-http-candidate.md) is retained for the preceding revision.
 
-Not implemented or tested here: native PostgreSQL, production Portal binding/revocation, production routes, external data workers, firmware compilation/ArduinoJson parser, ESP32 CA/time/redirect/OTA behavior, hardware and deployment. The candidate must remain unconnected until A0 freezes the shared identity, protocol and schema contracts.
+The [native PostgreSQL checks and combined-source rehearsal](verification/device-postgres-review.md) use a disposable test schema. The SQLite runtime has no PostgreSQL adapter. Production Portal binding, routes, external workers, firmware compilation, ArduinoJson, ESP32 TLS, OTA, hardware and deployment remain open. Keep the candidate disconnected until the shared identity, protocol and schema contracts are approved.
