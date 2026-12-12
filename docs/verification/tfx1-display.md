@@ -1,5 +1,9 @@
 # TF-X1 display status preview
 
+See the [browser rehearsal](tfx1-web.md) for the customer and merchant views.
+The HTTP test below only loads the backend projection. The browser test also
+applies a small client patch inside the temporary export.
+
 2026-12-12 · [TF-X1 v0.4.16](https://github.com/korllo/AlterMater/blob/a48d5f844b4e0a2b250a3335f97845d34f494b46/firmware/tfx1/tfx1.ino#L3) · 1.54-inch ST7789, 240 × 240
 
 When a customer switches from Clock to Agent, the server can save the setting

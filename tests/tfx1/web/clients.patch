@@ -1,0 +1,117 @@
+--- a/backend/web/portal/portal.js
++++ b/backend/web/portal/portal.js
+@@ -6,3 +6,3 @@
+     pair: ["Pair your display", "Connect your display to Wi-Fi to get its pairing code."],
+-    device: ["Device Overview", "See what’s on your display right now."],
++    device: ["Device Overview", "Compare your settings with the latest report from your display."],
+     display: ["Display & Clock Faces", "Choose which pages appear, set the clock face, and adjust brightness."],
+@@ -71,2 +71,4 @@
+   function reportedPage(d) {
++    const last = d?.display_status?.rendered_page;
++    if (d?.display_status?.screen === "different" && savedPages(d).includes(last)) return last;
+     const page = d?.device?.page;
+@@ -129,5 +131,15 @@
+     if (!mac) return;
+-    const device = await api("/api/v1/admin/state?mac=" + encodeURIComponent(mac));
+-    const receivedAt = performance.now();
+-    const webLabels = await loadTranslations("en-US");
++    let device, receivedAt, webLabels;
++    try {
++      device = await api("/api/v1/admin/state?mac=" + encodeURIComponent(mac));
++      if (device.device?.mac !== mac) throw new Error("Display selection changed.");
++      receivedAt = performance.now();
++      webLabels = await loadTranslations("en-US");
++    } catch (error) {
++      if (mac === state.mac && read >= appliedRead) {
++        appliedRead = read;
++        DisplayReport.unavailable();
++      }
++      throw error;
++    }
+     if (mac !== state.mac || read < appliedRead) return;
+@@ -141,2 +153,3 @@
+     paintOverviewConnection(on);
++    DisplayReport.paint(device, mac);
+   }
+@@ -439,3 +452,3 @@
+           <div class="stage-meta">
+-            <span class="pg">${esc(pageName(cur))}</span>
++            <span>Preview · <span class="pg">${esc(pageName(cur))}</span></span>
+             <span class="st"><span id="overviewDot" class="dot"></span><span id="overviewConnection"></span> · <span id="overviewFirmware">${esc((dev.fw || "—").replace("tfx1-", "v"))}</span></span>
+@@ -442,2 +455,3 @@
+           </div>
++          ${DisplayReport.slot}
+           <div class="quick" id="quick" role="group" aria-label="Quick page switching"></div>
+@@ -507,2 +521,3 @@
+     paintOverviewConnection(!!d.device_online);
++    DisplayReport.paint(d, state.mac);
+     window.FirmwarePanel.mount($("#deviceFirmware"), { mac: state.mac, name: bound.name, current: dev.fw || bound.fw });
+@@ -514,3 +529,8 @@
+       post("/api/v1/admin/page", { page: b.dataset.p })
+-        .then(() => { toast("Switched to " + pageName(b.dataset.p)); renderDevice(); })
++        .then(() => {
++          if (!b.isConnected) return;
++          toast("Page requested · " + pageName(b.dataset.p));
++          updatePageButtons($("#quick"), state.dev);
++          drawPreview();
++        })
+         .catch((err) => toast("Couldn’t switch pages. " + err.message, true));
+@@ -547,2 +567,5 @@
+     st.pages = { ...st.pages, current: reportedPage(st) };
++    const title = $(".stage-meta .pg");
++    const name = pageName(st.pages.current);
++    if (title && title.textContent !== name) title.textContent = name;
+     if (st.alert_playback) {
+@@ -682,2 +705,3 @@
+         <div class="quick" id="pg" role="group" aria-label="Switch Pages"></div>
++        ${DisplayReport.slot}
+       </div>
+@@ -735,2 +759,3 @@
+     updatePageButtons($("#pg"), d);
++    DisplayReport.paint(d, state.mac);
+     $("#pg").addEventListener("click", e => {
+@@ -1711,2 +1736,3 @@
+     $("#targetDevice").addEventListener("change", (e) => {
++      DisplayReport.paint(null);
+       const url = new URL(location.href);
+@@ -1745,5 +1771,3 @@
+           if (next) next.textContent = nextDescription(state.dev);
+-          updatePageButtons($("#quick"), state.dev);
+-          const title = $(".stage-meta .pg");
+-          if (title) title.textContent = pageName(reportedPage(state.dev));
++          updatePageButtons($("#quick"), state.dev);
+         }
+--- a/backend/web/portal/index.html
++++ b/backend/web/portal/index.html
+@@ -8,2 +8,3 @@
+ <link rel="stylesheet" href="/portal/portal.css?v=20261210-setup">
++<link rel="stylesheet" href="/assets/display-report.css">
+ </head>
+@@ -136,2 +137,3 @@
+ <script src="/portal/setup.js?v=20261210-setup"></script>
++<script src="/assets/display-report.js"></script>
+ <script src="/portal/portal.js?v=20261210-setup"></script>
+--- a/backend/web/admin/admin.js
++++ b/backend/web/admin/admin.js
+@@ -698,2 +698,3 @@
+           </div>
++          ${DisplayReport.slot}
+           <div class="actions-row" style="margin-top:14px">
+@@ -724,2 +725,3 @@
+     $("#settingsDevice").addEventListener("change", (e) => {
++      DisplayReport.paint(null);
+       const url = new URL(location.href);
+@@ -728,2 +730,3 @@
+     });
++    DisplayReport.paint(st, target?.mac);
+     const pf = $("#pwForm");
+--- a/backend/web/admin/index.html
++++ b/backend/web/admin/index.html
+@@ -8,2 +8,3 @@
+ <link rel="stylesheet" href="admin.css?v=20261209.1">
++<link rel="stylesheet" href="/assets/display-report.css">
+ </head>
+@@ -108,2 +109,3 @@
+ <script src="/assets/firmware-panel.js?v=20261209.1"></script>
++<script src="/assets/display-report.js"></script>
+ <script src="admin.js?v=20261210-pairing"></script>

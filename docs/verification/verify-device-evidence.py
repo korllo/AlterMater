@@ -51,8 +51,14 @@ def main():
     if (main != sources["main_commit"] or git("rev-parse", main + ":backend") != display["backend_tree"]
             or primary["tools/test_accounts.py"] != display["account_tests_blob"]):
         raise SystemExit("TF-X1 backend or account tests differ from the tested checkout")
+    web = json.loads((HERE / "tfx1-web-evidence.json").read_text(encoding="utf-8"))
+    if web["main_commit"] != main or web["backend_tree"] != display["backend_tree"]:
+        raise SystemExit("TF-X1 web and backend inputs disagree")
+    # The new runner shares setup with the browser tests. Keep the original
+    # 31-test record checkable against its own commit as well.
+    verify(web["previous_display_commit"], display["candidate_blobs"])
     verify(args.candidate, original | record["native_postgresql"]["source_blobs"]
-           | display["candidate_blobs"])
+           | display["candidate_blobs"] | web["candidate_blobs"])
 
 
 if __name__ == "__main__":

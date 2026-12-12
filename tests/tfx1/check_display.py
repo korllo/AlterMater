@@ -304,10 +304,8 @@ def loopback_only(event, args):
         raise PermissionError("Only loopback is allowed")
 
 
-def run():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", action="store_true", help="Run against unmodified main")
-    args = parser.parse_args()
+@contextmanager
+def isolated_backend(*, baseline=False):
     archive = subprocess.check_output(["git", "-C", str(ROOT), "archive", "--format=zip",
                                        MAIN, "backend", "tools/test_accounts.py"])
     with tempfile.TemporaryDirectory(prefix="tfx1-display-") as temp:
@@ -323,13 +321,21 @@ def run():
         sys.path[:0] = [str(work / "backend"), str(work / "tools")]
         import server
         import test_accounts
-        if not args.baseline:
+        if not baseline:
             module = "tfx1_display_candidate.py"
             shutil.copyfile(ROOT / "backend" / module, work / "backend" / module)
             import tfx1_display_candidate
             server.Handler = tfx1_display_candidate.preview_handler(server)
+        yield work, test_accounts.AccountTests
 
-        class Combined(DisplayScenarios, test_accounts.AccountTests):
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", action="store_true", help="Run against unmodified main")
+    args = parser.parse_args()
+    with isolated_backend(baseline=args.baseline) as (_, accounts):
+
+        class Combined(DisplayScenarios, accounts):
             pass
 
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(Combined)

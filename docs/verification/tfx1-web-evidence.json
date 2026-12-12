@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-12",
+  "main_commit": "a48d5f844b4e0a2b250a3335f97845d34f494b46",
+  "backend_tree": "e151557cf025f288ed71fd372ba9a32449b25513",
+  "previous_display_commit": "b0c6092449e05c0482499cac251692e44b792818",
+  "candidate_blobs": {
+    "tests/tfx1/check_display.py": "cedcf581da8d4c717c5ba6d6353d3721fc13506a",
+    "tests/tfx1/check_web.py": "819d70e6ea06b79cc11dbf85214d4de36121c9f3",
+    "tests/tfx1/check_web.cjs": "de27a3a8ec1ef40bb7a3cd4bfcf7a842abf7b264",
+    "tests/tfx1/web/display-report.js": "cac357190e611405421faa42233e549098ccfd89",
+    "tests/tfx1/web/display-report.css": "58e970d13b60c802162e16569e7fbbf20708220a",
+    "tests/tfx1/web/clients.patch": "6ed39cb6d34d85c65cd941fb92e0e170afdc8a5f"
+  },
+  "environment": {
+    "os": "Windows",
+    "python": "3.12.16",
+    "node": "24.15.0",
+    "playwright": "1.62.1",
+    "chromium": "159.0.8154.59",
+    "service": "Pinned backend on loopback, temporary SQLite, synthetic sessions and simulated TF-X1 reports"
+  },
+  "commands": {
+    "http": "python -I -B -X utf8 tests/tfx1/check_display.py",
+    "browser": "python -I -B -X utf8 tests/tfx1/check_web.py"
+  },
+  "http_runs": [
+    {
+      "passed": 31,
+      "skipped": 0,
+      "seconds": 9.906
+    },
+    {
+      "passed": 31,
+      "skipped": 0,
+      "seconds": 9.052
+    }
+  ],
+  "browser_runs": [
+    {
+      "passed": 13,
+      "portal_widths": [
+        1280,
+        320,
+        390,
+        768
+      ],
+      "merchant_widths": [
+        1440
+      ],
+      "screenshots": 7
+    },
+    {
+      "passed": 13,
+      "portal_widths": [
+        1280,
+        320,
+        390,
+        768
+      ],
+      "merchant_widths": [
+        1440
+      ],
+      "screenshots": 0
+    }
+  ],
+  "browser_checks": [
+    "Save requests a switch without claiming it was drawn",
+    "Portal poll and merchant refresh both distinguish ACK from render",
+    "Both clients read the new drawing",
+    "Device pickers replace the previous report",
+    "Merchant sees the offline device without an old drawing",
+    "Unowned display does not leak a report",
+    "Page match does not confirm brightness",
+    "Weather alert fits compact, phone and tablet views",
+    "Expired and unknown drawings remove old page names",
+    "Failed poll clears prior readings and the next poll recovers",
+    "Out-of-order Portal reads preserve the latest report",
+    "Merchant selection rejects another device's report",
+    "Older backend keeps both pages usable without a report"
+  ],
+  "quick_switch": {
+    "before": "Switched to Agent Status Lights",
+    "after": "Page requested · Agent Status Lights"
+  },
+  "fault_injection": [
+    "offline timestamp",
+    "stale or incomplete diagnostics",
+    "HTTP 503",
+    "reordered responses",
+    "wrong device identifier",
+    "missing display_status"
+  ]
+}
