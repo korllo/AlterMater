@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from core.device_runtime import AccessDenied, DeviceRuntime, PayloadTooLarge, WaitCancelled
@@ -28,6 +29,28 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(r.sync(202, self.b)["agent"]["title"], "B")
         self.assertEqual(r.sync(202, self.b)["todos"], [])
         self.assertEqual(r.read_owner(1, 101)["state"]["todos"], [{"text": "A", "done": False}])
+
+    def test_clock_growth_cannot_block_sync_or_reopen_an_admitted_state(self):
+        r = self.runtime
+        # At second 09 the empty envelope takes exactly 3584 UTF-8 bytes.
+        state = {"agent": {"detail": "😀" * 240, "title": "😀" * 88}}
+        with patch("core.device_runtime.time.time", return_value=1797033609):
+            r.update_state(1, 101, state)
+            r.enqueue(1, 101, "SELFTEST")
+            r.enqueue(2, 202, "PAGE:clock")
+            rev = r.read_owner(1, 101)["rev"]
+        with patch("core.device_runtime.time.time", return_value=1797033610):
+            # The next second adds one byte. Still enforce the write reserve.
+            with self.assertRaisesRegex(ValueError, "insufficient room"):
+                r.update_state(2, 202, state)
+            reopened = DeviceRuntime(self.path)
+            self.assertEqual(reopened.update_state(1, 101, state), rev)
+            reopened.page_event(101, self.a, "clock")
+            with self.assertRaises(PayloadTooLarge):
+                reopened.sync(101, self.a, rev, max_bytes=3584)
+            self.assertEqual(reopened.sync(101, self.a, rev, max_bytes=4096)["cmd"], ["SELFTEST"])
+            self.assertEqual(r.sync(202, self.b)["cmd"], ["PAGE:clock"])
+            self.assertEqual(r.read_owner(1, 101)["held_commands"], [])
 
     def test_independent_revisions(self):
         r = self.runtime
@@ -170,6 +193,67 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(PayloadTooLarge):
             self.runtime.sync(101, self.a, max_bytes=10)
         self.assertEqual(self.runtime.read_owner(1, 101)["commands"], ["PAGE:clock"])
+
+    def test_smaller_caller_budget_cannot_quarantine_a_deliverable_command(self):
+        command = "x" * 900
+        self.runtime.enqueue(1, 101, command)
+        before = self.runtime.read_owner(1, 101)
+        with self.assertRaises(PayloadTooLarge):
+            self.runtime.sync(101, self.a, max_bytes=2800)
+        self.assertEqual(self.runtime.read_owner(1, 101), before)
+        self.assertEqual(self.runtime.sync(101, self.a, max_bytes=4096)["cmd"], [command])
+        self.assertEqual(self.runtime.read_owner(1, 101)["held_commands"], [])
+
+    def test_held_commands_are_owner_scoped_bounded_and_recoverable_once(self):
+        runtime = self.runtime
+        large = "測" * 550
+        runtime.provision(1, 303)
+        runtime.enqueue(1, 101, large)
+        runtime.update_state(1, 101, {"agent": {"detail": "測" * 210}})
+        runtime.sync(101, self.a, max_bytes=4096)
+        held = runtime.read_owner(1, 101)["held_commands"]
+        self.assertEqual(len(held), 1)
+        ident = held[0]["id"]
+        for owner, device in ((2, 101), (2, 202), (1, 303)):
+            with self.subTest(owner=owner, device=device), self.assertRaises(AccessDenied):
+                runtime.take_held_command(owner, device, ident)
+        for i in range(63):
+            runtime.enqueue(1, 101, str(i))
+        with self.assertRaises(ValueError):
+            runtime.enqueue(1, 101, "overflow")
+        self.assertEqual(runtime.take_held_command(1, 101, ident), large)
+        with self.assertRaises(AccessDenied):
+            runtime.take_held_command(1, 101, ident)
+        runtime.enqueue(1, 101, "last")
+        self.assertEqual(runtime.sync(101, self.a, max_bytes=4096)["cmd"],
+                         [str(i) for i in range(63)] + ["last"])
+        self.assertEqual(runtime.read_owner(1, 101)["held_commands"], [])
+
+    def test_concurrent_polls_hold_once_and_revocation_clears_retained_commands(self):
+        self.runtime.enqueue(1, 101, "測" * 550)
+        self.runtime.enqueue(1, 101, "SELFTEST")
+        rev = self.runtime.update_state(1, 101, {"agent": {"detail": "測" * 210}})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            polls = [pool.submit(self.runtime.sync, 101, self.a, rev, max_bytes=4096)
+                     for _ in range(4)]
+            commands = [cmd for poll in polls for cmd in poll.result().get("cmd", [])]
+        self.assertEqual(commands, ["SELFTEST"])
+        held = self.runtime.read_owner(1, 101)["held_commands"]
+        self.assertEqual(len(held), 1)
+        self.runtime.revoke(1, 101)
+        self.assertEqual(DeviceRuntime(self.path).read_owner(1, 101)["held_commands"], [])
+        with self.assertRaises(AccessDenied):
+            self.runtime.take_held_command(1, 101, held[0]["id"])
+
+    def test_batch_boundary_does_not_quarantine_next_command(self):
+        first, second = "a" * 1000, "b" * 1000
+        self.runtime.enqueue(1, 101, first)
+        self.runtime.enqueue(1, 101, second)
+        self.assertEqual(self.runtime.sync(101, self.a, max_bytes=4096)["cmd"], [first])
+        owner = self.runtime.read_owner(1, 101)
+        self.assertEqual(owner["commands"], [second])
+        self.assertEqual(owner["held_commands"], [])
+        self.assertEqual(self.runtime.sync(101, self.a, max_bytes=4096)["cmd"], [second])
 
     def test_failed_commit_rolls_back_dequeue(self):
         self.runtime.enqueue(1, 101, "SELFTEST")

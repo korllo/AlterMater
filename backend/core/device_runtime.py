@@ -111,6 +111,14 @@ class DeviceRuntime:
                 state TEXT NOT NULL DEFAULT '{}', market TEXT NOT NULL DEFAULT '{}',
                 commands TEXT NOT NULL DEFAULT '[]', telemetry TEXT NOT NULL DEFAULT '{}'
             )""")
+            # Keep the original string-list queue readable by older candidates.
+            # A stale owner action must never select a later hold by a reused ID.
+            db.execute("""CREATE TABLE IF NOT EXISTS held_commands (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id INTEGER NOT NULL REFERENCES device_runtime(device_id) ON DELETE CASCADE,
+                command TEXT NOT NULL
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS held_by_device ON held_commands(device_id)")
             # Upgrade earlier isolated candidate rows by adding only validated
             # defaults. Invalid persisted content fails closed for manual recovery.
             rows = db.execute("SELECT device_id,state,market FROM device_runtime").fetchall()
@@ -123,6 +131,8 @@ class DeviceRuntime:
                 self._validate_market(market)
                 state_changed = self._json(state) != self._json(old_state)
                 market_changed = self._json(market) != self._json(old_market)
+                if state_changed:
+                    self._check_sync_reserve(state)
                 if state_changed or market_changed:
                     db.execute(
                         "UPDATE device_runtime SET state=?,rev=rev+?,market=?,market_rev=market_rev+? WHERE device_id=?",
@@ -431,6 +441,11 @@ class DeviceRuntime:
         encoded = cls._json(state).encode("utf-8")
         if len(encoded) > MAX_STATE_BYTES:
             raise ValueError("device state exceeds serialized byte limit")
+
+    @classmethod
+    def _check_sync_reserve(cls, state):
+        # Time fields and the calendar vary in size. Apply the reserve only
+        # to writes. Sync checks the actual response against its wire limit.
         probe = cls._legacy_payload(state, 1, 0, [], int(time.time()), True)
         if len(cls._json(probe).encode("utf-8")) > MAX_SYNC_BASE_BYTES:
             raise ValueError("device state leaves insufficient room for legacy sync payload")
@@ -576,6 +591,7 @@ class DeviceRuntime:
                 raise ValueError("location must be an object")
             state["location"] = _deep_merge(state["location"], location)
         self._validate_state(state)
+        self._check_sync_reserve(state)
         market = _deep_merge(DEFAULT_MARKET, {})
         self._validate_market(market)
         token = secrets.token_urlsafe(32)
@@ -603,6 +619,7 @@ class DeviceRuntime:
     def revoke(self, owner_id, device_id):
         with self._tx() as db:
             self._owner(db, owner_id, device_id)
+            db.execute("DELETE FROM held_commands WHERE device_id=?", (device_id,))
             db.execute("UPDATE device_runtime SET token_digest=NULL, commands='[]', rev=rev+1 WHERE device_id=?",
                        (device_id,))
 
@@ -615,6 +632,7 @@ class DeviceRuntime:
             self._validate_state(value)
             encoded = self._json(value)
             if encoded != row["state"]:
+                self._check_sync_reserve(value)
                 db.execute("UPDATE device_runtime SET state=?,rev=rev+1 WHERE device_id=?",
                            (encoded, device_id))
                 return row["rev"] + 1
@@ -637,9 +655,24 @@ class DeviceRuntime:
     def read_owner(self, owner_id, device_id):
         with self._tx() as db:
             row = self._owner(db, owner_id, device_id)
+            held = db.execute("SELECT id, command FROM held_commands WHERE device_id=? ORDER BY id",
+                              (device_id,))
             return {"rev": row["rev"], "market_rev": row["market_rev"],
+                    "held_commands": [dict(item) for item in held],
                     **{key: json.loads(row[key]) for key in
                        ("state", "market", "commands", "telemetry")}}
+
+    def take_held_command(self, owner_id, device_id, hold_id):
+        """Return and remove one owner-reviewed command without reissuing it."""
+        with self._tx() as db:
+            self._owner(db, owner_id, device_id)
+            target = (device_id, self._id(hold_id))
+            item = db.execute("SELECT command FROM held_commands WHERE device_id=? AND id=?",
+                              target).fetchone()
+            if item is None:
+                raise AccessDenied("device access denied")
+            db.execute("DELETE FROM held_commands WHERE device_id=? AND id=?", target)
+            return item["command"]
 
     def enqueue(self, owner_id, device_id, command):
         if not isinstance(command, str) or not 0 < len(command) <= 1024:
@@ -649,7 +682,9 @@ class DeviceRuntime:
             if not row["token_digest"]:
                 raise AccessDenied("device access denied")
             pending = json.loads(row["commands"])
-            if len(pending) >= 64:
+            held_count = db.execute("SELECT count(*) FROM held_commands WHERE device_id=?",
+                                    (device_id,)).fetchone()[0]
+            if len(pending) + held_count >= 64:
                 raise ValueError("command queue full")
             # Each batch includes a full sync snapshot. Check the command by
             # itself so the aggregate queue can still span multiple batches.
@@ -670,6 +705,33 @@ class DeviceRuntime:
             raise PayloadTooLarge("response exceeds candidate limit")
         return result
 
+    @classmethod
+    def _fit_commands(cls, result, pending, max_bytes):
+        """Return the oversized heads to retain, leaving one FIFO batch in result."""
+        try:
+            cls._bounded(result, max_bytes)
+            return []
+        except PayloadTooLarge:
+            if not pending:
+                raise
+        result["cmd"] = []
+        cls._bounded(result, max_bytes)
+        held = []
+        for command in pending:
+            result["cmd"].append(command)
+            try:
+                cls._bounded(result, max_bytes)
+            except PayloadTooLarge:
+                result["cmd"].pop()
+                if result["cmd"]:
+                    # A full batch says nothing about the next command alone.
+                    break
+                if max_bytes != MAX_RESPONSE_BYTES:
+                    # A caller-specific budget cannot move commands out of FIFO.
+                    raise
+                held.append(command)
+        return held
+
     def sync(self, device_id, token, rev=None, *, max_bytes=None, cancel=None):
         with self._tx() as db:
             # A wait can be cancelled while BEGIN IMMEDIATE is blocked elsewhere.
@@ -682,29 +744,15 @@ class DeviceRuntime:
             changed = rev is None or str(rev) != str(row["rev"]) or bool(pending)
             result = self._legacy_payload(state, row["rev"], row["market_rev"],
                                           pending if changed else [], int(time.time()), changed)
-            consumed = len(pending)
-            try:
-                self._bounded(result, max_bytes)
-            except PayloadTooLarge:
-                if not pending:
-                    raise
-                result["cmd"] = []
-                self._bounded(result, max_bytes)
-                consumed = 0
-                for command in pending:
-                    result["cmd"].append(command)
-                    try:
-                        self._bounded(result, max_bytes)
-                    except PayloadTooLarge:
-                        result["cmd"].pop()
-                        break
-                    consumed += 1
-                if not consumed:
-                    raise PayloadTooLarge("first command cannot fit response")
+            held = self._fit_commands(result, pending, max_bytes)
             if cancel is not None and cancel.is_set():
                 raise WaitCancelled("server stopping")
             if pending:
+                if held:
+                    db.executemany("INSERT INTO held_commands(device_id, command) VALUES(?, ?)",
+                                   [(device_id, command) for command in held])
                 # Legacy at-most-once dequeue, not proof of delivery/execution.
+                consumed = len(held) + len(result["cmd"])
                 db.execute("UPDATE device_runtime SET commands=? WHERE device_id=?",
                            (self._json(pending[consumed:]), device_id))
             return result
@@ -767,5 +815,6 @@ class DeviceRuntime:
                 pages["current"] = page
                 state["pages"] = pages
                 self._validate_state(state)
+                self._check_sync_reserve(state)
                 db.execute("UPDATE device_runtime SET state=?, rev=rev+1 WHERE device_id=?",
                            (self._json(state), device_id))

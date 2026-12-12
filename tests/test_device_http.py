@@ -562,6 +562,71 @@ class DeviceHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["cmd"], ["SELFTEST"])
 
+    def test_legacy_oversize_heads_are_held_once_and_fifo_continues_after_restart(self):
+        # Earlier candidates admitted commands by character count alone.
+        blocked = ["測" * 1000, "\x01" * 900]
+        ready = ["PAGE:clock", "SELFTEST"]
+        with self.runtime._tx() as db:
+            db.execute("UPDATE device_runtime SET commands=? WHERE device_id=101",
+                       (json.dumps(blocked + ready),))
+        other = self.runtime.read_owner(2, 202)
+        rev = self.current_rev()
+        self.assertEqual(self.get(token=self.b)[0], 401)
+        self.assertEqual(self.runtime.read_owner(1, 101)["commands"], blocked + ready)
+        status, headers, payload = self.get(query=f"?rev={rev}")
+        self.assertEqual(status, 200)
+        self.assertLessEqual(int(headers["Content-Length"]), 4096)
+        self.assertEqual(payload["cmd"], ready)
+        self.assertNotIn("held_commands", payload)
+        reopened = DeviceRuntime(self.path)
+        owner = reopened.read_owner(1, 101)
+        self.assertEqual([item["command"] for item in owner["held_commands"]], blocked)
+        self.assertEqual(owner["commands"], [])
+        self.assertEqual(reopened.read_owner(2, 202), other)
+        self.assertFalse(self.get(query=f"?rev={rev}")[2]["changed"])
+        self.assertEqual(reopened.read_owner(1, 101), owner)
+
+    def test_state_growth_unblocks_wait_without_replaying_held_command_on_shrink(self):
+        large = "測" * 550
+        self.runtime.enqueue(1, 101, large)
+        self.runtime.enqueue(1, 101, "SELFTEST")
+        rev = self.runtime.update_state(1, 101, {"agent": {"detail": "測" * 210}})
+        status, headers, payload = self.get("wait", f"?rev={rev}&t=0")
+        self.assertEqual(status, 200)
+        self.assertLessEqual(int(headers["Content-Length"]), 4096)
+        self.assertEqual(payload["cmd"], ["SELFTEST"])
+        self.assertEqual(payload["agent"]["detail"], "測" * 210)
+        self.assertEqual(self.server.active_waits, 0)
+        self.runtime.update_state(1, 101, {"agent": {"detail": ""}})
+        self.assertEqual(self.get()[2]["cmd"], [])
+        self.assertEqual(self.runtime.read_owner(1, 101)["held_commands"][0]["command"], large)
+
+    def test_only_oversize_command_still_returns_state_and_stops_waking_waiters(self):
+        self.runtime.enqueue(1, 101, "測" * 550)
+        rev = self.runtime.update_state(1, 101, {"agent": {"detail": "測" * 210}})
+        status, _, payload = self.get(query=f"?rev={rev}")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["changed"])
+        self.assertEqual(payload["cmd"], [])
+        self.assertEqual(len(self.runtime.read_owner(1, 101)["held_commands"]), 1)
+        self.assertFalse(self.get("wait", f"?rev={rev}&t=0")[2]["changed"])
+
+    def test_holding_and_dequeue_roll_back_together_on_storage_failure(self):
+        self.runtime.enqueue(1, 101, "測" * 550)
+        self.runtime.enqueue(1, 101, "PAGE:clock")
+        self.runtime.update_state(1, 101, {"agent": {"detail": "測" * 210}})
+        before = self.runtime.read_owner(1, 101)
+        with self.runtime._tx() as db:
+            db.execute("""CREATE TRIGGER deny_change BEFORE UPDATE OF commands ON device_runtime
+                          BEGIN SELECT RAISE(ABORT, 'test rollback'); END""")
+        status, _, error = self.get()
+        self.assertEqual((status, error), (503, {"ok": False, "error": "storage unavailable"}))
+        self.assertEqual(self.runtime.read_owner(1, 101), before)
+        with self.runtime._tx() as db:
+            db.execute("DROP TRIGGER deny_change")
+        self.assertEqual(self.get()[2]["cmd"], ["PAGE:clock"])
+        self.assertEqual(len(self.runtime.read_owner(1, 101)["held_commands"]), 1)
+
     def test_large_queue_is_drained_in_bounded_fifo_batches(self):
         expected = [f"PAGE:clock-{i}-" + "x" * 500 for i in range(20)]
         for command in expected:

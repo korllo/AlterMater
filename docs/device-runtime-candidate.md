@@ -2,7 +2,7 @@
 
 **Status: isolated candidate only.** This runtime and its loopback HTTP harness are not connected to production server.py, app_db.py, the owner Portal, PostgreSQL, firmware or deployed devices. The HTTP authentication headers remain a proposed test contract, not an approved shared interface.
 
-**Integration review baseline:** the detailed review is pinned to `25f48c72ca59ceafa52815ec37a0487c1b613c9f` (TF-X1 v0.4.13). That version has device-key authentication, per-MAC state, command ACKs and additional payload fields. The legacy fixtures below target the earlier `e570a83792167396786c9c7413b7fe1fbb7b4290` request and payload shape. See the [integration review](device-runtime-integration.md) before proposing any connection.
+The [integration review](device-runtime-integration.md) covers TF-X1 v0.4.16 at `a48d5f844b4e0a2b250a3335f97845d34f494b46`. The candidate fixtures still target the earlier `e570a83792167396786c9c7413b7fe1fbb7b4290` request and payload shape.
 
 ## 1. SQLite storage security
 
@@ -47,16 +47,22 @@ Each enrolled device gets its own row and complete initial state. State and mark
 | Alarm schedules | At most 16; strict HH:MM, unique weekdays 0…6, boolean enabled, label ≤48 |
 | Market | At most 3 symbols; at most 60 numeric series points per symbol; known fields and market-session enums |
 | Generic JSON | Depth ≤8, strings ≤512, object fields ≤64, array elements ≤64, signed 64-bit integers, finite floats only |
-| Serialized state | ≤3072 UTF-8 bytes; complete sync envelope without commands ≤3584 bytes |
+| Serialized state | ≤3072 UTF-8 bytes; sync admission probe without commands ≤3584 bytes on new or changed state |
 | Serialized market | ≤3072 UTF-8 bytes |
 | HTTP wire | Sync/market response ≤4096 bytes; request body ≤4096 bytes |
-| Command queue | At most 64 commands, each ≤1024 characters and individually checked against the current sync response budget before enqueue; sync sends the largest FIFO prefix that fits |
+| Command queue | Up to 64 pending and held entries combined per device. Each new command must fit both the 1024-character limit and the current sync response budget. |
 
 Unknown fields, malformed nested objects, oversized strings/arrays, NaN, Infinity, invalid ranges and boolean-as-integer values are rejected before commit. Nested object patches merge into the device's current object; arrays replace the corresponding array. This avoids a brightness-only patch deleting the other settings.
 
 Enum fields require strings before membership checks. Arrays/objects in locale, face, page selection/rotation, agent state or market range raise `ValueError`, without changing revisions, state or pending commands. Invalid provisioning does not enroll a partial device.
 
-The runtime validates the complete resulting state, including the encoded legacy sync envelope. Enqueue measures the command together with the current snapshot using the same 4096-byte JSON limit as the HTTP adapter. A rejected enqueue leaves the queue and revision intact. If an older entry or a subsequent state change prevents the first queued command from fitting, sync retains that entry and returns a bounded-payload error.
+The runtime validates the complete state on write, reopen and sync. It checks the 3584-byte reserve when writing new or changed state, including upgrades. Time and calendar fields can grow after admission. An unchanged row remains readable and sync measures the actual response before dequeue. Enqueue measures the command together with the current snapshot using the same 4096-byte JSON limit as the HTTP adapter. A rejected enqueue leaves the queue and revision intact.
+
+### Oversized commands already in the queue
+
+An older candidate could accept a multibyte command that never fit. A later state update may also make a previously valid command too large. On the standard 4096-byte sync or wait path, the runtime checks that the snapshot alone fits, then checks each head against an empty batch. It moves individually oversized heads into the device's SQLite `held_commands` table and sends the next FIFO batch. A command that only overflows a partially filled batch waits for the next poll. A poll with only oversized heads returns the current state and an empty `cmd` list. A subsequent same-revision poll can return `changed=false`.
+
+Holding and dequeue share the authenticated transaction. A failed write or cancelled poll rolls back both. A custom smaller response budget cannot move an entry into holding. The trusted in-process `read_owner` result lists held IDs and command text. An owner can review and retrieve one entry with `take_held_command(owner_id, device_id, hold_id)`. This removes it once. Any new issuance goes through normal enqueue validation. Held commands never replay automatically, appear on the device wire or survive revocation. When all 64 slots are occupied, an owner must resolve holds or allow active commands to drain before enqueueing more.
 
 ## 3. Complete legacy firmware initialization
 
@@ -89,10 +95,6 @@ Long polling holds no database lock while sleeping. Every wake/timeout reauthent
 
 ## 5. Verification and boundaries
 
-The earlier 82-test suite ran in GitHub Actions. A later Linux run passed 89 tests on the previous candidate. See the [historical verification report](verification/device-http-candidate.md), [full test output](verification/device-http-tests.txt), and [machine evidence](verification/device-http-evidence.json).
-
-The enqueue regression failed on the previous candidate and passed with the response-budget check. The Windows run used temporary SQLite databases and real loopback HTTP and host TLS. Its test harness substituted for POSIX storage checks and closed SQLite context-manager connections on exit. Of 88 selected cases, 78 passed and 10 POSIX cases were skipped. Two HTTP cases that require POSIX file modes were excluded. Linux CI and native file-permission verification of this change are pending. The slow-header deadline test passed and logged a Windows socket-close exception.
-
-The 2026-12-12 GitHub check found [main at `a48d5f8`](https://github.com/korllo/AlterMater/commit/a48d5f844b4e0a2b250a3335f97845d34f494b46) with the TF-X1 v0.4.16 source version. The PR is still Draft and GitHub reports a merge conflict. Main retains its tools test step, and the candidate workflow retains its separate offline test step. The files and detailed compatibility review linked above are pinned to v0.4.13. The v0.4.16 check covers source and branch status only.
+The [2026-12-12 Linux verification](verification/device-queue-linux.md) covers the 90-test parent, the new queue regressions, native file modes and the separate v0.4.16 checks. Earlier [89-test evidence](verification/device-http-candidate.md) is retained for the preceding revision.
 
 Not implemented or tested here: native PostgreSQL, production Portal binding/revocation, production routes, external data workers, firmware compilation/ArduinoJson parser, ESP32 CA/time/redirect/OTA behavior, hardware and deployment. The candidate must remain unconnected until A0 freezes the shared identity, protocol and schema contracts.

@@ -2,11 +2,32 @@
 
 **Status: design and review only.** This document records the proposed integration contract requested by A0. It does not add production Portal routes, production database tables, firmware changes, shared HTTP headers or deployment configuration. The independent candidate remains isolated.
 
-The latest source review pins main at [25f48c72ca59ceafa52815ec37a0487c1b613c9f](https://github.com/korllo/AlterMater/commit/25f48c72ca59ceafa52815ec37a0487c1b613c9f) (TF-X1 v0.4.13), 64 commits beyond the earlier review baseline `e570a83792167396786c9c7413b7fe1fbb7b4290`. That earlier review remains historical evidence, not a current-main vulnerability list. Source review does not prove a deployed version or hardware acceptance.
+## TF-X1 v0.4.16 compatibility review · 2026-12-12
+
+Reviewed [main at a48d5f8](https://github.com/korllo/AlterMater/commit/a48d5f844b4e0a2b250a3335f97845d34f494b46) against [the six commits since v0.4.13](https://github.com/korllo/AlterMater/compare/25f48c72ca59ceafa52815ec37a0487c1b613c9f...a48d5f844b4e0a2b250a3335f97845d34f494b46). Main is 70 commits beyond the original candidate base. The [Linux results](verification/device-queue-linux.md) cover each source tree separately.
+
+| Area | Main at v0.4.16 | Candidate difference and decision needed |
+|---|---|---|
+| Identity | [Hardware selection](https://github.com/korllo/AlterMater/blob/a48d5f844b4e0a2b250a3335f97845d34f494b46/backend/server.py#L733) validates a canonical MAC and provisioned device key before choosing device state. The registry permits explicitly listed legacy devices. | The harness uses a numeric ID and Bearer digest. Choose one credential authority and define owner binding, rotation and revocation across the registry, state and Portal. Keep uncredentialed legacy devices isolated. |
+| Pairing | [Firmware sync](https://github.com/korllo/AlterMater/blob/a48d5f844b4e0a2b250a3335f97845d34f494b46/firmware/tfx1/net.h#L1452) requests `offline_pairing=2` when a local code is available. [Server selection](https://github.com/korllo/AlterMater/blob/a48d5f844b4e0a2b250a3335f97845d34f494b46/backend/server.py#L695) supports the four-letter format and mode 1's six-character format. [Binding](https://github.com/korllo/AlterMater/blob/a48d5f844b4e0a2b250a3335f97845d34f494b46/backend/app_db.py#L801) uses a 600-second setup window. A later sync can renew the same display code. The legacy six-character zero-deadline exception still exists. | Keep the Portal as the binding authority. Verify the authenticated owner, current binding and device proof on every change. Decide expiry and retirement policy for legacy enrollment. The harness has no public enrollment route. |
+| Sync and ACK | [Main snapshots](https://github.com/korllo/AlterMater/blob/a48d5f844b4e0a2b250a3335f97845d34f494b46/backend/core/store.py#L565) offer one command with `cmd_id` to `ack1` clients and retire the matching head on ACK. Legacy clients dequeue on offer. Expiry, reminder and OTA handling also affect delivery. | Preserve the existing wire contract. The candidate batches strings with at-most-once dequeue. Its owner-only hold IDs are local recovery handles. They cannot acknowledge or prove device execution. |
+| Payloads | The v0.4.16 query includes page layout, pairing, focus, speech, reminders, capability and ACK fields. State includes device name, quiet hours, reminder rows and optional OTA data. The firmware HTTP body cap is 32768 bytes. | The harness rejects these additional query fields and budgets 4096 bytes per response. Validate an explicit per-version projection with the target parser before wiring either side. |
+| Reconnect | [StationRecovery](https://github.com/korllo/AlterMater/blob/a48d5f844b4e0a2b250a3335f97845d34f494b46/firmware/tfx1/device_policy.h#L8) spaces reconnects by 10 seconds, allows 45 seconds for DHCP and marks sync offline after 15 seconds of failures. Network generation changes retire stale connections. Boot now services USB status probes during connection attempts. | Preserve the station and SoftAP paths. Test reconnect with a pending command, lost ACK, revoked key and clock recovery on hardware. The host policy test covers timing and timer wraparound only. |
+| Factory and transport | The installer retries USB transfers, checks the returning board and records boot and pairing status. Firmware uses the established CA, certificate-clock and redirect controls. | Verify provisioning, authenticated sync, OTA and recovery on a bench device after approval. A USB boot check alone establishes neither account ownership nor command receipt. |
+
+### Proposed integration order
+
+1. Retain main's hardware credential, Portal binding and `ack1` formats. Agree on the authoritative mapping from an authenticated device to an active owner and binding generation. Define revocation behavior for open waits, queued work and delayed receipts.
+2. Choose one state and command store. Port the tested invariants into it, including byte limits, per-device transactions and owner-visible recovery. Decide which commands may safely be bypassed, which must halt dependent work and which may expire. The isolated string queue has no dependency metadata.
+3. Reconcile the conflicting CI step in a coordinated change. Run both suites on the proposed combined tree, including a test of the current firmware request shape. Require native database concurrency and target-device evidence before enabling an adapter.
+
+## Earlier detailed baseline · TF-X1 v0.4.13
+
+The detailed findings below refer to [25f48c7](https://github.com/korllo/AlterMater/commit/25f48c72ca59ceafa52815ec37a0487c1b613c9f), 64 commits beyond the original `e570a83792167396786c9c7413b7fe1fbb7b4290` baseline. Use the v0.4.16 table above for subsequent changes.
 
 The follow-up edits only the isolated candidate, its tests and candidate documentation. The PR's existing `.github/workflows/ci.yml` change conflicts with main's new tool-regression step. A read-only `git merge-tree` reproduced that one textual conflict. Shared CI resolution and any integration remain with A0; this follow-up does not edit the workflow, merge branches or change production files.
 
-## 1. Portal authentication and ownership: latest-main review
+## 1. Portal authentication and ownership at v0.4.13
 
 Pinned main sources (the candidate branch still carries the old production files):
 

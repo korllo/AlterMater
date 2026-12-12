@@ -1,0 +1,48 @@
+Linux audit Linux 3.14.4 3.46.1 OpenSSL 3.5.5 27 Jan 2026
+Source blobs {"backend/api_auth.py": "ab4aeb3c0c8b892aa82e077c74b47f54133db08f", "backend/api_mch.py": "05bd0a46e81490a616ec3bc361fe692ab508c08b", "backend/api_portal.py": "124a22eecd3194c388e7099aeaa156101ecc4e6b", "backend/app_db.py": "ea9d45d17517ba03f883593cf25eab1af19f742b", "backend/auth.py": "f23b65b5c71882197055a3094a717d6a9c7a51ff", "backend/core/__init__.py": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "backend/core/agent_hooks.py": "a3ed5b7140f2818c20f450da44916af39d8611b7", "backend/core/alerts.py": "a77e5a97c66d5fff419db36ca4855a75521bb662", "backend/core/desktop_relay.py": "5bd4e7789e3a97db46b2d8fc18e240f725557547", "backend/core/device_access.py": "9f19a5260a81e6b2d903ffff496d339d305cfcd0", "backend/core/firmware_update.py": "57198a19695f97f4819605da09f39478e11bf354", "backend/core/geo.py": "1cd308a71133cc4adcd5dcbe56dbe1ebf64df135", "backend/core/i18n.py": "172c8176427dae01012a9d9c45c33758c414f53b", "backend/core/market.py": "bafdfc1f4edaa3866c652bd32ec76cbeb5d11c1b", "backend/core/market_providers.py": "e930e881615d53a8f5b6606a1ef936b3286770c7", "backend/core/market_view.py": "cce3dc220702a36e96be521f1eb61c93a011a9d0", "backend/core/page_layout.py": "14878fed8261305a632066286b5ee39d05f539ab", "backend/core/reminders.py": "e9826c93515b257ddb8937199ff62139a8903ae9", "backend/core/store.py": "4688cbb1ea1aabfff798a16ecb70c8d24947633f", "backend/core/voice.py": "e38c7848236b8cc901891bea10cd5b4a98fcb1c1", "backend/core/weather.py": "7d8dfff876eaa0e03e55fa0956f9457aab819bdc", "backend/mailer.py": "bc50c831b870fce7d0866c797e562d23caca1a77", "backend/monitor.py": "78bec08478e1ace31d627aab871983cf14be2d37", "backend/pgwrap.py": "a74126973b4041041bd32837f762ab2af3fc954b", "backend/ratelimit.py": "24e4a0f120a46d210ac7ac749aaa00f3d9efdc81", "backend/seed_cities.py": "1cba3c48159d0981441d08775818396d4e1cf63a", "backend/server.py": "3df08f7ccabcd61aa286871f6b2c3c3c8b9699cb", "backend/verify.py": "40d872868e3c3506347a7ce5b308dad3117abe1f", "backend/web/admin/index.html": "9005e1f9df455c9cbedbfec6b31e207708a05099", "backend/web/dev/index.html": "c0e5cfeaaff7c5ee4084a047d3b6e7cd8006db58", "backend/web/portal/index.html": "1c819a4ce62b69c57f235fc8320f49c25c395abf", "deploy/altermater_backup.py": "3f6abf2151aa6ea272e21556c0ee08e79c5bb0d6", "deploy/provision_device.py": "bde6a273e88017c427d7d8505b49274b2865396a", "firmware/tests/connectivity_test.cpp": "3d513c44d4ddec358b16e52f6b811642c1b5400d", "firmware/tfx1/device_policy.h": "8e6afaf6fcb13d8983507b57a9310aab9376b016", "tools/test_account_lifecycle.py": "0931d9c5c8a176d3792a2124eea91610785970ac", "tools/test_accounts.py": "cfe59ee9e213d5f5da37aa39d5f0b430e5938c03", "tools/test_device_runtime.py": "046acbda323a8c052d73a500986ba0bc7dc9aaa5", "tools/test_factory_release.py": "30013351ea20df43b272f86eb5f667216c6cff14"}
+Host C++ connectivity: PASS
+test_first_owner_is_local_and_atomic (tools.test_account_lifecycle.AccountLifecycleTests.test_first_owner_is_local_and_atomic) ... ok
+test_password_change_session_revocation_and_old_login_check (tools.test_account_lifecycle.AccountLifecycleTests.test_password_change_session_revocation_and_old_login_check) ... ok
+test_profile_keeps_login_identity_and_feedback_is_scoped (tools.test_account_lifecycle.AccountLifecycleTests.test_profile_keeps_login_identity_and_feedback_is_scoped) ... ok
+test_repeat_registration_and_binding_choose_exactly_one_owner (tools.test_account_lifecycle.AccountLifecycleTests.test_repeat_registration_and_binding_choose_exactly_one_owner) ... ok
+test_session_digest_migration_is_atomic_and_existing_cookies_work (tools.test_account_lifecycle.AccountLifecycleTests.test_session_digest_migration_is_atomic_and_existing_cookies_work) ... ok
+test_smtp_failure_allows_fresh_request_without_claiming_delivery (tools.test_account_lifecycle.AccountLifecycleTests.test_smtp_failure_allows_fresh_request_without_claiming_delivery) ... ok
+test_validation_and_code_consumption_are_serialized (tools.test_account_lifecycle.AccountLifecycleTests.test_validation_and_code_consumption_are_serialized) ... ok
+test_alert_regions_for_bound_devices (tools.test_accounts.AccountTests.test_alert_regions_for_bound_devices) ... ok
+test_binding_and_target_selection (tools.test_accounts.AccountTests.test_binding_and_target_selection) ... ok
+test_customer_root_and_separate_admin_and_developer_routes (tools.test_accounts.AccountTests.test_customer_root_and_separate_admin_and_developer_routes) ... ok
+test_demo_with_pg_configured (tools.test_accounts.AccountTests.test_demo_with_pg_configured) ... ok
+test_desktop_pairing_nearby_delivery_and_new_display_binding (tools.test_accounts.AccountTests.test_desktop_pairing_nearby_delivery_and_new_display_binding) ... ok
+test_device_name_and_revocable_hook_relay_reach_only_paired_display (tools.test_accounts.AccountTests.test_device_name_and_revocable_hook_relay_reach_only_paired_display) ... ok
+test_device_placement_follows_device_and_owner (tools.test_accounts.AccountTests.test_device_placement_follows_device_and_owner) ... ok
+[device] authentication refused; header count: 0
+test_display_pairing_code_requires_device_key_and_expires (tools.test_accounts.AccountTests.test_display_pairing_code_requires_device_key_and_expires) ... ok
+test_display_starts_in_english_and_honors_language_changes (tools.test_accounts.AccountTests.test_display_starts_in_english_and_honors_language_changes) ... ok
+test_english_preview_and_device_result (tools.test_accounts.AccountTests.test_english_preview_and_device_result) ... ok
+test_firmware_release_and_receipts_for_bound_devices (tools.test_accounts.AccountTests.test_firmware_release_and_receipts_for_bound_devices) ... ok
+test_first_buyer_from_email_to_bound_device (tools.test_accounts.AccountTests.test_first_buyer_from_email_to_bound_device) ... ok
+test_four_letter_setup_code_matches_firmware_and_keeps_legacy_format (tools.test_accounts.AccountTests.test_four_letter_setup_code_matches_firmware_and_keeps_legacy_format) ... ok
+test_market_preferences_and_legacy_device_payload (tools.test_accounts.AccountTests.test_market_preferences_and_legacy_device_payload) ... ok
+test_old_wait_cannot_reclaim_ownership_after_new_sync (tools.test_accounts.AccountTests.test_old_wait_cannot_reclaim_ownership_after_new_sync) ... ok
+test_page_layout_management_and_device_compatibility (tools.test_accounts.AccountTests.test_page_layout_management_and_device_compatibility) ... ok
+test_reminder_settings_capacity_and_capability_protocol (tools.test_accounts.AccountTests.test_reminder_settings_capacity_and_capability_protocol) ... ok
+test_roles (tools.test_accounts.AccountTests.test_roles) ... ok
+test_sessions_and_account_fields (tools.test_accounts.AccountTests.test_sessions_and_account_fields) ... ok
+test_setup_pairing_code_survives_reconnect_and_cannot_claim_paired_display (tools.test_accounts.AccountTests.test_setup_pairing_code_survives_reconnect_and_cannot_claim_paired_display) ... ok
+test_two_page_editors_race_with_the_same_expected_order (tools.test_accounts.AccountTests.test_two_page_editors_race_with_the_same_expected_order) ... ok
+test_display_order_migration_and_new_devices (tools.test_device_runtime.DeviceRuntimeTests.test_display_order_migration_and_new_devices) ... ok
+test_legacy_delivery_and_upgrade (tools.test_device_runtime.DeviceRuntimeTests.test_legacy_delivery_and_upgrade) ... ok
+test_queue_retries_and_ack_survive_restart (tools.test_device_runtime.DeviceRuntimeTests.test_queue_retries_and_ack_survive_restart) ... ok
+test_separate_state_and_expired_timer (tools.test_device_runtime.DeviceRuntimeTests.test_separate_state_and_expired_timer) ... ok
+test_timer_and_unsupported_or_expired_audio_commands (tools.test_device_runtime.DeviceRuntimeTests.test_timer_and_unsupported_or_expired_audio_commands) ... ok
+test_unselected_queued_page_never_overrides_clock_or_reminders (tools.test_device_runtime.DeviceRuntimeTests.test_unselected_queued_page_never_overrides_clock_or_reminders) ... ok
+test_device_selection_checks_credentials_before_creating_state (tools.test_factory_release.FactoryReleaseTests.test_device_selection_checks_credentials_before_creating_state) ... ok
+test_external_device_registry_survives_backup_restore (tools.test_factory_release.FactoryReleaseTests.test_external_device_registry_survives_backup_restore) ... ok
+test_legacy_is_explicit_and_cannot_replace_a_key (tools.test_factory_release.FactoryReleaseTests.test_legacy_is_explicit_and_cannot_replace_a_key) ... ok
+SUMMARY {"run": 38, "failed": 0, "errors": 0, "skipped": 0, "nonloopback": 0}
+test_usb_enrollment_verifies_board_before_creating_or_transmitting_key (tools.test_factory_release.FactoryReleaseTests.test_usb_enrollment_verifies_board_before_creating_or_transmitting_key) ... ok
+
+----------------------------------------------------------------------
+Ran 38 tests in 1.021s
+
+OK
