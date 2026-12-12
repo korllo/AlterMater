@@ -12,7 +12,7 @@ import pg8000.dbapi
 
 
 @contextmanager
-def cluster(bin_dir):
+def cluster(bin_dir, *, tls_setup=None):
     """Own a new cluster for this process only, even if PG* is set."""
     binary = Path(bin_dir).resolve(strict=True)
     user = "device_fixture"
@@ -37,6 +37,11 @@ def cluster(bin_dir):
         finally:
             bootstrap.unlink(missing_ok=True)
 
+        tls_context = False
+        if tls_setup is not None:
+            tls_context = tls_setup(data)
+            env.update(PGSSLMODE="verify-full", PGSSLROOTCERT=str(data / "root.crt"))
+
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
@@ -60,7 +65,7 @@ def cluster(bin_dir):
                     raise RuntimeError(log.read_text(errors="replace")[-1200:]) from exc
                 raise
             connect = partial(pg8000.dbapi.connect, host="127.0.0.1", port=port, database="postgres",
-                              user=user, password=password, ssl_context=False, timeout=15)
+                              user=user, password=password, ssl_context=tls_context, timeout=15)
             yield connect, restore_backup
         finally:
             if (data / "postmaster.pid").exists():

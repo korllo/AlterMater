@@ -1,6 +1,6 @@
 # Native PostgreSQL and source compatibility · 2026-12-12
 
-**14 of 14 native cases passed twice** in two new PostgreSQL 16.14 clusters on Windows with Python 3.12.16 and pg8000 1.31.8. The [machine-readable record](device-postgres-evidence.json) identifies the three test files by Git blob, the two immutable input revisions for the compatibility run, and all 55 Linux input blobs. Run `python docs/verification/verify-device-evidence.py` from a full clone containing both input commits to compare HEAD with the recorded blobs. It checks 68 distinct main inputs, the six candidate files selected for the rehearsal and 11 candidate inputs at the delivery commit. The PR description links that commit. Historical HTTP reports describe earlier snapshots.
+**22 transaction and recovery tests and 4 TLS tests passed** on disposable PostgreSQL 16.14 clusters on Windows with Python 3.12.16 and pg8000 1.31.8. The TLS suite uses cryptography 51.0.1 and the Python client uses OpenSSL 3.5.9. The [machine-readable record](device-postgres-evidence.json) identifies the five test files by Git blob, the two immutable input revisions for the compatibility run, and all 55 Linux input blobs. Run `python docs/verification/verify-device-evidence.py` from a full clone containing both input commits to compare HEAD with the recorded blobs. It checks 68 distinct main inputs, the six candidate files selected for the rehearsal and 13 candidate inputs at the delivery commit. The PR description links that commit. Historical HTTP reports describe earlier snapshots.
 
 ## What the database experiment showed
 
@@ -8,7 +8,7 @@ The [fixture](../../tests/native_pg/cluster.py) creates a new cluster under a te
 
 In the initial 11-test control, the binding lookup had no device row lock. Four clients returned the same legacy command and a blocked reader returned an old command after revocation committed. Two tests failed. This was a control in the reduced schema, with no production traffic. The control can be reproduced by omitting only the final device-row `FOR UPDATE` from `contract.revision` in a scratch copy. Concurrent schedules can vary.
 
-With the device lock, the same 11 tests passed. The final suite adds account suspension, rolled-back ACK and restore coverage. Its [checks](../../tests/native_pg/check_transactions.py) exercise these boundaries.
+With the device lock, the same 11 tests passed. The [14-case baseline](https://github.com/korllo/AlterMater/blob/6193d64bb95bf983e94110f17459b14b718d554d/docs/verification/device-postgres-review.md) added account suspension, rolled-back ACK and restore coverage. Its [checks](../../tests/native_pg/check_transactions.py) exercise these boundaries.
 
 | Boundary | Observation |
 |---|---|
@@ -17,17 +17,33 @@ With the device lock, the same 11 tests passed. The final suite adds account sus
 | Legacy and receipt modes | Four concurrent legacy readers consume one command once. Receipt mode retries the same offer. A guessed, stale, duplicate or prior-binding ACK cannot advance an unrelated head. This model checks receipt only. |
 | Recovery | A SQL error rolls back revision and dequeue. Closing before commit preserves the command. An aborted ACK leaves the earlier offer and emits no wake-up. |
 | Waiting | The listener commits registration, then reads durable state on a fresh connection. Coverage includes the registration gap, reconnect, duplicate wake-up coalescing, rotation, a real socket wake-up and a quiet timeout. Notification payloads are empty. |
-| Backup | A local `pg_dump` archive restored into a separate empty database preserves binding generation, pending offer ID and sequence progress. The source database retains the original offer. |
+| Backup | A local `pg_dump` archive restored into a separate empty database preserves binding generation, pending offer ID, completed enqueue result and sequence progress. The source database retains the original offer. |
 
-The fixture has simplified tables, synthetic identities and numeric command IDs. It clears pending commands on revocation. It uses the existing proposal for ordering and an empty shared notification channel. Device enrollment proof, production schema migration, a connection pool, execution receipts, remote database TLS, ambiguous disconnect during commit and backup of live data remain outside this evidence.
+The fixture has simplified tables, synthetic identities and numeric command IDs. It clears pending commands on revocation. It uses the existing proposal for ordering and an empty shared notification channel. Device enrollment proof, production schema migration, a connection pool, execution receipts, live database TLS, and backup of live data remain outside this evidence.
+
+## Lost COMMIT responses
+
+The [recovery tests](../../tests/native_pg/check_recovery.py) force an actual COMMIT to wait on a deferred foreign key check. A control session holds the referenced row. It verifies the waiting backend with `pg_blocking_pids`. The test shuts down the client's read side and closes the connection before releasing that row. The server can either commit or fail the constraint. A socket deadline bounds the client wait on Windows. An independent connection then locks the device and reads the durable revision to distinguish the outcomes.
+
+Blindly repeating a committed enqueue produced two commands in the 18-test control. To reproduce the control in a disposable copy, replace both `tx.queue_once` calls in `check_queue_recovery` with `tx.queue` and omit the request ID arguments. The committed case should fail the pending-count assertion.
+
+- The caller creates one UUID per logical enqueue and retains that ID across retries. Each request authenticates the current owner, device, generation and credential under lock before inspecting any earlier outcome.
+- A new request stores a body digest and command ID in the same transaction as the command and revision. If the first attempt rolled back, retrying can insert once. After a commit, a retry returns the earlier ID without changing the revision or issuing another notification. A different body for the same ID is rejected.
+- The mapping survives dequeue and fixture backup/restore. Revocation clears it. The test retains results for the lifetime of a binding. A production design still needs a retry window, retention limits and rules for expired IDs.
+- A receipt retry sends the same previously offered command ID. The test covers both COMMIT outcomes and checks that the next head remains pending. Legacy at-most-once delivery and device execution guarantees are unchanged.
+
+## PostgreSQL TLS on loopback
+
+The [transport suite](../../tests/native_pg/check_tls.py) issues a temporary CA and a certificate valid for the loopback IP. The client checks the certificate and host. A live query checks the encrypted session through `pg_stat_ssl`. The suite rejects an unknown CA, an incorrect host name and a plaintext attempt. The transaction suite independently checks that an explicit TLS client refuses a plaintext-only fixture. The tests exercise local policy with synthetic credentials. Remote routing, service certificates, production `pgwrap` configuration and ESP32 TLS still require separate acceptance.
 
 ## Reproduce the native checks
 
 Use a non-root account, a temporary Python environment and matching local PostgreSQL 16 binaries (`initdb`, `pg_ctl`, `postgres`, `pg_dump`, `pg_restore`). The test is explicitly invoked so normal offline discovery has no new dependency.
 
 ```sh
-python -m pip install pg8000==1.31.8
-python -B tests/native_pg/check_transactions.py --bin-dir "$(pg_config --bindir)"
+python -m pip install pg8000==1.31.8 cryptography==51.0.1
+python -B -W always::ResourceWarning tests/native_pg/check_transactions.py --bin-dir "$(pg_config --bindir)"
+python -B -W always::ResourceWarning tests/native_pg/check_tls.py --bin-dir "$(pg_config --bindir)"
 ```
 
 On Windows pass the absolute PostgreSQL bin directory to `--bin-dir`. An exit code of zero requires the database checks to complete. No external DSN or service is required.

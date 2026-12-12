@@ -5,13 +5,16 @@ from contextlib import closing, contextmanager
 from queue import Queue
 import select
 import socket
+import ssl
 from threading import Barrier
 import time
 import unittest
+from uuid import uuid4
 
 import pg8000.dbapi
 
 from cluster import cluster
+from check_recovery import CommitRecoveryTests
 import contract as tx
 
 
@@ -165,6 +168,12 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(tx.take(db.cursor(), A), "retry")
         self.assertEqual(self.call(tx.take, A), "retry")
 
+    def test_explicit_tls_client_refuses_plain_server(self):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        with self.assertRaisesRegex(pg8000.dbapi.InterfaceError, "Server refuses SSL"):
+            with closing(connect(ssl_context=context)):
+                self.fail("client fell back to plaintext")
+
     def test_rolled_back_ack_neither_retires_head_nor_wakes_listener(self):
         first = self.call(tx.queue, A, "old")
         second = self.call(tx.queue, A, "next")
@@ -185,7 +194,8 @@ class NativeTests(unittest.TestCase):
         self.call(tx.revoke, A)
         self.assertTrue(self.call(tx.enroll, 2, A[1], "next"))
         new = (2, A[1], 2, "next")
-        first = self.call(tx.queue, new, "pending")
+        request_id = uuid4()
+        first = self.call(tx.queue_once, new, request_id, "pending")
         self.assertEqual(self.call(tx.offer, new), (first, "pending"))
         with closing(connect()) as db:
             db.autocommit = True
@@ -199,6 +209,8 @@ class NativeTests(unittest.TestCase):
             second = tx.queue(cursor, new, "next")
             self.assertGreater(second, first)
             self.assertEqual(tx.offer(cursor, new, first), (second, "next"))
+            self.assertEqual(tx.queue_once(cursor, new, request_id, "pending"), first)
+            self.assertEqual(tx.pending(cursor, new[1]), 1)
             restored.commit()
         self.assertEqual(self.call(tx.offer, new), (first, "pending"))
 
@@ -250,6 +262,7 @@ if __name__ == "__main__":
     parser.add_argument("--bin-dir", required=True)
     args = parser.parse_args()
     with cluster(args.bin_dir) as (connect, restore_backup):
+        CommitRecoveryTests.connect = staticmethod(connect)
         with closing(connect()) as db:
             cursor = db.cursor()
             cursor.execute("SHOW server_version")

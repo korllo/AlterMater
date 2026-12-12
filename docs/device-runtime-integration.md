@@ -126,7 +126,7 @@ The LISTEN registration must be committed before the state re-check to close the
 
 ### Native PostgreSQL acceptance criteria
 
-The [isolated PostgreSQL 16.14 checks](verification/device-postgres-review.md) exercise binding, concurrency, rollback, notification and restore behavior on a reduced schema. The checklist below remains the acceptance target for a future adapter. The policy in this fixture clears queued work atomically on revocation. A denied request cannot perform another dequeue.
+The [isolated PostgreSQL 16.14 checks](verification/device-postgres-review.md) exercise binding, concurrency, rollback, notification, restore, lost COMMIT replies and loopback TLS on a reduced schema. The checklist below remains the acceptance target for a future adapter. The policy in this fixture clears queued work atomically on revocation. A denied request cannot perform another dequeue.
 
 - Concurrent enrollment attempts for one device: exactly one succeeds.
 - Concurrent syncs: no command is consumed twice.
@@ -134,7 +134,7 @@ The [isolated PostgreSQL 16.14 checks](verification/device-postgres-review.md) e
 - Sync commits before revoke: response is authorized by the earlier transaction boundary.
 - Rotation during long poll: old token is rejected after wakeup.
 - Injected SQL failure before commit: state and command changes roll back.
-- Connection loss during commit: treat outcome as unknown; query durable state before retrying.
+- If the connection fails during commit, treat the outcome as unknown. Reauthenticate on a fresh connection before looking up the original operation. The test fixture uses a caller-supplied UUID per enqueue and stores the command ID with a payload digest under the device lock. A0 must still define the retry window and behavior after expiry.
 - LISTEN registration race, duplicate notifications, listener reconnect and timeout.
 - Two devices under one account and two accounts under one process: no cross-device or cross-tenant state leakage.
 - Migration, backup and restore against the approved PostgreSQL version.
@@ -144,7 +144,7 @@ SQLite BEGIN IMMEDIATE tests are not evidence of PostgreSQL row-lock correctness
 
 In particular, main `_select_hardware()` checks the registry before the wait handler sleeps, and the wait path later snapshots without a second `_select_hardware()` call. Source review identifies a reauthorization gate; this round does not execute or claim a reproduced production revocation race. Candidate wait tests do not validate main's behavior.
 
-PG configuration supports TCP and Unix sockets, but does not pass an explicit `ssl_context`. A local socket and a remote TLS connection require different acceptance checks. The native fixture uses only loopback. Verified remote CA and hostname behavior remains untested.
+PG configuration supports TCP and Unix sockets, but does not pass an explicit `ssl_context`. A local socket and a remote TLS connection require different acceptance checks. The local TLS fixture tests CA validation, hostname checking and refusal to downgrade with temporary certificates. Remote service identity and integration with the application driver remain untested.
 
 ## 3. Command delivery and ACK compatibility proposal
 

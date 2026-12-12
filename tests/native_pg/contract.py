@@ -11,10 +11,15 @@ def create_schema(cursor):
     cursor.execute("""CREATE TABLE commands (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, device_id integer REFERENCES devices(id),
         body text NOT NULL, offered boolean NOT NULL DEFAULT false)""")
+    # Keep the outcome after dequeue, without storing another copy of the body.
+    cursor.execute("""CREATE TABLE enqueue_results (
+        device_id integer REFERENCES devices(id), generation bigint NOT NULL, request_id uuid NOT NULL,
+        body_digest text NOT NULL, command_id bigint NOT NULL,
+        PRIMARY KEY (device_id, generation, request_id))""")
 
 
 def reset(cursor):
-    cursor.execute("TRUNCATE commands, devices, owners")
+    cursor.execute("TRUNCATE enqueue_results, commands, devices, owners")
     cursor.execute("INSERT INTO owners (id) VALUES (1), (2)")
 
 
@@ -59,6 +64,7 @@ def revoke(cursor, scope):
     revision(cursor, scope)
     device = scope[1]
     cursor.execute("DELETE FROM commands WHERE device_id=%s", (device,))
+    cursor.execute("DELETE FROM enqueue_results WHERE device_id=%s", (device,))
     cursor.execute("UPDATE devices SET owner_id=NULL, digest=NULL WHERE id=%s", (device,))
     changed(cursor, device)
 
@@ -71,10 +77,33 @@ def rotate(cursor, scope, secret):
 
 def queue(cursor, scope, body):
     revision(cursor, scope)
+    return _insert_command(cursor, scope[1], body)
+
+
+def queue_once(cursor, scope, request_id, body):
+    """Resolve an uncertain write on a fresh connection with the original ID."""
+    revision(cursor, scope)
+    key = (scope[1], scope[2], request_id)
+    cursor.execute("""SELECT body_digest, command_id FROM enqueue_results
+        WHERE device_id=%s AND generation=%s AND request_id=%s""", key)
+    prior = cursor.fetchone()
+    fingerprint = digest(body)
+    if prior:
+        if not hmac.compare_digest(prior[0], fingerprint):
+            raise ValueError("request ID already used for another command")
+        return prior[1]
+    command_id = _insert_command(cursor, scope[1], body)
+    cursor.execute("""INSERT INTO enqueue_results
+        (device_id, generation, request_id, body_digest, command_id) VALUES (%s,%s,%s,%s,%s)""",
+                   (*key, fingerprint, command_id))
+    return command_id
+
+
+def _insert_command(cursor, device, body):
     cursor.execute("INSERT INTO commands (device_id,body) VALUES (%s,%s) RETURNING id",
-                   (scope[1], body))
+                   (device, body))
     command_id = cursor.fetchone()[0]
-    changed(cursor, scope[1])
+    changed(cursor, device)
     return command_id
 
 

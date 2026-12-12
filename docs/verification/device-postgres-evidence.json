@@ -6,58 +6,110 @@
     "driver": "pg8000 1.31.8",
     "platform": "Windows",
     "python": "3.12.16",
-    "command": "python -B tests/native_pg/check_transactions.py --bin-dir <PostgreSQL-16-bin>",
+    "client_openssl": "3.5.9",
+    "certificate_generator": "cryptography 51.0.1",
     "source_blobs": {
-      "tests/native_pg/check_transactions.py": "b9f2be11373c4723c53726ec8f4a02612b79a2a6",
-      "tests/native_pg/cluster.py": "f947f776fa83ffab9570e75405282617143c2aee",
-      "tests/native_pg/contract.py": "6fec350715c98c9348bf985aa2442f63cb4c714a"
+      "tests/native_pg/check_transactions.py": "91a7a5fd811894b300a6c472eda61024ef35f9f7",
+      "tests/native_pg/cluster.py": "f90d033e63b4d537b0e51e3501e5ba1265a6c080",
+      "tests/native_pg/contract.py": "6efb74bf125d418b4cd4720fcc85d5cfa1487cf2",
+      "tests/native_pg/check_recovery.py": "3c9351b7fd5ad5c7cb11feb463ebc966098d808c",
+      "tests/native_pg/check_tls.py": "6bec256e15fe8aef9533afc90187917e0387e205"
     },
-    "unlocked_control": {
-      "run": 11,
-      "failed": 2,
-      "exit": 1,
-      "failures": [
-        "test_concurrent_legacy_dequeue_once",
-        "test_revoke_first_denies_blocked_dequeue"
-      ]
-    },
-    "locked_control": {
-      "run": 11,
-      "failed": 0,
-      "exit": 0
-    },
-    "runs": [
-      {
-        "run": 14,
-        "passed": 14,
-        "skipped": 0,
-        "seconds": 8.579,
-        "exit": 0
+    "earlier_controls": {
+      "commit": "6193d64bb95bf983e94110f17459b14b718d554d",
+      "unlocked": {
+        "run": 11,
+        "failed": 2,
+        "exit": 1,
+        "failures": [
+          "test_concurrent_legacy_dequeue_once",
+          "test_revoke_first_denies_blocked_dequeue"
+        ]
       },
-      {
-        "run": 14,
-        "passed": 14,
-        "skipped": 0,
-        "seconds": 9.047,
+      "locked": {
+        "run": 11,
+        "failed": 0,
         "exit": 0
       }
-    ],
-    "cases": [
-      "test_ack_retries_and_stale_ack_cannot_advance_next_head",
-      "test_concurrent_legacy_dequeue_once",
-      "test_dequeue_first_completes_before_revoke",
-      "test_disconnect_before_commit_rolls_back",
-      "test_listen_registration_gap_and_reconnect_recheck",
-      "test_owner_device_and_credential_are_all_required",
-      "test_owner_suspension_blocks_both_devices_but_not_another_account",
-      "test_rebind_invalidates_waiter_and_old_receipt",
-      "test_restore_keeps_offer_id_and_binding_generation",
-      "test_revoke_first_denies_blocked_dequeue",
-      "test_rolled_back_ack_neither_retires_head_nor_wakes_listener",
-      "test_rotation_after_listen_denies_old_request_on_wake_and_timeout",
-      "test_single_winner_when_two_owners_enroll_one_device",
-      "test_sql_error_rolls_back_dequeue_and_revision"
-    ]
+    },
+    "commit_loss_control": {
+      "run": 18,
+      "failed": 1,
+      "exit": 1,
+      "case": "test_retry_after_commit_response_loss",
+      "blind_retry_pending": 2,
+      "expected": 1
+    },
+    "plaintext_control": {
+      "run": 4,
+      "failed": 3,
+      "errors": 1,
+      "exit": 1
+    },
+    "transactions": {
+      "command": "python -B -W always::ResourceWarning tests/native_pg/check_transactions.py --bin-dir <PostgreSQL-16-bin>",
+      "runs": [
+        {
+          "passed": 22,
+          "skipped": 0,
+          "seconds": 16.714,
+          "exit": 0
+        },
+        {
+          "passed": 22,
+          "skipped": 0,
+          "seconds": 16.392,
+          "exit": 0
+        }
+      ],
+      "cases": [
+        "test_ack_retry_after_commit_response_loss",
+        "test_ack_retry_after_deferred_rollback",
+        "test_consumed_command_cannot_be_recreated_by_retry",
+        "test_recovery_rechecks_identity_and_binding_generation",
+        "test_retry_after_commit_response_loss",
+        "test_retry_after_deferred_rollback",
+        "test_simultaneous_retries_share_one_command",
+        "test_ack_retries_and_stale_ack_cannot_advance_next_head",
+        "test_concurrent_legacy_dequeue_once",
+        "test_dequeue_first_completes_before_revoke",
+        "test_disconnect_before_commit_rolls_back",
+        "test_explicit_tls_client_refuses_plain_server",
+        "test_listen_registration_gap_and_reconnect_recheck",
+        "test_owner_device_and_credential_are_all_required",
+        "test_owner_suspension_blocks_both_devices_but_not_another_account",
+        "test_rebind_invalidates_waiter_and_old_receipt",
+        "test_restore_keeps_offer_id_and_binding_generation",
+        "test_revoke_first_denies_blocked_dequeue",
+        "test_rolled_back_ack_neither_retires_head_nor_wakes_listener",
+        "test_rotation_after_listen_denies_old_request_on_wake_and_timeout",
+        "test_single_winner_when_two_owners_enroll_one_device",
+        "test_sql_error_rolls_back_dequeue_and_revision"
+      ]
+    },
+    "loopback_tls": {
+      "command": "python -B -W always::ResourceWarning tests/native_pg/check_tls.py --bin-dir <PostgreSQL-16-bin>",
+      "runs": [
+        {
+          "passed": 4,
+          "skipped": 0,
+          "seconds": 0.352,
+          "exit": 0
+        },
+        {
+          "passed": 4,
+          "skipped": 0,
+          "seconds": 0.182,
+          "exit": 0
+        }
+      ],
+      "cases": [
+        "test_plaintext_rejected_by_fixture",
+        "test_server_identity_and_encrypted_session",
+        "test_untrusted_issuer",
+        "test_wrong_hostname"
+      ]
+    }
   },
   "combined_sources": {
     "main_commit": "a48d5f844b4e0a2b250a3335f97845d34f494b46",
@@ -227,7 +279,7 @@
     "A0 interface freeze",
     "merged-tree CI",
     "production PostgreSQL adapter and migration",
-    "disconnect during commit",
+    "production retry policy and result retention",
     "verified remote database TLS",
     "ESP32 build and hardware tests",
     "Piper wideband voice"
